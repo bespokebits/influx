@@ -1,0 +1,112 @@
+{
+  "exported_at": "2026-11-22T22:15:08.722Z",
+  "source": "bespokebits/design-review#99",
+  "counts": {
+    "surfaces": 2,
+    "images": 14,
+    "votes": 0,
+    "notes": 0,
+    "preferences": 0,
+    "r2_objects": 14
+  },
+  "files": [
+    {
+      "key": "reviews/influx-2026-11-sync-diagnostics/ios-sync-panel/A/0-ios-A-light.webp",
+      "size": 58480,
+      "sha256": "701a269aa06050d680398f423fe49d202059ac223c7a919c9c696fab81e5ee56",
+      "orphan": false,
+      "identical_to": "../images/ios-A-light.webp"
+    },
+    {
+      "key": "reviews/influx-2026-11-sync-diagnostics/ios-sync-panel/A/2-ios-A-dark.webp",
+      "size": 36590,
+      "sha256": "ea18dc1229670aacbae54f177cca27d8b9960f1fcb198399f5e3e125a851c557",
+      "orphan": false,
+      "identical_to": "../images/ios-A-dark.webp"
+    },
+    {
+      "key": "reviews/influx-2026-11-sync-diagnostics/ios-sync-panel/A/1-ios-A-light-copied.webp",
+      "size": 54576,
+      "sha256": "27bf61127aa7eafb52c9551c563e9037c92b012ecfc786b1bea7628e4380723b",
+      "orphan": false,
+      "identical_to": "../images/ios-A-light-copied.webp"
+    },
+    {
+      "key": "reviews/influx-2026-11-sync-diagnostics/ios-sync-panel/A/3-ios-A-dark-copied.webp",
+      "size": 35388,
+      "sha256": "08728d00c023e023a731f7d5aedededa7d0bd5418719b0d7c5c6f7c574e413aa",
+      "orphan": false,
+      "identical_to": "../images/ios-A-dark-copied.webp"
+    },
+    {
+      "key": "reviews/influx-2026-11-sync-diagnostics/ios-sync-panel/B/0-ios-B-light.webp",
+      "size": 56098,
+      "sha256": "866fe32f51f9cffb95b9153980277f8e20a03a71e02c72c21bdb65f3fe2e73e3",
+      "orphan": false,
+      "identical_to": "../images/ios-B-light.webp"
+    },
+    {
+      "key": "reviews/influx-2026-11-sync-diagnostics/ios-sync-panel/current/0-ios-current-light.webp",
+      "size": 53574,
+      "sha256": "c73ecfbe81fd0ca71bb83808c3d7f07b8b3d6905f0fb3c630d1125c5bcc2e4dc",
+      "orphan": false,
+      "identical_to": "../images/ios-current-light.webp"
+    },
+    {
+      "key": "reviews/influx-2026-11-sync-diagnostics/ios-sync-panel/current/1-ios-current-dark.webp",
+      "size": 34002,
+      "sha256": "eb5ffb2ec5b383c3973a2f532f0f534617ccb69c7fa0cfaf34c37cbea29966de",
+      "orphan": false,
+      "identical_to": "../images/ios-current-dark.webp"
+    },
+    {
+      "key": "reviews/influx-2026-11-sync-diagnostics/ios-sync-panel/B/1-ios-B-dark.webp",
+      "size": 36818,
+      "sha256": "f07d8fd2bcbcb949171392997e373b19c47ada6954a26f34acb73aab2c0fe36b",
+      "orphan": false,
+      "identical_to": "../images/ios-B-dark.webp"
+    },
+    {
+      "key": "reviews/influx-2026-11-sync-diagnostics/mac-sync-panel/A/1-mac-A-dark.webp",
+      "size": 10624,
+      "sha256": "a39af93577370cb494871bde5f6d8225899ec9fd31217ea5c944151396e9d8a0",
+      "orphan": false,
+      "identical_to": "../images/mac-A-dark.webp"
+    },
+    {
+      "key": "reviews/influx-2026-11-sync-diagnostics/mac-sync-panel/current/1-mac-current-dark.webp",
+      "size": 9254,
+      "sha256": "663ac68caf623553d5173d3867199b71e4eabeac46e16192032a4cd873e74646",
+      "orphan": false,
+      "identical_to": "../images/mac-current-dark.webp"
+    },
+    {
+      "key": "reviews/influx-2026-11-sync-diagnostics/mac-sync-panel/B/0-mac-B-light.webp",
+      "size": 11050,
+      "sha256": "c6caec96f6289332af0323b9f7548b1bec20b3759052176498dd3c07740a01bf",
+      "orphan": false,
+      "identical_to": "../images/mac-B-light.webp"
+    },
+    {
+      "key": "reviews/influx-2026-11-sync-diagnostics/mac-sync-panel/B/1-mac-B-dark.webp",
+      "size": 11088,
+      "sha256": "541217bbe1f2328e24c746d5228d02781ac7ec413d4266f9ef845fde785699bc",
+      "orphan": false,
+      "identical_to": "../images/mac-B-dark.webp"
+    },
+    {
+      "key": "reviews/influx-2026-11-sync-diagnostics/mac-sync-panel/current/0-mac-current-light.webp",
+      "size": 9336,
+      "sha256": "50e815d3d7f75ca16cfebba8c6763a086789a03b13c9a1f4c638101d5df44919",
+      "orphan": false,
+      "identical_to": "../images/mac-current-light.webp"
+    },
+    {
+      "key": "reviews/influx-2026-11-sync-diagnostics/mac-sync-panel/A/0-mac-A-light.webp",
+      "size": 10906,
+      "sha256": "561a970434b1ec812534229b27e443801442646acca6a11a6362153727dc4a22",
+      "orphan": false,
+      "identical_to": "../images/mac-A-light.webp"
+    }
+  ]
+}

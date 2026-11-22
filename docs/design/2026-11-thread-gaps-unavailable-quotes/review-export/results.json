@@ -1,0 +1,24 @@
+{
+  "review": {
+    "slug": "influx-thread-gaps-unavailable-quotes",
+    "title": "Influx \u00b7 Missing posts in threads and unavailable quotes",
+    "intro": "Two things the reader can't see today. A thread can come back with posts missing from it, and the thread view shows it as if it were whole. A post can quote a post that is gone or that the source can't show, and the row shows nothing where the quote would be, so its text can read oddly. Both came up with rich posts (ADR 0031), but neither is specific to one service: any service that reports a missing post or an unavailable quote would use the same treatment.\n\nDecided: both must exist. A thread with a gap says so, for each reason the service gives (deleted by its author; private, blocked or unreachable; not collected), among the earlier posts and among the later ones. A quote of an unavailable post says the quoted post is unavailable and offers its address. In the timeline, the unavailable quote's box has a fixed height, set by the text size alone, so a row's height is still final before it is shown and the row is still drawn into one bitmap.\n\nOpen: which treatment, for each surface. A, B and C go from lightest to heaviest and use the same idea on both surfaces: A is a quiet line of text, B a hairline frame, C a washed note. They can be mixed (say, B for quotes and C for gaps), and wording can go in the notes.\n\nA gap doesn't say where in its list it falls, or how many posts it stands for, so every option puts it at the edge of its list: above the first earlier post, below the last later one, and the words say \"some posts\", never a count.\n\nThe thread view shows no quote card at all today, for any quote. Every option for the thread adds the timeline's quote card there, in the thread's own type sizes, so the unavailable quote has something to match.\n\nHow the pictures were made, 2026-11-13, from the app at 521082c, with made-up posts on example.com addresses: \"Current\" is the app's own code. Timeline rows are the bitmaps the timeline's cells show, drawn by the app's row renderer and stacked; the toolbar and sidebar are not in them. The thread is the app's own thread view, fed the made-up thread through the stand-in connector sample runs use. The options are mock-ups made by the same capture fixture: a row is the app's own bitmap with room made for the new box, drawn in the row's fonts and colours; a thread is a copy of the thread view's layout with the new parts added. On the iPhone the thread is in a page sheet, as the timeline opens it; on the Mac the sheet's title bar and Done button belong to the window and are not drawn. The fixture thread is a rich-feed thread, whose posts have no like or boost buttons; the timeline rows are Mastodon-style posts, which do.",
+    "revealed": false,
+    "created_at": "2026-11-14T00:59:13.263Z",
+    "updated_at": "2026-11-14T01:00:14.711Z"
+  },
+  "users": [
+    {
+      "id": 1,
+      "role": "owner"
+    },
+    {
+      "id": 2,
+      "role": "reviewer"
+    }
+  ],
+  "votes": [],
+  "notes": [],
+  "preferences": [],
+  "note": "Reviewer identities are redacted here (publication repo); user_id maps to the users table kept in the private design-review exports (bespokebits/design-review#99)."
+}

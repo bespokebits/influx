@@ -1,0 +1,24 @@
+{
+  "review": {
+    "slug": "influx-2026-11-sync-diagnostics",
+    "title": "Influx \u00b7 Copy Diagnostics in the sync panel",
+    "intro": "Copy Diagnostics went into the sync panel with #142 without a design review. This is that review, after the fact. The button stays in the app while the review is open.\n\nDecided: sync keeps a journal on the device, and the reader can copy it (ADR 0026).\n\nOpen: whether the way to copy it belongs in the sync panel beside Sync Now, what it is called, and where it sits. Column B is one other placement, as a mock-up. A different label, or a place outside the panel, can go in the notes.\n\nHow the pictures were made: a development build has no iCloud container and so no sync button. Each picture is the app's own panel view over a sync that is never started, with made-up numbers. On the iPhone it is in the system's popover, in screenshots of the simulator; the button it hangs from and the empty paper behind it are stand-ins. On the Mac the panel is drawn alone, without the popover around it: its rounded shape, its arrow and the blur material behind it are not shown, and the flat grey is the colour of a plain window. Captured 2026-11-10 on macOS 27.2 and on the iPhone 18 Pro simulator (iOS 27.0).",
+    "revealed": false,
+    "created_at": "2026-11-10T15:28:18.551Z",
+    "updated_at": "2026-11-10T15:28:18.270Z"
+  },
+  "users": [
+    {
+      "id": 1,
+      "role": "owner"
+    },
+    {
+      "id": 2,
+      "role": "reviewer"
+    }
+  ],
+  "votes": [],
+  "notes": [],
+  "preferences": [],
+  "note": "Reviewer identities are redacted here (publication repo); user_id maps to the users table kept in the private design-review exports (bespokebits/design-review#99)."
+}
