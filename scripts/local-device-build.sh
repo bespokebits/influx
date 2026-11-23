@@ -1,25 +1,29 @@
 #!/usr/bin/env bash
-# Builds Influx Preview (ADR 0042) on this Mac from the checked-out commit,
-# signed for development, and puts it on the test devices without TestFlight.
-# It is for when TestFlight can't take builds (docs/device-builds.md); when it
-# can, scripts/preview-testflight.sh is the way builds reach devices.
+# Builds Influx Preview (ADR 0042), or Influx itself, on this Mac from the
+# checked-out commit, signed for development, and puts it on the test devices
+# without TestFlight. It is for when TestFlight can't take builds
+# (docs/device-builds.md); when it can, scripts/preview-testflight.sh is the
+# way builds reach devices.
 #
-#   scripts/local-device-build.sh ios [--device <udid>] [--no-install]
+#   scripts/local-device-build.sh ios [--app influx] [--device <udid>] [--no-install]
 #       Build for a paired iPhone and install it over the network. It
-#       replaces any Influx Preview from TestFlight (same bundle ID and team,
-#       so its data and sign-ins stay). The production app is never touched.
-#   scripts/local-device-build.sh mac
+#       replaces the same app from TestFlight (same bundle ID and team, so
+#       its data and sign-ins stay).
+#   scripts/local-device-build.sh mac [--app influx]
 #       Build for macOS and zip the app for the test Mac.
 #
+#   --app preview|influx  which app (default preview). Influx is the
+#                      production app, Release configuration: only while its
+#                      testers are internal (AGENTS.md, docs/device-builds.md).
 #   --update-profiles  let Xcode create or renew profiles (needs a working
 #                      account in Xcode → Settings → Accounts). Without it the
 #                      build uses only the profiles Xcode already has.
 #   --no-install       build and check only; leave the iPhone alone
 #
-# The development profiles for dev.bespokebits.influx.preview carry every
-# entitlement Preview uses (iCloud on Production, the keychain groups, App
-# Attest, push), so a local build syncs and signs in like a TestFlight one.
-# A device must be listed in its platform's profile; the script checks.
+# The development profiles carry every entitlement the app uses (iCloud on
+# Production, the keychain groups, App Attest, push), so a local build syncs
+# like a TestFlight one. A device must be listed in its platform's profile;
+# the script checks.
 #
 # ~/.config/influx/devices.conf (local, never committed, no secrets) may set:
 #   INFLUX_LOCAL_XCODEBUILD  the command to run in place of `xcodebuild` for
@@ -29,22 +33,29 @@
 #   INFLUX_TEST_MAC          the test Mac's provisioning UDID, checked against
 #                            the Mac profile
 #   INFLUX_LOCAL_BUILD_OUT   where the Mac zip goes (default: a folder in TMPDIR)
+#   INFLUX_RELEASE_BUILD_BASE  Influx's last TestFlight build number (default 19)
 #
-# The build number is the UTC minute (YYMMDDHHMM), as scripts/preview-testflight.sh
-# numbers its builds, so the next TestFlight build installs over this one.
+# Preview's build number is the UTC minute (YYMMDDHHMM), as
+# scripts/preview-testflight.sh numbers its builds, so the next TestFlight
+# build installs over this one. Influx's TestFlight builds are numbered by
+# Xcode Cloud (1, 2, 3 …), so its local build is the last one and the minute,
+# such as 19.2611231530: above 19, below 20, so the next TestFlight build
+# still installs over it.
 #
 # Run it in a session on the build machine, not over SSH: signing reads the
 # login keychain of the signed-in session.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-usage() { sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,46p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 platform="${1:-}"; [[ "$platform" == ios || "$platform" == mac ]] || usage
 shift
-device="" install=1 update_profiles=0
+device="" install=1 update_profiles=0 app=preview
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --app) app="${2:?--app needs preview or influx}"; shift 2
+      [[ "$app" == preview || "$app" == influx ]] || usage ;;
     --device) device="${2:?--device needs a udid}"; shift 2 ;;
     --no-install) install=0; shift ;;
     --update-profiles) update_profiles=1; shift ;;
@@ -68,12 +79,17 @@ env_xcodebuild="${INFLUX_LOCAL_XCODEBUILD:-${INFLUX_XCODEBUILD:-}}"
 [[ -f "$devices_env" ]] && source "$devices_env"
 read -r -a xcodebuild_cmd <<<"${env_xcodebuild:-${INFLUX_LOCAL_XCODEBUILD:-${INFLUX_XCODEBUILD:-xcodebuild}}}"
 
-bundle_id=dev.bespokebits.influx.preview
 container=iCloud.dev.bespokebits.influx
+if [[ "$app" == influx ]]; then
+  bundle_id=dev.bespokebits.influx config=Release name="Influx" scheme_prefix=Influx
+else
+  bundle_id=dev.bespokebits.influx.preview config=Preview name="Influx Preview" scheme_prefix=InfluxPreview
+fi
 team="$(sed -n 's/^DEVELOPMENT_TEAM *= *//p' Configs/DevelopmentTeam.xcconfig | head -n1)"
 [[ -n "$team" ]] || { echo "local-device-build: no DEVELOPMENT_TEAM in Configs/DevelopmentTeam.xcconfig" >&2; exit 1; }
 commit="$(git rev-parse --short=7 HEAD)"
-build="$(date -u +%y%m%d%H%M)"
+minute="$(date -u +%y%m%d%H%M)"
+if [[ "$app" == influx ]]; then build="${INFLUX_RELEASE_BUILD_BASE:-19}.$minute"; else build="$minute"; fi
 if [[ -n "$(git status --porcelain)" ]]; then
   echo "note: the working tree has changes; the build includes them, and its version line names $commit" >&2
 fi
@@ -95,16 +111,16 @@ for d in json.load(open(sys.argv[1]))["result"]["devices"]:
     rm -f "$devices"
   fi
   [[ -n "$device" ]] || { echo "local-device-build: no paired iPhone; pass --device <udid> (xcrun devicectl list devices)" >&2; exit 1; }
-  scheme=InfluxPreview-iOS destination="id=$device" products="Preview-iphoneos"
+  scheme="$scheme_prefix-iOS" destination="id=$device" products="$config-iphoneos"
 else
-  scheme=InfluxPreview-macOS destination="platform=macOS" products="Preview"
+  scheme="$scheme_prefix-macOS" destination="platform=macOS" products="$config"
 fi
 
 extra=()
 [[ "$update_profiles" == 1 ]] && extra+=(-allowProvisioningUpdates)
 log="$(mktemp -t influx-local-build)"
 echo "building $scheme ($build) at $commit; log: $log"
-if ! "${xcodebuild_cmd[@]}" -project "$PWD/Influx.xcodeproj" -scheme "$scheme" -configuration Preview \
+if ! "${xcodebuild_cmd[@]}" -project "$PWD/Influx.xcodeproj" -scheme "$scheme" -configuration "$config" \
     -destination "$destination" ${extra[@]+"${extra[@]}"} \
     "CURRENT_PROJECT_VERSION=$build" "INFLUX_COMMIT=$commit" build >"$log" 2>&1; then
   grep -E "error:" "$log" | sort -u | head -20 >&2 || true
@@ -112,20 +128,22 @@ if ! "${xcodebuild_cmd[@]}" -project "$PWD/Influx.xcodeproj" -scheme "$scheme" -
   exit 1
 fi
 
-# The app's path, from the build's own CodeSign line (it has a space in it).
-app="$(grep -oE "/[^ ]*/Build/Products/$products/Influx\\\\ Preview\\.app" "$log" | tail -n1 | sed 's/\\ / /g' || true)"
-[[ -d "$app" ]] || { echo "local-device-build: the built app is not named in the log: $log" >&2; exit 1; }
+# The app's path: the products folder the build's log names, and the app's
+# name, which may have a space in it.
+products_dir="$(grep -oE "/[^ ]*/Build/Products/$products/" "$log" | tail -n1 || true)"
+app_path="$products_dir$name.app"
+[[ -d "$app_path" ]] || { echo "local-device-build: the built app is not named in the log: $log" >&2; exit 1; }
 
 # Check what was built before it goes anywhere.
-codesign --verify --deep --strict "$app"
-if [[ "$platform" == ios ]]; then info="$app/Info.plist" profile="$app/embedded.mobileprovision"
-else info="$app/Contents/Info.plist" profile="$app/Contents/embedded.provisionprofile"; fi
+codesign --verify --deep --strict "$app_path"
+if [[ "$platform" == ios ]]; then info="$app_path/Info.plist" profile="$app_path/embedded.mobileprovision"
+else info="$app_path/Contents/Info.plist" profile="$app_path/Contents/embedded.provisionprofile"; fi
 plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$2"; }
 fail() { echo "local-device-build: $*" >&2; exit 1; }
 [[ "$(plist CFBundleIdentifier "$info")" == "$bundle_id" ]] || fail "the bundle ID is not $bundle_id"
 [[ "$(plist CFBundleVersion "$info")" == "$build" ]] || fail "the build number is not $build"
 [[ "$(plist InfluxCloudKitContainer "$info")" == "$container" ]] || fail "the app does not sync with $container"
-granted="$(codesign -d --entitlements - --xml "$app" 2>/dev/null)"
+granted="$(codesign -d --entitlements - --xml "$app_path" 2>/dev/null)"
 for want in "$container" "$team.dev.bespokebits.influx" "Production"; do
   [[ "$granted" == *"<string>$want</string>"* ]] || fail "the signature does not grant $want"
 done
@@ -143,16 +161,16 @@ if [[ -n "$target" ]]; then
 fi
 
 if [[ "$platform" == ios ]]; then
-  if [[ "$install" == 0 ]]; then echo "built and checked, not installed: $app"; exit 0; fi
+  if [[ "$install" == 0 ]]; then echo "built and checked, not installed: $app_path"; exit 0; fi
   echo "installing on $device"
-  xcrun devicectl device install app --device "$device" "$app" >/dev/null
-  echo "done: Influx Preview $(plist CFBundleShortVersionString "$info") ($build) from $commit is on the iPhone"
+  xcrun devicectl device install app --device "$device" "$app_path" >/dev/null
+  echo "done: $name $(plist CFBundleShortVersionString "$info") ($build) from $commit is on the iPhone"
 else
   tmp="${TMPDIR:-/tmp}"
   out="${INFLUX_LOCAL_BUILD_OUT:-${tmp%/}/influx-local-build}"
   mkdir -p "$out"
-  zip="$out/Influx-Preview-$commit.zip"
+  zip="$out/${name// /-}-$commit.zip"
   rm -f "$zip"
-  ditto -c -k --keepParent "$app" "$zip"
+  ditto -c -k --keepParent "$app_path" "$zip"
   echo "done: $zip"
 fi

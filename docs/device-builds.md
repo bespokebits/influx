@@ -65,6 +65,28 @@ up-to-date checkout of `main` or the branch to try:
    feeds, saved views and sign-ins are there (Preview shares them with the
    production app).
 
+### The same for Influx itself
+
+Add `--app influx` to steps 2 and 3. The build is the Release configuration
+under the production bundle ID, with a build number above Influx's last
+TestFlight build (see Build numbers). On the iPhone it replaces the TestFlight
+Influx and keeps its data. On the Mac, the TestFlight copy lives in
+`/Applications`, and two copies of one app share one store, so replace it
+rather than unpacking beside it:
+
+```sh
+set -e; zip="<path to Influx-<commit>.zip>"
+osascript -e 'quit app id "dev.bespokebits.influx"'
+tmp="$(mktemp -d)" && ditto -x -k "$zip" "$tmp"
+xattr -dr com.apple.quarantine "$tmp/Influx.app"
+codesign --verify --deep --strict "$tmp/Influx.app" && echo "signature ok"
+rm -rf /Applications/Influx.app && mv "$tmp/Influx.app" /Applications/ && open /Applications/Influx.app
+```
+
+Each step needs a development profile for `dev.bespokebits.influx` on that
+platform that lists the device. The next TestFlight Influx installs over the
+local one.
+
 If a step fails, the script prints the failing check and the build log's path.
 A profile that has expired, or one that doesn't list the device, can't be fixed
 until Apple's services work again (see below).
@@ -99,9 +121,19 @@ any time:
   won't open there.
 - **Keep the profile's entitlements equal to the app's.** Influx Preview's
   development profiles carry iCloud (Production and Development), the keychain
-  groups, App Attest, associated domains and push, so a local build syncs and
-  signs in like a TestFlight one. `scripts/local-device-build.sh` prints the
-  profile's expiry date with every build.
+  groups, App Attest, associated domains and push, so a local build syncs like
+  a TestFlight one. `scripts/local-device-build.sh` prints the profile's
+  expiry date with every build. Keep one for Influx itself on each platform
+  too: in November 2026 the build machine had a Mac one but no iPhone one.
+- **Bluesky signing and field reports.** Since 2026-11-23 the signing service
+  (ADR 0033) accepts development-signed builds of Influx and Influx Preview,
+  and they send field reports (ADR 0034), so a local build keeps its Bluesky
+  sign-in and reports like a TestFlight one.
+- **The iPhone needs a profile for each app it runs.** iOS has no way to run
+  an app without a profile for its exact bundle ID. While Apple can't make
+  one, the iPhone runs only the apps it already has profiles for: on
+  2026-11-23 that was Influx Preview, so the latest build reaches the iPhone
+  as Preview.
 
 Without a profile, a Mac app can still be signed with the development
 certificate alone, but it loses every entitlement Apple restricts: the
@@ -110,24 +142,35 @@ groups, iCloud, push and associated domains. Only a team-prefixed app group
 remains. An app has to check its own entitlements at run time to survive
 that, so treat it as a last resort.
 
-## Build the app testers already use
+## Which app
 
-Local builds are Influx Preview, not Influx. Preview has its own bundle ID and
+Local builds are Influx Preview by default. Preview has its own bundle ID and
 shares the reader's iCloud data and sign-ins on purpose (ADR 0042). A local
 Preview replaces a TestFlight Preview on the device and keeps its data,
 because the bundle ID and team are the same. The next TestFlight Preview
 installs over it.
 
-Never development-sign the production app (Influx, Release) onto a device. It
-would replace the reader's TestFlight app, and its field performance reports
-(ADR 0034) would then describe a build nobody else runs.
+`--app influx` development-signs the production app onto a device. That
+replaces the TestFlight Influx there, and the field performance reports
+(ADR 0034) from that device then describe the local build. The maintainer
+chose this on 2026-11-23: Influx's only testers are internal and the
+maintainer is its main reader, so the reports should describe the build
+being worked on. Once public testers run Influx, its reports have to describe
+what they run, so stop installing local Influx builds then.
+
+Each app keeps its own store and fetches for itself (ADR 0042). Row Details
+(ADR 0043) in one app says nothing about the rows the other fetched.
 
 ## Build numbers
 
 A local build needs a number that rises with every build and is lower than the
-next TestFlight build, so TestFlight installs over it. The UTC minute
-(YYMMDDHHMM) does both, which is why the local and Preview scripts share it. If
-a server refuses builds below a minimum, check the number against it too.
+next TestFlight build, so TestFlight installs over it. For Preview the UTC
+minute (YYMMDDHHMM) does both, which is why the local and Preview scripts
+share it. Influx's TestFlight builds are numbered by Xcode Cloud (1, 2, 3 …),
+so a local Influx build is the last TestFlight number and the minute, such as
+`19.2611231530`: above 19 and below 20. Set `INFLUX_RELEASE_BUILD_BASE` in
+`devices.conf` when Xcode Cloud builds again. If a server refuses builds below
+a minimum, check the number against it too.
 
 ## Signing and handing the build over
 
