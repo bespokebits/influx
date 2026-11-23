@@ -1,4 +1,5 @@
-// Field performance reports from TestFlight installs (ADR 0034): MetricKit's
+// Field performance reports from test installs, TestFlight or
+// development-signed (ADR 0034): MetricKit's
 // daily scroll-hitch and launch figures, sent to the OAuth Worker attested
 // with App Attest, so performance is judged from ordinary use. Each report
 // also carries what Sammy media grants did since the last one (ADR 0039).
@@ -22,7 +23,7 @@ enum FieldPerformance {
 
     /// Starts reporting, after the first screen, if this is an app that
     /// reports; InfluxMetrics then subscribes to MetricKit only once the App
-    /// Store confirms a TestFlight install. Reports not sent before are
+    /// Store confirms a test install, not an App Store one. Reports not sent before are
     /// tried again then too. Sample, perf and test-host runs call nothing.
     static func start() {
         guard !started, reports(bundleID: Bundle.main.bundleIdentifier),
@@ -32,7 +33,7 @@ enum FieldPerformance {
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
         let reporter = PerformanceReporter(attestation: .app, file: file)
         start({
-            // A TestFlight install: grant counts from earlier runs of this
+            // A test install: grant counts from earlier runs of this
             // build go with the next report too.
             SammyMediaTally.shared.keep(in: tallyFile, build: build)
             Task { await reporter.sendWaiting() }

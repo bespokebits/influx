@@ -341,12 +341,13 @@ test("an attestation's launch category must suit the app", async () => {
   const release = (category: number | null) => input({ challenge: CHALLENGE, launch: { category } });
   const debug = (category: number | null) => input({ challenge: CHALLENGE, bundle: DEBUG, launch: { category } });
   const preview = (category: number | null) => input({ challenge: CHALLENGE, bundle: PREVIEW, launch: { category } });
-  // The release app comes from TestFlight or the App Store, as Influx
-  // Preview does; the debug app is development-signed.
-  for (const made of [release(2), release(4), preview(2), debug(3)]) await verifyAttestation(await made, pki.roots);
+  // The release app and Influx Preview come from TestFlight or the App
+  // Store, or are development-signed (influx-dev#293); the debug app is
+  // only development-signed.
+  for (const made of [release(2), release(3), release(4), preview(2), preview(3), debug(3)]) {
+    await verifyAttestation(await made, pki.roots);
+  }
   for (const [label, made] of [
-    ["release, development-signed", release(3)],
-    ["preview, development-signed", preview(3)],
     ["release, category 1", release(1)],
     ["release, no category", release(null)],
     ["debug, TestFlight", debug(2)],
@@ -415,9 +416,12 @@ test("registration checks the launch context and stores it", async () => {
   assert.deepEqual([record.category, record.bundleVersion], [4, "0.3.1"]);
   assert.equal((await register(DEBUG, { category: 3 })).status, 201);
   assert.equal((await register(PREVIEW, { category: 2, bundleVersion: "0.3.1" })).status, 201);
+  // A development-signed release or Preview build, with or without its
+  // version (influx-dev#293).
+  assert.equal((await register(RELEASE, { category: 3, bundleVersion: "19.2611231530" })).status, 201);
+  assert.equal((await register(PREVIEW, { category: 3, bundleVersion: null })).status, 201);
   // A build it doesn't accept is refused for good: a new key won't help.
   for (const [bundle, launch] of [
-    [RELEASE, { category: 3 }],
     [RELEASE, { category: 1 }],
     [DEBUG, { category: 2 }],
     [DEBUG, { category: 4 }],
@@ -447,7 +451,7 @@ test("until attestation is required, a build it doesn't accept is never shut out
   // it ask without one, rather than app_not_accepted, which stops it asking.
   const { env } = await attestEnv();
   const challenge = await newChallenge(env);
-  const made = await makeAttestation(pki, { challenge, launch: { category: 3 } });
+  const made = await makeAttestation(pki, { challenge, launch: { category: 1 } });
   await expectError(
     await worker.fetch(registerRequest({ platform: "ios", appId: RELEASE, keyId: b64(made.keyId), attestation: b64(made.attestation), challenge }), env),
     401,
@@ -465,7 +469,7 @@ test("until attestation is required, a build it doesn't accept is never shut out
 
 test("a policy refusal is only given to an otherwise valid attestation", async () => {
   // A forged attestation for a build it wouldn't accept is still just invalid.
-  const forged = await input({ challenge: CHALLENGE, nonce: new Uint8Array(32), launch: { category: 3 } });
+  const forged = await input({ challenge: CHALLENGE, nonce: new Uint8Array(32), launch: { category: 1 } });
   await refusedFor(verifyAttestation(forged, pki.roots), /nonce: mismatch/);
   const mac = await input({ challenge: CHALLENGE, platform: "mac", keyId: new Uint8Array(32).fill(1) });
   await refusedFor(verifyAttestation(mac, pki.roots), /keyId/);
@@ -716,7 +720,7 @@ test("an assertion's launch category and bundle version are checked like a regis
   const send = async (launch: Launch, challenge?: string) =>
     worker.fetch(await attestedRequest(env, key, counter++, challenge ? { challenge } : {}, launch), env);
   // A build it doesn't accept: 403, and its challenge is left unspent.
-  for (const launch of [{ category: 3 }, { category: 1 }, { bundleVersion: "0.0.9" }, { bundleVersion: "one" }, { bundleVersion: "0.1.0-beta" }]) {
+  for (const launch of [{ category: 1 }, { category: 5 }, { bundleVersion: "0.0.9" }, { bundleVersion: "one" }, { bundleVersion: "0.1.0-beta" }]) {
     const challenge = await newChallenge(env);
     await expectError(await send(launch, challenge), 403, "app_not_accepted");
     assert.ok(challenges.storage("challenges").map.has(challenge), JSON.stringify(launch));

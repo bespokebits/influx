@@ -268,10 +268,17 @@ export async function verifyAssertion(input: Assertion): Promise<{ counter: numb
 /** The authenticator data's flag saying extensions follow (WebAuthn's ED). */
 const EXTENSIONS_FLAG = 0x80;
 
-/** Which launch categories each environment's app may run as. */
+/**
+ * Which launch categories each environment's app may run as. Development
+ * signing (3) needs the team's development certificate and a profile that
+ * lists the device, so only the team can make such a build.
+ */
 const CATEGORIES: Record<"production" | "development", readonly number[]> = {
-  // The release app comes from TestFlight (2) or the App Store (4).
-  production: [2, 4],
+  // The release app and Influx Preview come from TestFlight (2) or the App
+  // Store (4), or are development-signed (3): the maintainer runs local
+  // builds of both while TestFlight can't take builds (influx-dev#293,
+  // ADR 0033).
+  production: [2, 3, 4],
   // The debug app is development-signed (3).
   development: [3],
 };
@@ -307,7 +314,7 @@ function acceptLaunchContext(context: LaunchContext, environment: "production" |
   // Only a development-signed build may leave its version out, and then no
   // minimum applies to it.
   if (context.bundleVersion === undefined) {
-    if (environment === "development") return;
+    if (context.category === 3) return;
     refuse("extensions: bundle version missing");
   }
   // Without a minimum, any version will do; with one, it must be a version

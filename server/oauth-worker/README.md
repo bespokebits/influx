@@ -13,7 +13,7 @@ The hosts are `HOSTS` in `src/index.ts` and the `routes` in `wrangler.toml`; kee
 | `POST /oauth/challenge` | A single-use App Attest challenge, below. | the Worker |
 | `POST /oauth/register` | Registers an install's App Attest key, below. | the Worker |
 | `GET /oauth/usage` | `{"day", "count", "limit", "attested", "unattested", "events"}`: today's assertions against the daily limit (UTC), for a volume alert, and how many of them came from attested callers. `events` counts the day's challenges, registrations by platform, refused registrations and assertions by the check that failed, attested requests by the app and platform their key was registered for (`attested: Influx Preview ios`), unattested requests by source (the app, the deploy check, or other) and, for the app, its platform (`X-Influx-Platform`) and the reason it gave (`X-Influx-Unattested`: the step that failed and DeviceCheck's error code, `reassert-…` when a replacement key failed too), and each field report's outcome (`report: stored`, `report: invalid`, `report: not attested`…), so a rollout shows whether installs attest and reports arrive. Reading it counts nothing. | the Worker |
-| `POST /perf/report` | Stores one field performance report from an attested TestFlight install, below. | the Worker |
+| `POST /perf/report` | Stores one field performance report from an attested test install (TestFlight or development-signed), below. | the Worker |
 | `GET /perf/reports?days=N` | `{"days", "reports", "summaries"}`: the last N UTC days' reports (1 to 90, default 30), newest first, and a summary per platform and build, below. Reports hold nothing about who sent them; reading them counts nothing. | the Worker |
 | `/.well-known/apple-app-site-association` | The app IDs allowed to take the callback, for the release, Preview, dev and UI-test bundle IDs under both app names (`dev.bespokebits.influx…` since the rename, `dev.bespokebits.flux…` until no installed build uses it), the same file on both hosts, served as `application/json` (by the `public/_headers` rule and by the Worker). It uses the current signing team, KV99MN4F58; regenerate it from `apple-app-site-association.template.json` when the Bespoke Bits team arrives. List a new app ID at least a day before its first build is installed, below. | `public/.well-known/` |
 
@@ -89,7 +89,7 @@ Both the attestation's and every assertion's authenticator data must end in an e
 
 | Entry | Must be |
 | --- | --- |
-| `apple_validation_category_01` | how the app was signed: 2 (TestFlight) or 4 (App Store) for `dev.bespokebits.influx`, 3 (development) for `dev.bespokebits.influx.dev` |
+| `apple_validation_category_01` | how the app was signed: 2 (TestFlight), 3 (development) or 4 (App Store) for `dev.bespokebits.influx` and `.preview`, 3 for `dev.bespokebits.influx.dev` (ADR 0033) |
 | `apple_bundle_version_01` | the app's bundle version, present, and not below `MIN_BUNDLE_VERSION` |
 
 The key's record keeps the category and bundle version last attested, for information only, and the attestation statement's `receipt` (base64), unchecked, for a later fraud-risk check with Apple. A registration without a receipt is refused.
@@ -122,7 +122,7 @@ An assertion is checked against the stored key, in this order: the signature ove
 
 ## Field performance reports (ADR 0034)
 
-TestFlight installs send MetricKit's daily figures, so performance is judged from ordinary use (`src/perf.ts`). The app sends one report per MetricKit payload, about one a day.
+Test installs, TestFlight or development-signed, send MetricKit's daily figures, so performance is judged from ordinary use (`src/perf.ts`). The app sends one report per MetricKit payload, about one a day.
 
 `POST /perf/report` takes `{"challenge": "<challenge>", "report": {…}}`, attested exactly like an assertion request: a fresh challenge from `/oauth/challenge`, and `X-Influx-Key` and `X-Influx-Assertion` over the exact body. Attestation is required whatever `REQUIRE_ATTESTATION` says. The report must have exactly these fields, `resume` and `sammyMedia` optional:
 

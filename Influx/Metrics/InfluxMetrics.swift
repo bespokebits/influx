@@ -14,8 +14,8 @@ import MetricKit
 import os
 import StoreKit
 
-/// Called once this install is known to be a TestFlight one and MetricKit
-/// will deliver to it.
+/// Called once this install is known to be a test one (TestFlight or
+/// development-signed) and MetricKit will deliver to it.
 public typealias Ready = @Sendable @convention(block) () -> Void
 /// Hands the app one MetricKit delivery's figures, as a JSON array of
 /// `PerformanceReport.Measured`.
@@ -27,14 +27,16 @@ private let log = Logger(subsystem: "dev.bespokebits.influx", category: "Metrics
 private let current = OSAllocatedUnfairLock<Subscriber?>(initialState: nil)
 
 /// Subscribes to MetricKit if, and only if, the App Store's app transaction
-/// names the sandbox environment, as TestFlight's does (and a
-/// development-signed build's, which `isTestFlightApp` then leaves out): an
-/// App Store or Xcode build reports nothing. Returns at once;
-/// the check runs in the background. Calling it again does nothing.
+/// names a test environment: sandbox, as TestFlight's and a
+/// development-signed build's do, or Xcode's. An App Store build reports
+/// nothing. A development-signed build reports too, since the maintainer
+/// runs local builds of Influx while its testers are internal
+/// (influx-dev#293, ADR 0034). Returns at once; the check runs in the
+/// background. Calling it again does nothing.
 @_cdecl("influx_metrics_start")
 public func influx_metrics_start(_ ready: @escaping Ready, _ deliver: @escaping Deliver) {
     Task.detached(priority: .utility) {
-        guard await isTestFlight() else { return }
+        guard await isTestBuild() else { return }
         let subscriber = Subscriber(deliver: deliver)
         let added = current.withLock { current in
             guard current == nil else { return false }
@@ -47,14 +49,15 @@ public func influx_metrics_start(_ ready: @escaping Ready, _ deliver: @escaping 
     }
 }
 
-/// Whether the App Store's signed record of this install says TestFlight.
-private func isTestFlight() async -> Bool {
+/// Whether the App Store's signed record of this install says it is a test
+/// build: TestFlight's or a development-signed one, not the App Store's.
+private func isTestBuild() async -> Bool {
     do {
         guard case let .verified(transaction) = try await AppTransaction.shared else {
             log.notice("app transaction unverified: no field reports")
             return false
         }
-        return transaction.environment == .sandbox
+        return transaction.environment == .sandbox || transaction.environment == .xcode
     } catch {
         log.notice("no app transaction (\(error.localizedDescription, privacy: .public)): no field reports")
         return false
@@ -69,13 +72,12 @@ private final class Subscriber: NSObject, MXMetricManagerSubscriber, Sendable {
     }
 
     func didReceive(_ payloads: [MXMetricPayload]) {
-        // A development-signed build also gets a sandbox app transaction,
-        // so each payload must also say it came from a TestFlight install.
-        // (The Worker refuses a development-signed build's attestation too.)
-        // A payload that spans an update mixes two builds' figures, which
-        // can't be told apart, so it is left out.
-        let testFlight = payloads.filter { $0.metaData?.isTestFlightApp == true && !$0.includesMultipleApplicationVersions }
-        guard !testFlight.isEmpty, let json = try? JSONEncoder().encode(testFlight.map(Measured.init)) else { return }
+        // TestFlight and development-signed installs both report
+        // (influx-dev#293); their build numbers tell them apart. A payload
+        // that spans an update mixes two builds' figures, which can't be
+        // told apart, so it is left out.
+        let kept = payloads.filter { !$0.includesMultipleApplicationVersions }
+        guard !kept.isEmpty, let json = try? JSONEncoder().encode(kept.map(Measured.init)) else { return }
         deliver(json as NSData)
     }
 }
