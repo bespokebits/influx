@@ -12,7 +12,8 @@
 #       is kept and installs on its own once it can
 #       (scripts/device-install-queue.sh).
 #   scripts/local-device-build.sh mac [--app influx]
-#       Build for macOS and zip the app for the test Mac.
+#       Build for macOS and zip the app for the test Mac, whose installer
+#       (scripts/test-mac, set up once) installs it within a minute.
 #
 #   --app preview|influx  which app (default preview). Influx is the
 #                      production app, Release configuration: only while its
@@ -49,7 +50,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-usage() { sed -n '2,48p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,49p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 platform="${1:-}"; [[ "$platform" == ios || "$platform" == mac ]] || usage
 shift
@@ -191,5 +192,26 @@ else
   rm -f "$partial"
   ditto -c -k --keepParent "$app_path" "$partial"
   mv -f "$partial" "$zip"
+  # Only the newest zip of each app is installed, so older ones go.
+  prefix="${name// /-}"
+  for old in "$out/$prefix"-*.zip; do
+    [[ -f "$old" && "$old" != "$zip" ]] || continue
+    # Influx-*.zip also matches Influx Preview's zips.
+    [[ "$prefix" == Influx && "$(basename "$old")" == Influx-Preview-* ]] && continue
+    rm -f "$old"
+  done
+  # The test Mac's installer (scripts/test-mac) takes each new zip from this
+  # folder. Its files are kept current here for setup.sh to install from.
+  mkdir -p "$out/test-mac"
+  for f in setup.sh install-builds.sh; do
+    cp "scripts/test-mac/$f" "$out/test-mac/.$f.new" && mv -f "$out/test-mac/.$f.new" "$out/test-mac/$f"
+  done
+  echo "$team" >"$out/test-mac/team"
   echo "done: $zip"
+  heartbeat="$(cat "$out/influx-mac-heartbeat" 2>/dev/null || true)"
+  if [[ -n "$heartbeat" ]]; then
+    echo "the test Mac installs it on its own within a minute; result: $out/influx-mac-install-status.log (installer last ran $heartbeat)"
+  else
+    echo "the test Mac's installer has never run: on the test Mac, run test-mac/setup.sh from this folder once (docs/device-builds.md)"
+  fi
 fi

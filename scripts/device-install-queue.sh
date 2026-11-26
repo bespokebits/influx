@@ -139,6 +139,8 @@ wait_install() {
     app="$(find "$dir/builds/$id" -maxdepth 1 -name '*.app' -type d 2>/dev/null | head -n1)"
     label="$(cat "$dir/builds/$id/label" 2>/dev/null || echo "$id")"
     if [[ -z "$app" ]]; then
+      # A newer build replaced this one between reading `current` and here.
+      [[ "$(cat "$dir/current" 2>/dev/null || true)" == "$id" ]] || continue
       echo "device-install-queue: queued build $id has no app" >&2; return 1
     fi
 

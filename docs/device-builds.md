@@ -53,23 +53,35 @@ up-to-date checkout of `main` or the branch to try:
    scripts/local-device-build.sh mac
    ```
 
-   It ends `done: <folder>/Influx-Preview-<commit>.zip`.
+   It ends `done: <folder>/Influx-Preview-<commit>.zip`, then says when the
+   test Mac's installer last ran.
 
-4. On the test Mac, quit Influx Preview, then unpack, check and open the
-   build (put the zip's path from step 3, as the test Mac sees it, in `zip`):
-
-   ```sh
-   set -e; zip="<path to Influx-Preview-<commit>.zip>"
-   mkdir -p ~/Applications/InfluxLocal && cd ~/Applications/InfluxLocal
-   rm -rf "Influx Preview.app" && ditto -x -k "$zip" .
-   xattr -dr com.apple.quarantine "Influx Preview.app"
-   codesign --verify --deep --strict "Influx Preview.app" && echo "signature ok"
-   open "Influx Preview.app"
-   ```
-
-   It prints `signature ok` and opens the app. If the app won't open, run
+4. The test Mac installs it on its own within a minute: its installer takes
+   the newest zip of each app from that folder, checks the build is signed
+   by the team under the app's own bundle ID and is newer than the copy
+   installed, quits the app if it runs, replaces it in `/Applications`,
+   keeps the replaced copy in
+   `~/Library/Application Support/influx-local-install/previous/`, and opens
+   it again. Each outcome is a line in `influx-mac-install-status.log` in
+   the folder; `influx-mac-heartbeat` beside it is the installer's last run.
+   If the app won't open, run
    `system_profiler SPHardwareDataType | grep "Provisioning UDID"` and check
    that the UDID is in the Mac profile.
+
+   **Once per test Mac**, set the installer up from the folder, which the
+   build keeps current in `test-mac/`:
+
+   ```sh
+   bash <the folder, as the test Mac sees it>/test-mac/setup.sh
+   ```
+
+   It builds "Influx Local Installer.app" in `~/Applications` around
+   `scripts/test-mac/install-builds.sh`, runs it once in front so macOS can
+   ask to let it read the network volume and replace apps (click Allow;
+   App Management is in System Settings > Privacy & Security if it was
+   missed), and loads a LaunchAgent that runs it every minute. Run it again
+   after `scripts/test-mac` changes: the installer runs the copy sealed in
+   the app, never the one in the folder.
 
 5. Check the build: the version line on the Sources screen (the About panel
    on the Mac) names the commit, and your
@@ -81,18 +93,11 @@ up-to-date checkout of `main` or the branch to try:
 Add `--app influx` to steps 2 and 3. The build is the Release configuration
 under the production bundle ID, with a build number above Influx's last
 TestFlight build (see Build numbers). On the iPhone it replaces the TestFlight
-Influx and keeps its data. On the Mac, the TestFlight copy lives in
-`/Applications`, and two copies of one app share one store, so replace it
-rather than unpacking beside it:
-
-```sh
-set -e; zip="<path to Influx-<commit>.zip>"
-osascript -e 'quit app id "dev.bespokebits.influx"'
-tmp="$(mktemp -d)" && ditto -x -k "$zip" "$tmp"
-xattr -dr com.apple.quarantine "$tmp/Influx.app"
-codesign --verify --deep --strict "$tmp/Influx.app" && echo "signature ok"
-rm -rf /Applications/Influx.app && mv "$tmp/Influx.app" /Applications/ && open /Applications/Influx.app
-```
+Influx and keeps its data. On the Mac, the installer replaces the copy in
+`/Applications` (the TestFlight copy lives there, and two copies of one app
+share one store, so it never unpacks one beside it). It installs only a
+build numbered above the installed one, so it never replaces a later
+TestFlight build.
 
 Each step needs a development profile for `dev.bespokebits.influx` on that
 platform that lists the device. The next TestFlight Influx installs over the
