@@ -12,7 +12,7 @@
       "Content-Type": "application/vnd.sammy.rich-feed+json; version=1",
       "Cache-Control": "private, no-cache",
       "Vary": "Accept",
-      "ETag": "W/\"rich-thread-v1-292735d0fe809f108c3c4d545ebef1bffc885738\""
+      "ETag": "W/\"rich-thread-v1-7a0d02b659fe262fad8cd1b8ca9e373285b8a782\""
     },
     "body": {
       "format": "sammy.rich-thread",
@@ -104,7 +104,8 @@
         },
         "capabilities": [
           "text",
-          "thread"
+          "thread",
+          "reply"
         ],
         "url": "https://www.example.com/author/posts/50",
         "author": {
@@ -115,6 +116,9 @@
         "links": [],
         "thread": {
           "ref": "contract-thread-1"
+        },
+        "replyTo": {
+          "handle": "@another_author"
         },
         "publishedAt": "2026-11-03T08:00:00Z"
       },
@@ -172,14 +176,14 @@
     "request": {
       "headers": {
         "Accept": "application/vnd.sammy.rich-feed+json; version=1",
-        "If-None-Match": "W/\"rich-thread-v1-292735d0fe809f108c3c4d545ebef1bffc885738\""
+        "If-None-Match": "W/\"rich-thread-v1-7a0d02b659fe262fad8cd1b8ca9e373285b8a782\""
       }
     },
     "response": {
       "status": 304,
       "headers": {
         "Cache-Control": "private, no-cache",
-        "ETag": "W/\"rich-thread-v1-292735d0fe809f108c3c4d545ebef1bffc885738\"",
+        "ETag": "W/\"rich-thread-v1-7a0d02b659fe262fad8cd1b8ca9e373285b8a782\"",
         "Vary": "Accept"
       }
     }

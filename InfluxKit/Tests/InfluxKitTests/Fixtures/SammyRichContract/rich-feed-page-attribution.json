@@ -27,7 +27,8 @@
       },
       "capabilities": [
         "text",
-        "thread"
+        "thread",
+        "reply"
       ],
       "url": "https://www.example.com/author/posts/50",
       "author": {
@@ -38,6 +39,9 @@
       "links": [],
       "thread": {
         "ref": "contract-thread-1"
+      },
+      "replyTo": {
+        "handle": "@another_author"
       },
       "publishedAt": "2026-11-03T08:00:00Z"
     },

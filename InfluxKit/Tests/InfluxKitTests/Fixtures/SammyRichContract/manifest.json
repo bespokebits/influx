@@ -1,5 +1,5 @@
 {
-  "contractVersion": 8,
+  "contractVersion": 9,
   "files": [
     {
       "name": "rich-feed-changes.json",
@@ -51,7 +51,7 @@
     },
     {
       "name": "rich-feed-page-attribution.json",
-      "sha256": "e74a93ebc4cc1624b4a3098ecc0f44582674e05ff1495f502ce7cdf40c05709a"
+      "sha256": "783b1c0e276b6d4d2a9b84bb1cc8de0387e4743639ff187911378ba8b0478fb8"
     },
     {
       "name": "rich-feed-page-expired.json",
@@ -75,7 +75,7 @@
     },
     {
       "name": "rich-feed-thread.json",
-      "sha256": "125aff02c3187c024fa8dbbc0f50cbd6c417c62b0b48fd355e83fc0f1ee3af97"
+      "sha256": "583c62750d216fab829ef03f16e3acf2527e56fecd140a6e903a2105aef1d70a"
     }
   ]
 }

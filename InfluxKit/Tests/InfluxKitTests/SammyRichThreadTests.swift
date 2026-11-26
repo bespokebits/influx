@@ -162,6 +162,8 @@ private final class ThreadServer: @unchecked Sendable {
         #expect(quoted.media.map(\.id) == ["example-image-3"])
         #expect(quoted.publishedAt == FeedDate.iso8601("2026-10-20T06:00:00Z"))
         #expect(page.posts[3].quote == .unavailable(url: "https://www.example.com/other/posts/55"))
+        // The thread's focus replies to Another Author; nothing else replies.
+        #expect(page.posts.map(\.replyToHandle) == ["@another_author", nil, nil, nil, nil])
         // Nothing else carries any of them.
         #expect(page.posts.filter { $0.threadRef != nil }.count == 1)
         #expect(page.posts.filter { $0.repostedBy != nil }.count == 1)
@@ -231,6 +233,52 @@ private final class ThreadServer: @unchecked Sendable {
         #expect(try await Self.row(rows, Self.cardID, in: store).0.authorHandle == "@another_author")
         // The feed's author has no handle on the page: the row shows the host, as before.
         #expect(try await Self.row(rows, Self.quoteID, in: store).0.authorHandle == "example.com")
+    }
+
+    @Test func aReplyShowsWhomItRepliesToAndOpensItsThreadFromThere() async throws {
+        let server = try ThreadServer()
+        let (_, connector) = try Self.stored(server)
+        let (store, _) = try await Self.refreshed(connector)
+        let rows = try await store.rows()
+        let (row, item) = try await Self.row(rows, Self.threadID, in: store)
+        // The row's "Replying to" line, as a Mastodon or Bluesky reply has.
+        #expect(item.replyToHandle == "@another_author")
+        #expect(row.replyToHandle == "@another_author")
+        #expect(row.hasThread)
+        // A post that replies to nothing has no such line.
+        for id in [Self.repostID, Self.quoteID, Self.unavailableID, Self.cardID] {
+            #expect(try await Self.row(rows, id, in: store).0.replyToHandle == nil, "\(id)")
+        }
+        // The thread's focus says it too.
+        let thread = try await connector.thread(of: ItemReference(try await Self.focus(store)))
+        #expect(thread.post.replyToHandle == "@another_author")
+        #expect(thread.ancestors.allSatisfy { $0.replyToHandle == nil })
+    }
+
+    @Test(arguments: ["", "@", "another_author", "@another author", "@" + String(repeating: "x", count: 65), "@é"])
+    func aReplyToOutsideTheGrammarIsLeftOutAndThePostStays(_ handle: String) throws {
+        let page = try RichFixtures.page("rich-feed-page-attribution.json") { page in
+            var items = try #require(page["items"] as? [[String: Any]])
+            items[0]["replyTo"] = ["handle": handle]
+            page["items"] = items
+        }
+        let decoded = try RichFeedPage.decode(page, feedID: Self.feed, feedURL: URL(string: RichFixtures.richFeedURL)!)
+        #expect(decoded.posts.count == 5)
+        #expect(decoded.posts[0].replyToHandle == nil)
+        #expect(decoded.posts[0].threadRef == ThreadServer.ref)
+    }
+
+    @Test(arguments: [0, 1, 2, 3])
+    func aReplyToOfAnotherShapeIsLeftOutAndThePostStays(_ shape: Int) throws {
+        let values: [Any] = [NSNull(), "@another_author", 7, ["name": "Another Author"]]
+        let page = try RichFixtures.page("rich-feed-page-attribution.json") { page in
+            var items = try #require(page["items"] as? [[String: Any]])
+            items[0]["replyTo"] = values[shape]
+            page["items"] = items
+        }
+        let decoded = try RichFeedPage.decode(page, feedID: Self.feed, feedURL: URL(string: RichFixtures.richFeedURL)!)
+        #expect(decoded.posts.count == 5)
+        #expect(decoded.posts[0].replyToHandle == nil)
     }
 
     @Test func aSharedArticleIsTheRowsLinkCardWithItsPictureAsAReference() async throws {
@@ -365,6 +413,7 @@ private final class ThreadServer: @unchecked Sendable {
         let page = try await RichFixtures.connector(try RichFixtures.pages()).fetch(RichFixtures.request(source), from: source)
         #expect(page.items.count == 2)
         #expect(page.items.allSatisfy { $0.boostedBy == nil && $0.boostedByID == nil && $0.quote == nil && $0.actionRef == nil })
+        #expect(page.items.allSatisfy { $0.replyToHandle == nil })
     }
 
     /// Each of these breaks the contract and drops its post alone, as any

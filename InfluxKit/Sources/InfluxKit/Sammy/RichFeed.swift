@@ -147,6 +147,9 @@ struct RichFeedPage: Sendable, Hashable {
         /// The source's preview of one of the post's links, on a post with
         /// no media and no quote.
         var card: Card?
+        /// The handle of whom the post replies to (`replyTo.handle`), kept
+        /// only when it fits the contract's grammar.
+        var replyToHandle: String?
     }
 
     /// A link card (`card`): one of the post's links, as the source shows
@@ -322,6 +325,9 @@ struct RichFeedPage: Sendable, Hashable {
             var image: RawImage?
         }
         struct RawLink: Decodable { var url: String; var text: String? }
+        /// Whom a post replies to, as sent. Not part of the post either: one
+        /// that doesn't fit the contract is left out and the post stays.
+        struct RawReplyTo: Decodable { var handle: String }
         struct RawThread: Decodable { var ref: String }
 
         /// Any key of an object, to tell which fields it has.
@@ -412,9 +418,11 @@ struct RichFeedPage: Sendable, Hashable {
         var quote: RawQuote?
         var thread: RawThread?
         var card: RawCard?
+        var replyTo: RawReplyTo?
 
         enum CodingKeys: String, CodingKey {
             case id, canonicalId, aliases, classification, url, author, text, links, media, publishedAt, repostedBy, quote, thread, card
+            case replyTo
         }
 
         init(from decoder: any Decoder) throws {
@@ -440,6 +448,7 @@ struct RichFeedPage: Sendable, Hashable {
             quote = try optional(RawQuote.self, .quote)
             thread = try optional(RawThread.self, .thread)
             card = (try? container.decodeIfPresent(RawCard.self, forKey: .card)) ?? nil
+            replyTo = (try? container.decodeIfPresent(RawReplyTo.self, forKey: .replyTo)) ?? nil
         }
 
         /// The post, or nil when it breaks a rule of the contract.
@@ -469,7 +478,8 @@ struct RichFeedPage: Sendable, Hashable {
                 authorURL: author.url.flatMap { RichFeedPage.isSafeHTTPS($0) ? $0 : nil }, authorAvatarID: author.avatarID,
                 authorHandle: author.handle,
                 text: text, links: links, media: media, publishedAt: published,
-                repostedBy: repost, quote: quoted, threadRef: thread?.ref, card: shownCard
+                repostedBy: repost, quote: quoted, threadRef: thread?.ref, card: shownCard,
+                replyToHandle: replyTo.flatMap { RichFeedPage.isHandle($0.handle) ? $0.handle : nil }
             )
         }
     }
@@ -714,6 +724,9 @@ enum RichFeedMapper {
             boostedBy: post.repostedBy?.name,
             boostedByID: post.repostedBy?.url,
             boostedByAvatar: avatar(post.repostedBy?.avatarID, feedID: feedID, accountID: source.accountID, thread: thread),
+            // "Replying to @…" above the text, as a Mastodon or Bluesky reply
+            // shows it; a tap on it opens the thread.
+            replyToHandle: post.replyToHandle,
             linkCard: linkCard(post.card, feedID: feedID, accountID: source.accountID, thread: thread),
             media: media(post.media, feedID: feedID, accountID: source.accountID, thread: thread),
             actionRef: post.threadRef.map { SammyThreadRef(ref: $0).actionRef },
