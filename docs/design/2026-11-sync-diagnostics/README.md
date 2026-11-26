@@ -80,6 +80,10 @@ clipboard of the machine drawing the pictures.
 
 ## Capturing again
 
+Capture from a checkout of `b616133`. The mark the panel and the fixture
+draw there (`SlipsMark`) was later replaced by the Full Circle ring and
+removed (#297), so neither builds on a later commit.
+
 The fixture is not part of the test suite, and lives here so it isn't run
 with it. It is copied into the test target only for a capture run, in a
 working copy, and is never committed there.

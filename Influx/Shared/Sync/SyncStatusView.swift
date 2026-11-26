@@ -17,7 +17,7 @@ struct SyncStatusView: View {
         let status = sync.status
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                SlipsMarkView(phase: status.phase.mark)
+                RingMarkView(phase: status.phase.ring)
                     .frame(width: 28, height: 28)
                 Text(headline(status.phase))
                     .font(.system(.title3, design: .serif, weight: .semibold))

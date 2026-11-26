@@ -1,7 +1,8 @@
 import CoreGraphics
 import Foundation
 
-/// The sync button's mark and the pull-to-refresh mark ("Full Circle",
+/// The sync button's mark, also beside the sync status panel's headline,
+/// and the pull-to-refresh mark ("Full Circle",
 /// bespokebits/influx-dev#254): a hairline progress ring on a 24-point
 /// grid, as plain geometry a given time into a phase. The views draw
 /// whatever this says, so the motion can be tested without a screen.
