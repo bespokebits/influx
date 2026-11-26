@@ -35,6 +35,17 @@ up-to-date checkout of `main` or the branch to try:
    ```
 
    It ends `done: Influx Preview <version> (<build>) from <commit> is on the iPhone`.
+   If the phone can't be reached (asleep, not unlocked since it started, or
+   away), it ends `queued: … installs on its own once the iPhone can be
+   reached` instead, and nobody needs to do anything: the build is kept in
+   `~/.local/state/influx-local-build/ios/<device>/<bundle ID>/`, and a
+   waiter in the background tries every two minutes, with no time limit,
+   until it is on the phone. A newer build for the same app replaces one
+   still waiting. If the phone answers but won't install the build (it is
+   out of space, say), the script or the waiter stops with the phone's
+   error and keeps the build; fix it, then start the waiter again (below). The waiter's log is `waiter.log` in that folder. After the
+   build machine restarts, start the waiter again with
+   `scripts/device-install-queue.sh resume <device> <bundle ID>`.
 
 3. Build for the Mac:
 

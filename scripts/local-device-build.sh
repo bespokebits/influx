@@ -8,7 +8,9 @@
 #   scripts/local-device-build.sh ios [--app influx] [--device <udid>] [--no-install]
 #       Build for a paired iPhone and install it over the network. It
 #       replaces the same app from TestFlight (same bundle ID and team, so
-#       its data and sign-ins stay).
+#       its data and sign-ins stay). If the phone can't be reached, the build
+#       is kept and installs on its own once it can
+#       (scripts/device-install-queue.sh).
 #   scripts/local-device-build.sh mac [--app influx]
 #       Build for macOS and zip the app for the test Mac.
 #
@@ -47,7 +49,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-usage() { sed -n '2,46p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+usage() { sed -n '2,48p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 platform="${1:-}"; [[ "$platform" == ios || "$platform" == mac ]] || usage
 shift
@@ -162,15 +164,32 @@ fi
 
 if [[ "$platform" == ios ]]; then
   if [[ "$install" == 0 ]]; then echo "built and checked, not installed: $app_path"; exit 0; fi
+  # The queue keeps a copy until it is on the phone, since the build folder
+  # gets cleaned up, and replaces any older build still waiting for it.
+  queue=scripts/device-install-queue.sh
+  label="$name $(plist CFBundleShortVersionString "$info") ($build) from $commit"
+  "$queue" stage "$device" "$bundle_id" "$app_path" "$label" >/dev/null
   echo "installing on $device"
-  xcrun devicectl device install app --device "$device" "$app_path" >/dev/null
-  echo "done: $name $(plist CFBundleShortVersionString "$info") ($build) from $commit is on the iPhone"
+  status=0
+  "$queue" wait "$device" "$bundle_id" --attempts 1 || status=$?
+  if [[ "$status" == 75 ]]; then
+    # Not reachable now (asleep, locked since it started, or away): a waiter
+    # in the background tries every few minutes until it is.
+    "$queue" resume "$device" "$bundle_id"
+    echo "queued: $label installs on its own once the iPhone can be reached"
+  elif [[ "$status" != 0 ]]; then
+    exit "$status"
+  fi
 else
   tmp="${TMPDIR:-/tmp}"
   out="${INFLUX_LOCAL_BUILD_OUT:-${tmp%/}/influx-local-build}"
   mkdir -p "$out"
   zip="$out/${name// /-}-$commit.zip"
-  rm -f "$zip"
-  ditto -c -k --keepParent "$app_path" "$zip"
+  # Written under another name and renamed when whole, so whatever watches
+  # the folder never opens a zip that is still being written.
+  partial="$out/.${name// /-}-$commit.zip.partial"
+  rm -f "$partial"
+  ditto -c -k --keepParent "$app_path" "$partial"
+  mv -f "$partial" "$zip"
   echo "done: $zip"
 fi
