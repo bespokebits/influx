@@ -7,7 +7,7 @@
 // field performance reports attested TestFlight installs send (ADR 0034).
 
 import { base64url, utf8 } from "./bytes.ts";
-import { callerAttestation, challenge, note, register, type Options } from "./callers.ts";
+import { attestationRequired, callerAttestation, challenge, note, rateLimited, register, type Options } from "./callers.ts";
 import { bodyBytes, error, json, jsonObject } from "./http.ts";
 import type { Kind, Namespace } from "./objects.ts";
 import { report, reports } from "./perf.ts";
@@ -26,7 +26,7 @@ export interface Env {
   DAILY_LIMIT: string;
   /** The Apple team whose App IDs attested keys must name. */
   APPLE_TEAM_ID?: string;
-  /** "true" refuses assertion requests without App Attest headers. */
+  /** Anything but "false" refuses assertion requests without App Attest headers. */
   REQUIRE_ATTESTATION?: string;
   /** The lowest app bundle version it attests, dotted numbers; unset accepts any. */
   MIN_BUNDLE_VERSION?: string;
@@ -159,9 +159,10 @@ async function assertion(request: Request, env: Env, origin: string, options: Op
   if (attestation === "unknown") return error(401, "key_unknown");
   // A build it doesn't accept: neither a new key nor a retry will help. Until
   // attestation is required, it is signed for like any unattested caller.
-  if (attestation === "policy" && env.REQUIRE_ATTESTATION === "true") return error(403, "app_not_accepted");
+  if (attestation === "policy" && attestationRequired(env)) return error(403, "app_not_accepted");
   if (attestation === "refused") return error(401, "attestation_required");
-  if (attestation === "none" && env.REQUIRE_ATTESTATION === "true") return error(401, "attestation_required");
+  if (attestation === "limited") return error(429, "rate_limited", { "Retry-After": "3600" });
+  if (attestation === "none" && attestationRequired(env)) return error(401, "attestation_required");
 
   if (!(await underDailyLimit(env, attestation === "attested" ? "attested" : "unattested"))) {
     return error(503, "daily_limit", { "Retry-After": "3600" });
@@ -222,9 +223,11 @@ const UNATTESTED_REASON =
  * of those were attested, with the day's attestation events (challenges,
  * registrations, and refusals by the check that failed) to show whether
  * installs attest. It holds nothing secret, and reading it counts nothing.
+ * Each read lists the day's counts, so it shares the per-address limit.
  */
 async function usage(request: Request, env: Env): Promise<Response> {
   if (request.method !== "GET") return error(405, "method_not_allowed", { Allow: "GET" });
+  if (await rateLimited(request, env)) return error(429, "rate_limited", { "Retry-After": "60" });
   const limit = Number.parseInt(env.DAILY_LIMIT ?? "", 10);
   const counter = env.DAILY_COUNT.get(env.DAILY_COUNT.idFromName("assertions"));
   const { day, count, attested, unattested, events } = (await (await counter.fetch(new Request("https://count/"))).json()) as {

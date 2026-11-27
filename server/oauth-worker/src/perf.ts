@@ -6,7 +6,7 @@
 // address or key) is kept.
 
 import { PREVIEW_APP } from "./attest.ts";
-import { attestedCaller, note, rateLimited, type Options } from "./callers.ts";
+import { attestationRequired, attestedCaller, note, rateLimited, type Options } from "./callers.ts";
 import { bodyBytes, error, json, jsonObject } from "./http.ts";
 import type { Env } from "./index.ts";
 import { PERF_RETENTION_DAYS } from "./objects.ts";
@@ -276,7 +276,11 @@ export async function report(request: Request, env: Env, options: Options): Prom
     await note(env, "report: build not accepted");
     // `app_not_accepted` would also stop the app's Bluesky sign-ins for the
     // run, so it is given only once assertions get it too (ADR 0033).
-    return env.REQUIRE_ATTESTATION === "true" ? error(403, "app_not_accepted") : error(403, "report_not_accepted");
+    return attestationRequired(env) ? error(403, "app_not_accepted") : error(403, "report_not_accepted");
+  }
+  if (attestation === "limited") {
+    await note(env, "report: key's daily allowance spent");
+    return error(429, "rate_limited", { "Retry-After": "3600" });
   }
   if (attestation !== "attested") {
     await note(env, "report: not attested");

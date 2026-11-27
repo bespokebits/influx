@@ -15,6 +15,8 @@ async function makeEnv(overrides: Partial<Env> = {}): Promise<{ env: Env; public
     SIGNING_KID: "key-1",
     ALLOWED_ISSUERS: "https://bsky.social https://pds.example.com:8443",
     DAILY_LIMIT: "2000",
+    // Phase 1 of ADR 0033, where attestation is optional; only this exact value is.
+    REQUIRE_ATTESTATION: "false",
     RATE_LIMITER: { limit: async () => ({ success: true }) },
     DAILY_COUNT: countNamespace(),
     ASSETS: { fetch: async () => new Response("asset") },
@@ -194,6 +196,38 @@ test("usage reports today's count without counting", async () => {
   // It works before the key is configured, and only answers GET.
   assert.equal((await worker.fetch(new Request("https://flux.bespokebits.dev/oauth/usage"), { ...env, SIGNING_KID: "" })).status, 200);
   assert.equal((await worker.fetch(new Request("https://flux.bespokebits.dev/oauth/usage", { method: "POST" }), env)).status, 405);
+  // Each read lists the day's counts, so it shares the per-address limit.
+  const limited = { ...env, RATE_LIMITER: { limit: async () => ({ success: false }) } };
+  assert.equal((await worker.fetch(new Request("https://flux.bespokebits.dev/oauth/usage"), limited)).status, 429);
+});
+
+test("a body with no stated length is dropped as soon as it passes the limit", async () => {
+  const { env } = await makeEnv();
+  let sent = 0;
+  // A megabyte at a time, for as long as it is read.
+  const endless = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      sent += 1;
+      controller.enqueue(new Uint8Array(1024 * 1024));
+    },
+  });
+  const request = new Request(`${FLUX}/oauth/assertion`, { method: "POST", body: endless, duplex: "half" } as RequestInit);
+  assert.equal(request.headers.get("Content-Length"), null);
+  const response = await worker.fetch(request, env);
+  assert.equal(response.status, 400);
+  assert.deepEqual(await response.json(), { error: "invalid_request" });
+  assert.ok(sent <= 3, `read ${sent} MiB of a body whose limit is 16 KiB`);
+  // A body within the limit still reads whole when it comes in pieces.
+  const pieces = [...JSON.stringify({ aud: "https://bsky.social" })].map((character) => new TextEncoder().encode(character));
+  const inPieces = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      const piece = pieces.shift();
+      if (piece) controller.enqueue(piece);
+      else controller.close();
+    },
+  });
+  const small = new Request(`${FLUX}/oauth/assertion`, { method: "POST", body: inPieces, duplex: "half" } as RequestInit);
+  assert.equal((await worker.fetch(small, env)).status, 200);
 });
 
 test("serves exactly two hosts", () => {

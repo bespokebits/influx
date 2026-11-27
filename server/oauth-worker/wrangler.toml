@@ -30,6 +30,7 @@ APPLE_TEAM_ID = "KV99MN4F58"
 # "true" refuses assertion requests without App Attest headers (ADR 0033,
 # phase 2, since 2026-11-14). "false" would check attestation whenever it is
 # sent and sign either way; it is the fast way back if real installs fail.
+# Only that exact value makes it optional: anything else requires it.
 REQUIRE_ATTESTATION = "true"
 # The lowest app bundle version (CFBundleVersion, dotted numbers) it
 # attests, in registrations and assertions. A malformed value refuses every

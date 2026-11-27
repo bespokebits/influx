@@ -20,6 +20,15 @@ export const KEY_HEADER = "X-Influx-Key";
  */
 export const ASSERTION_HEADER = "X-Influx-Assertion";
 
+/**
+ * Whether a caller must be attested (ADR 0033). Only the exact value
+ * "false" lets unattested callers through, so a missing or mistyped
+ * setting refuses them: the safe side to fail on.
+ */
+export function attestationRequired(env: Pick<Env, "REQUIRE_ATTESTATION">): boolean {
+  return env.REQUIRE_ATTESTATION !== "false";
+}
+
 /** A challenge: 32 random bytes, base64url. */
 const CHALLENGE_FORMAT = /^[A-Za-z0-9_-]{43}$/;
 
@@ -109,7 +118,7 @@ export async function register(request: Request, env: Env, options: Options): Pr
   const environment = Object.hasOwn(ATTESTED_APPS, appId) ? ATTESTED_APPS[appId] : undefined;
   if (!environment) {
     await note(env, `register ${platform}: app ID not attested`);
-    return env.REQUIRE_ATTESTATION === "true" ? error(403, "app_not_accepted") : error(401, "attestation_invalid");
+    return attestationRequired(env) ? error(403, "app_not_accepted") : error(401, "attestation_invalid");
   }
   // The challenge is spent before anything is checked, so a failed attempt
   // can't try it again.
@@ -143,7 +152,7 @@ export async function register(request: Request, env: Env, options: Options): Pr
     // asks without it.
     if (caught instanceof Refusal) {
       await note(env, `register ${platform}: ${caught.message}`);
-      const policy = caught.kind === "policy" && env.REQUIRE_ATTESTATION === "true";
+      const policy = caught.kind === "policy" && attestationRequired(env);
       return policy ? error(403, "app_not_accepted") : error(401, "attestation_invalid");
     }
     throw caught;
@@ -265,9 +274,11 @@ async function catchUpMetric(env: Env, options: Options, key: ReturnType<typeof 
  * headers, "attested" when they check out (its challenge and counter are
  * then spent), "unknown" when the key isn't registered (never, or forgotten
  * after 90 idle days), "policy" when a genuine assertion comes from a build
- * it doesn't accept, and "refused" when anything else is wrong. The app
- * registers a new key after "unknown", gives up after "policy", and retries
- * with a fresh challenge after "refused".
+ * it doesn't accept, "limited" when the key has had its day's allowance, and
+ * "refused" when anything else is wrong. The app registers a new key after
+ * "unknown", gives up after "policy", retries with a fresh challenge after
+ * "refused", and after "limited" hears only that it is rate limited, which
+ * makes it neither retry nor replace its key.
  */
 export async function callerAttestation(
   request: Request,
@@ -279,7 +290,7 @@ export async function callerAttestation(
   return (await attestedCaller(request, raw, body, env, options)).attested;
 }
 
-type Attested = "none" | "attested" | "unknown" | "policy" | "refused";
+type Attested = "none" | "attested" | "unknown" | "policy" | "refused" | "limited";
 
 /**
  * `callerAttestation`, and for an attested caller the bundle ID its key was
@@ -315,7 +326,7 @@ export async function attestedCaller(
     const record = (await found.json()) as KeyRecord;
     // Once attestation is required, a key registered under older checks
     // counts as unknown, so its install registers again under these.
-    if (env.REQUIRE_ATTESTATION === "true" && (record.checks ?? 0) < REGISTRATION_CHECKS) {
+    if (attestationRequired(env) && (record.checks ?? 0) < REGISTRATION_CHECKS) {
       await note(env, "assertion: registered under older checks");
       return answer("unknown");
     }
@@ -343,6 +354,13 @@ export async function attestedCaller(
         body: JSON.stringify({ counter: verified.counter, category: verified.category, bundleVersion: verified.bundleVersion }),
       }),
     );
+    // Its own answer, and not a refusal: the app answers a refusal with a
+    // fresh challenge and then a new key, and a new key would start a new
+    // allowance.
+    if (advanced.status === 429) {
+      await note(env, "assertion: key's daily allowance spent");
+      return answer("limited");
+    }
     if (advanced.status !== 204) refuse("counter: not increasing");
     if (wantsMetric(env, record, Date.now())) await catchUpMetric(env, options, key, record);
     await note(env, attestedSource(record));

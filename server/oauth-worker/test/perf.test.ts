@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createWorker, type Env } from "../src/index.ts";
-import { PERF_DAILY_LIMIT, PERF_RETENTION_DAYS } from "../src/objects.ts";
+import { KEY_DAILY_LIMIT, PERF_DAILY_LIMIT, PERF_RETENTION_DAYS } from "../src/objects.ts";
 import { median, mergeBuckets, percentile, summarize, type PerfReport } from "../src/perf.ts";
 import { attestEnv, b64, ecKeys, enc, makeAssertion, makeAttestation, makePki, PREVIEW, RELEASE, TEAM, type Keys, type Launch } from "./helpers.ts";
 
@@ -266,6 +266,15 @@ test("a day keeps at most 200 reports", async () => {
   const full = await worker.fetch(await reportRequest(env, key, 2, { report: another() }), env);
   await expectError(full, 503, "daily_limit");
   assert.equal(stored(perf).length, PERF_DAILY_LIMIT);
+});
+
+test("a key that has had its day's allowance sends no report, and is told only that it is rate limited", async () => {
+  const { env, keys, perf } = await attestEnv();
+  const key = await registered(env);
+  const record = keys.storage(key.keyId).map;
+  record.set("key", { ...(record.get("key") as object), day: day(), used: KEY_DAILY_LIMIT });
+  await expectError(await worker.fetch(await reportRequest(env, key, 1), env), 429, "rate_limited");
+  assert.equal(stored(perf).length, 0);
 });
 
 test("a report sent again, as after a lost answer, is stored once", async () => {

@@ -8,7 +8,7 @@ import { verifyAssertion, verifyAttestation, type Attestation, type Roots } from
 import { Refusal } from "../src/bytes.ts";
 import { decodeCbor } from "../src/cbor.ts";
 import { ecdsaSignatureToRaw, parseCertificate, readElement } from "../src/der.ts";
-import { AttestedKey, KEY_IDLE_LIMIT_MS } from "../src/objects.ts";
+import { AttestedKey, KEY_DAILY_LIMIT, KEY_IDLE_LIMIT_MS } from "../src/objects.ts";
 import { storedReceiptFields, verifyReceipt, type ReceiptFields } from "../src/receipt.ts";
 import {
   AAGUID_DEVELOPMENT,
@@ -768,10 +768,30 @@ test("REQUIRE_ATTESTATION decides whether an unattested caller is signed for", a
   const { env } = await attestEnv({ REQUIRE_ATTESTATION: "true" });
   await expectError(await worker.fetch(plainRequest(), env), 401, "attestation_required");
   assert.equal((await worker.fetch(await attestedRequest(env, await registered(env), 1), env)).status, 200);
-  for (const value of ["false", "", undefined]) {
-    const { env: open } = await attestEnv({ REQUIRE_ATTESTATION: value });
-    assert.equal((await worker.fetch(plainRequest(), open)).status, 200, String(value));
+  const { env: open } = await attestEnv({ REQUIRE_ATTESTATION: "false" });
+  assert.equal((await worker.fetch(plainRequest(), open)).status, 200);
+  // Only that exact value makes it optional: a missing or mistyped setting
+  // must not start signing for anyone.
+  for (const value of ["", undefined, "False", "FALSE", "false ", "0", "no", "True", "1"]) {
+    const { env: closed } = await attestEnv({ REQUIRE_ATTESTATION: value });
+    await expectError(await worker.fetch(plainRequest(), closed), 401, "attestation_required");
   }
+});
+
+test("a key that has had its day's allowance is refused before anything is signed", async () => {
+  const { env, keys, counts } = await attestEnv({ REQUIRE_ATTESTATION: "true" });
+  const key = await registered(env);
+  const stored = keys.storage(key.keyId).map;
+  stored.set("key", { ...(stored.get("key") as object), day: new Date().toISOString().slice(0, 10), used: KEY_DAILY_LIMIT });
+  // Answered as rate limited, never as a failed attestation: the app would
+  // answer that with a new key, and a new key starts a new allowance.
+  const limited = await worker.fetch(await attestedRequest(env, key, 1), env);
+  assert.equal(limited.headers.get("Retry-After"), "3600");
+  await expectError(limited, 429, "rate_limited");
+  // Nothing was taken from the day's count that every install shares.
+  const today = new Date().toISOString().slice(0, 10);
+  assert.equal(counts.storage("assertions").map.get(today), undefined);
+  assert.equal(counts.storage("assertions").map.get(`${today} event assertion: key's daily allowance spent`), 1);
 });
 
 test("usage counts attested and unattested assertions for the day", async () => {

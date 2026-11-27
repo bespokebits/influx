@@ -547,6 +547,9 @@ export async function attestEnv(overrides: Partial<Env> = {}) {
     DAILY_LIMIT: "2000",
     APPLE_TEAM_ID: TEAM,
     MIN_BUNDLE_VERSION: "0.1.0",
+    // Tests start in phase 1 (ADR 0033), where attestation is optional; only
+    // this exact value is.
+    REQUIRE_ATTESTATION: "false",
     RATE_LIMITER: { limit: async () => ({ success: true }) },
     DAILY_COUNT: counts.binding,
     CHALLENGES: challenges.binding,

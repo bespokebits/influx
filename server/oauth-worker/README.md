@@ -36,10 +36,12 @@ If a build was installed too soon, send an update of that app once the cache nam
 - `SIGNING_KID` (var in `wrangler.toml`): its key ID.
 - `ALLOWED_ISSUERS` (var): the authorization server issuers it signs for, separated by spaces. It starts as `https://bsky.social`, the issuer for every Bluesky-hosted account. Any other `aud` gets 400 `issuer_not_allowed`.
 - `DAILY_LIMIT` (var): assertions per UTC day across all callers, 2,000 to start. Past it, requests get 503 `daily_limit` until midnight UTC. The count lives in the `DailyCount` Durable Object (SQLite-backed, so it works on the Free plan).
-- `RATE_LIMITER`: the Workers rate-limit binding, 30 a minute per `CF-Connecting-IP`, shared by the assertion, challenge, register and both performance routes.
+- `RATE_LIMITER`: the Workers rate-limit binding, 30 a minute per `CF-Connecting-IP`, shared by the assertion, challenge, register, usage and both performance routes.
+- Request bodies are at most 16 KiB. A body is read a piece at a time and dropped as soon as it passes that, whatever length it states.
+- One key signs at most 300 requests a UTC day (`KEY_DAILY_LIMIT` in `src/objects.ts`), assertions and reports together, so one key can't spend the daily limit for every install. A real install asks a few dozen times a day. Past it the key gets 429 `rate_limited`, the same answer as the per-address limit, which the app neither retries nor answers with a new key.
 - `PERF_REPORTS`: the `PerfReports` Durable Object (SQLite-backed, migration `v3`), one for the Worker, holding the field performance reports (below).
 - `APPLE_TEAM_ID` (var): the team whose App IDs (`<team>.<bundle ID>`) attested keys must name, `KV99MN4F58`. Without it, `/oauth/challenge` and `/oauth/register` answer 503 `not_configured`.
-- `REQUIRE_ATTESTATION` (var): `"true"` refuses assertion requests that carry no App Attest headers. It is `"true"` since 2026-11-14 (phase 2 of ADR 0033). Set to `"false"` (phase 1), attestation is checked whenever it is sent and unattested callers are still signed for; that is the way back if real installs start failing.
+- `REQUIRE_ATTESTATION` (var): `"true"` refuses assertion requests that carry no App Attest headers. It is `"true"` since 2026-11-14 (phase 2 of ADR 0033). Set to `"false"` (phase 1), attestation is checked whenever it is sent and unattested callers are still signed for; that is the way back if real installs start failing. Only that exact value does it: unset, empty or mistyped, the Worker requires attestation, and the deploy check expects the same.
 - `MIN_BUNDLE_VERSION` (var): the lowest app bundle version (`CFBundleVersion`, dotted numbers such as `0.1.0`) it attests, in registrations and in every assertion, `0.1.0` to start. Versions compare number by number, missing parts counting as 0, so `0.1` equals `0.1.0`; a version that isn't dotted numbers is refused. Unset, any version is accepted as long as one is present. A malformed value refuses every attested request, so check it when raising it.
 - `CHALLENGES` and `ATTESTED_KEYS`: the `Challenges` and `AttestedKey` Durable Objects (SQLite-backed, migration `v2`). There is one `Challenges` object, and one `AttestedKey` object per key, named by its key ID. An object can start another request at any await that isn't a storage call, so each reads its request body first and does its read-compare-write inside `blockConcurrencyWhile` (`src/objects.ts`): a challenge is consumed once, a counter is accepted once and never moves back, and the daily count never skips. `test/objects.test.ts` races requests against a stand-in storage that yields on every call.
 
@@ -116,8 +118,8 @@ An assertion is checked against the stored key, in this order: the signature ove
 
 | Answer | When | What the app does |
 | --- | --- | --- |
-| 401 `key_unknown` | the key was never registered, or was forgotten after 90 idle days | registers a new key |
-| 401 `attestation_required` | any other attestation failure: a bad signature, the wrong App ID in the assertion, malformed extensions, a missing, unknown, expired or spent challenge, a counter that didn't rise, a malformed header; or no attestation at all while `REQUIRE_ATTESTATION` is `"true"` | retries once with a fresh challenge on the same key |
+| 401 `key_unknown` | the key was never registered, or was forgotten after 90 idle days (an alarm removes the record then, whether or not anything asks for it) | registers a new key |
+| 401 `attestation_required` | any other attestation failure: a bad signature, the wrong App ID in the assertion, malformed extensions, a missing, unknown, expired or spent challenge, a counter that didn't rise, a malformed header; or no attestation at all unless `REQUIRE_ATTESTATION` is `"false"` | retries once with a fresh challenge on the same key |
 | 403 `app_not_accepted` | a policy refusal | stops: only another build can fix it |
 
 ## Field performance reports (ADR 0034)

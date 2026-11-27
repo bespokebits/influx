@@ -4,7 +4,7 @@
 // call, so a step that isn't atomic loses these races.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { AttestedKey, Challenges, DailyCount } from "../src/objects.ts";
+import { AttestedKey, Challenges, DailyCount, DELETE_BATCH, KEY_DAILY_LIMIT, KEY_IDLE_LIMIT_MS } from "../src/objects.ts";
 import { memoryState, memoryStorage } from "./helpers.ts";
 
 const RECORD = {
@@ -125,4 +125,102 @@ test("concurrent requests claim a key's metric check once a day", async () => {
   const recorded = await key.fetch(new Request("https://key/metric", { method: "POST", body: JSON.stringify({ metricCheckedAt: Date.now(), riskMetric: 1 }) }));
   assert.equal(recorded.status, 204);
   assert.equal((await claim()).status, 409);
+});
+
+test("a new day forgets the old ones however many keys they left", async () => {
+  // More keys than one delete takes: a single call would throw, and a throw
+  // in the step resets a real object, so no count could ever be taken again.
+  const storage = memoryStorage();
+  for (let i = 0; i < 3 * DELETE_BATCH + 1; i++) storage.map.set(`2000-01-01 event name ${i}`, 1);
+  const counter = new DailyCount(memoryState(storage));
+  const today = new Date().toISOString().slice(0, 10);
+  assert.equal((await counter.fetch(new Request("https://count/?limit=5&kind=attested", { method: "POST" }))).status, 204);
+  assert.deepEqual([...storage.map.keys()].sort(), [today, `${today} attested`]);
+
+  const events = memoryStorage();
+  for (let i = 0; i < 3 * DELETE_BATCH + 1; i++) events.map.set(`2000-01-01 event name ${i}`, 1);
+  const noting = new DailyCount(memoryState(events));
+  assert.equal((await noting.fetch(new Request("https://count/?event=challenge", { method: "POST" }))).status, 204);
+  assert.deepEqual([...events.map.keys()], [`${today} event challenge`]);
+});
+
+test("a count is taken even when the old days can't be forgotten", async () => {
+  const storage = memoryStorage();
+  storage.map.set("2000-01-01", 5);
+  const broken = { ...storage, delete: async () => { throw new Error("storage refused"); } };
+  const counter = new DailyCount(memoryState(broken));
+  assert.equal((await counter.fetch(new Request("https://count/?limit=5", { method: "POST" }))).status, 204);
+  assert.equal(storage.map.get(new Date().toISOString().slice(0, 10)), 1);
+});
+
+test("a challenge is issued however many unused ones have expired", async () => {
+  const storage = memoryStorage();
+  const past = Date.now() - 1000;
+  for (let i = 0; i < 3 * DELETE_BATCH + 1; i++) storage.map.set(`expired-${i}`, past);
+  const challenges = new Challenges(memoryState(storage));
+  const issue = (value: string) => challenges.fetch(new Request(`https://challenges/issue?c=${value}`, { method: "POST" }));
+  assert.equal((await issue("fresh")).status, 204);
+  // Every expired one is swept, and the new one is kept and good.
+  assert.deepEqual([...storage.map.keys()], ["fresh"]);
+  assert.equal((await challenges.fetch(new Request("https://challenges/consume?c=fresh", { method: "POST" }))).status, 204);
+});
+
+test("a challenge is issued even when the sweep fails", async () => {
+  const storage = memoryStorage();
+  storage.map.set("expired", Date.now() - 1000);
+  const broken = { ...storage, delete: async (keys: string | string[]) => {
+    if (Array.isArray(keys)) throw new Error("storage refused");
+    await storage.delete(keys);
+  } };
+  const challenges = new Challenges(memoryState(broken));
+  assert.equal((await challenges.fetch(new Request("https://challenges/issue?c=fresh", { method: "POST" }))).status, 204);
+  assert.equal((await challenges.fetch(new Request("https://challenges/consume?c=fresh", { method: "POST" }))).status, 204);
+  // The expired one was not swept, and is refused all the same.
+  assert.equal((await challenges.fetch(new Request("https://challenges/consume?c=expired", { method: "POST" }))).status, 404);
+});
+
+test("one key signs at most its day's allowance, and starts again the next day", async () => {
+  const { key, storage } = await registeredKey();
+  const record = () => storage.map.get("key") as { counter: number; day: string; used: number };
+  for (let counter = 1; counter <= KEY_DAILY_LIMIT; counter++) assert.equal((await advance(key, counter)).status, 204, String(counter));
+  assert.equal(record().used, KEY_DAILY_LIMIT);
+  // Past it the request is refused and the counter stays where it was.
+  assert.equal((await advance(key, KEY_DAILY_LIMIT + 1)).status, 429);
+  assert.equal(record().counter, KEY_DAILY_LIMIT);
+  // A new UTC day starts the count again.
+  storage.map.set("key", { ...record(), day: "2000-01-01" });
+  assert.equal((await advance(key, KEY_DAILY_LIMIT + 1)).status, 204);
+  assert.deepEqual([record().day, record().used], [new Date().toISOString().slice(0, 10), 1]);
+});
+
+test("concurrent requests never pass a key's daily allowance", async () => {
+  const { key, storage } = await registeredKey();
+  storage.map.set("key", { ...(storage.map.get("key") as object), day: new Date().toISOString().slice(0, 10), used: KEY_DAILY_LIMIT - 2 });
+  const responses = await Promise.all([1, 2, 3, 4, 5].map((counter) => advance(key, counter)));
+  assert.equal(responses.filter((response) => response.status === 204).length, 2);
+  assert.equal((storage.map.get("key") as { used: number }).used, KEY_DAILY_LIMIT);
+});
+
+test("an idle key is forgotten by its alarm, with nothing asking for it", async () => {
+  const { key, storage } = await registeredKey();
+  const fire = async () => {
+    storage.alarm.at = null;
+    await key.alarm();
+  };
+  // Registering sets the alarm for when the key will have been idle too long.
+  const registered = (storage.map.get("key") as { lastUsed: number }).lastUsed;
+  assert.equal(storage.alarm.at, registered + KEY_IDLE_LIMIT_MS + 60_000);
+  // An alarm that comes while the key is still in use sets the next one.
+  await fire();
+  assert.ok(storage.map.has("key"));
+  assert.equal(storage.alarm.at, registered + KEY_IDLE_LIMIT_MS + 60_000);
+  // Each use moves it on.
+  assert.equal((await advance(key, 1)).status, 204);
+  const used = (storage.map.get("key") as { lastUsed: number }).lastUsed;
+  assert.equal(storage.alarm.at, used + KEY_IDLE_LIMIT_MS + 60_000);
+  // Idle past the limit, the alarm removes the record and sets no other.
+  storage.map.set("key", { ...(storage.map.get("key") as object), lastUsed: Date.now() - KEY_IDLE_LIMIT_MS - 1000 });
+  await fire();
+  assert.equal(storage.map.has("key"), false);
+  assert.equal(storage.alarm.at, null);
 });

@@ -44,6 +44,18 @@ export type Kind = "attested" | "unattested";
 
 const empty = (status: number) => new Response(null, { status });
 
+/** The most keys a Durable Object's storage deletes in one call. */
+export const DELETE_BATCH = 128;
+
+/**
+ * Deletes `keys` a batch at a time. One call with more than `DELETE_BATCH`
+ * keys throws, and a throw inside `blockConcurrencyWhile` resets the object,
+ * so every clean-up here goes through this.
+ */
+async function deleteAll(storage: Storage, keys: string[]): Promise<void> {
+  for (let start = 0; start < keys.length; start += DELETE_BATCH) await storage.delete(keys.slice(start, start + DELETE_BATCH));
+}
+
 /** A request's JSON body, read before any state is touched; nothing if it isn't JSON. */
 async function body<T>(request: Request): Promise<T | undefined> {
   try {
@@ -92,10 +104,15 @@ export class DailyCount {
         );
         return json(200, { day: today, count, attested, unattested, events });
       }
-      // A new day: forget the old ones.
+      // A new day: forget the old ones. Forgetting is housekeeping, so a
+      // failure there is left for the next count and never stops this one.
       const forgetOldDays = async () => {
-        const old = [...(await storage.list<number>()).keys()].filter((key) => !key.startsWith(today));
-        if (old.length > 0) await storage.delete(old);
+        try {
+          const old = [...(await storage.list<number>()).keys()].filter((key) => !key.startsWith(today));
+          await deleteAll(storage, old);
+        } catch {
+          // The old days stay until a later count forgets them.
+        }
       };
       if (event) {
         const key = `${eventPrefix}${event.slice(0, EVENT_NAME_LENGTH)}`;
@@ -142,8 +159,9 @@ export class Challenges {
     if (url.pathname === "/issue") {
       return this.state.blockConcurrencyWhile(async () => {
         const now = Date.now();
-        await this.sweep(now);
+        // Stored first: the sweep is housekeeping and must not cost a challenge.
         await storage.put(challenge, now + CHALLENGE_LIFETIME_MS);
+        await this.sweep(now);
         return empty(204);
       });
     }
@@ -160,12 +178,20 @@ export class Challenges {
     return empty(404);
   }
 
-  /** At most once a minute, drops challenges nobody used. Called inside a step. */
+  /**
+   * At most once a minute, drops challenges nobody used, however many there
+   * are. Called inside a step; it never throws, so a failed sweep is tried
+   * again a minute later and refuses nobody a challenge.
+   */
   private async sweep(now: number): Promise<void> {
     if (now - this.lastSweep < 60_000) return;
     this.lastSweep = now;
-    const expired = [...(await this.state.storage.list<number>()).entries()].filter(([, expires]) => expires < now).map(([key]) => key);
-    if (expired.length > 0) await this.state.storage.delete(expired);
+    try {
+      const expired = [...(await this.state.storage.list<number>()).entries()].filter(([, expires]) => expires < now).map(([key]) => key);
+      await deleteAll(this.state.storage, expired);
+    } catch {
+      // Expired challenges are refused when consumed whether or not they are swept.
+    }
   }
 }
 
@@ -181,6 +207,15 @@ export const METRIC_RETRY_MS = 24 * 60 * 60 * 1000;
 
 /** A key unused this long is forgotten; its install registers again. */
 export const KEY_IDLE_LIMIT_MS = 90 * 24 * 60 * 60 * 1000;
+
+/**
+ * The most requests one key may sign in a UTC day, assertions and reports
+ * together. An install asks once per sign-in step and token refresh, a few
+ * dozen a day with several accounts, so no real install comes near it. It
+ * keeps one key under script control from spending the day's signatures
+ * for everyone (ADR 0033).
+ */
+export const KEY_DAILY_LIMIT = 300;
 
 export interface KeyRecord {
   /** The 65-byte uncompressed P-256 point, base64. */
@@ -213,6 +248,9 @@ export interface KeyRecord {
   os?: string;
   /** The REGISTRATION_CHECKS it passed; none before they were counted. */
   checks?: number;
+  /** The UTC day of its last accepted request, and how many it has had that day. */
+  day?: string;
+  used?: number;
   registeredAt: number;
   lastUsed: number;
 }
@@ -233,7 +271,8 @@ export class AttestedKey {
    * GET reads the key (404 if unknown or idle too long). PUT registers it,
    * keeping the counter of one already registered. POST `/advance` with
    * `{"counter", "category", "bundleVersion"}` accepts a higher counter
-   * (204), noting the launch context with it, or refuses (409). POST
+   * (204), noting the launch context with it, or refuses (409), or says the
+   * key has had its day's allowance (429), which leaves the counter alone. POST
    * `/metric-claim` claims the day's fraud-metric check for a key without a
    * metric (204), or says one isn't due (409), in one step, so concurrent
    * requests ask Apple once. POST `/metric` with `{"metricCheckedAt",
@@ -261,6 +300,7 @@ export class AttestedKey {
           return empty(record.publicKey === sent.publicKey ? 200 : 409);
         }
         await this.state.storage.put("key", { ...sent, counter: 0, registeredAt: now, lastUsed: now });
+        await this.forgetWhenIdle(now);
         return empty(201);
       }
       if (!record) return empty(404);
@@ -285,15 +325,37 @@ export class AttestedKey {
       }
       const { counter, category, bundleVersion } = sent;
       if (typeof counter !== "number" || !Number.isSafeInteger(counter) || counter <= record.counter) return empty(409);
+      const today = utcDay(now);
+      const used = record.day === today ? (record.used ?? 0) : 0;
+      if (used >= KEY_DAILY_LIMIT) return empty(429);
       await this.state.storage.put("key", {
         ...record,
         counter,
         category: category ?? record.category,
         bundleVersion: bundleVersion ?? record.bundleVersion,
         lastUsed: now,
+        day: today,
+        used: used + 1,
       });
+      await this.forgetWhenIdle(now);
       return empty(204);
     });
+  }
+
+  /**
+   * The alarm set at a key's last use: forgets the key once it has been idle
+   * too long, so the record goes even when nothing asks for it again.
+   */
+  async alarm(): Promise<void> {
+    await this.state.blockConcurrencyWhile(async () => {
+      const record = await this.current(Date.now());
+      if (record) await this.forgetWhenIdle(record.lastUsed);
+    });
+  }
+
+  /** Sets the alarm for when a key last used at `lastUsed` has been idle too long. Called inside a step. */
+  private async forgetWhenIdle(lastUsed: number): Promise<void> {
+    await this.state.storage.setAlarm(lastUsed + KEY_IDLE_LIMIT_MS + 60_000);
   }
 
   /** The stored key, after forgetting it if it has been idle too long. Called inside a step. */
@@ -312,8 +374,6 @@ export const PERF_DAILY_LIMIT = 200;
 /** How many UTC days of reports are kept, today included. */
 export const PERF_RETENTION_DAYS = 90;
 const DAY_MS = 24 * 60 * 60 * 1000;
-/** The most keys a Durable Object's storage deletes in one call. */
-export const DELETE_BATCH = 128;
 
 /** The UTC date `days` before `now`, as `YYYY-MM-DD`. */
 function utcDay(now: number, days = 0): string {
@@ -403,8 +463,6 @@ export class PerfReports {
     const cutoff = utcDay(now, PERF_RETENTION_DAYS - 1);
     const oldDays = [...(await storage.list({ end: cutoff })).keys()];
     const oldNames = [...(await storage.list<string>({ start: "seen:", end: "seen;" })).entries()].filter(([, day]) => day < cutoff).map(([key]) => key);
-    const old = [...oldDays, ...oldNames];
-    // A Durable Object deletes at most 128 keys a call.
-    for (let start = 0; start < old.length; start += DELETE_BATCH) await storage.delete(old.slice(start, start + DELETE_BATCH));
+    await deleteAll(storage, [...oldDays, ...oldNames]);
   }
 }

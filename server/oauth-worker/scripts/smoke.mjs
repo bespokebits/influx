@@ -20,7 +20,8 @@ const kid = process.argv[2];
 // The deployed setting, from the config this deploy used. Once attestation
 // is required (ADR 0033) the check cannot attest, so it confirms that an
 // unattested request is refused instead of checking a signature.
-const required = /^REQUIRE_ATTESTATION\s*=\s*"true"/m.test(
+// Only the exact value "false" leaves it optional, as the Worker reads it.
+const required = !/^REQUIRE_ATTESTATION\s*=\s*"false"\s*(#.*)?$/m.test(
   readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8"),
 );
 // Names the check, so the Worker counts its requests apart from the app's.
