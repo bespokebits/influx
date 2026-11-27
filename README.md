@@ -56,9 +56,10 @@ scripts/verify.sh                            # the full check, including both ap
 
 ## Contributing
 
-Issues and ideas are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md)
-first, and open an issue before starting anything larger than a small fix.
-Security problems go through [SECURITY.md](SECURITY.md), not public issues.
+Issues, ideas and pull requests are welcome. Please read
+[CONTRIBUTING.md](CONTRIBUTING.md) first: it says how they are handled here,
+and asks for an issue before anything larger than a small fix. Security
+problems go through [SECURITY.md](SECURITY.md), not public issues.
 
 ## License
 
