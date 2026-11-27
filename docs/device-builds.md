@@ -141,6 +141,8 @@ any time:
   a TestFlight one. `scripts/local-device-build.sh` prints the profile's
   expiry date with every build. Keep one for Influx itself on each platform
   too: in November 2026 the build machine had a Mac one but no iPhone one.
+  Without one for the app and platform it builds, the script stops before
+  building and says so, instead of failing on the team's wildcard profile.
 - **Bluesky signing and field reports.** Since 2026-11-23 the signing service
   (ADR 0033) accepts development-signed builds of Influx and Influx Preview,
   and they send field reports (ADR 0034), so a local build keeps its Bluesky

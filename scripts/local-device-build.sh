@@ -20,7 +20,8 @@
 #                      testers are internal (AGENTS.md, docs/device-builds.md).
 #   --update-profiles  let Xcode create or renew profiles (needs a working
 #                      account in Xcode → Settings → Accounts). Without it the
-#                      build uses only the profiles Xcode already has.
+#                      build uses only the profiles Xcode already has, and
+#                      stops before building if none is for this app.
 #   --no-install       build and check only; leave the iPhone alone
 #
 # The development profiles carry every entitlement the app uses (iCloud on
@@ -117,6 +118,35 @@ for d in json.load(open(sys.argv[1]))["result"]["devices"]:
   scheme="$scheme_prefix-iOS" destination="id=$device" products="$config-iphoneos"
 else
   scheme="$scheme_prefix-macOS" destination="platform=macOS" products="$config"
+fi
+
+# The development profile Xcode already has for this app on this platform,
+# when the build may not make one: without it Xcode falls back to the team's
+# wildcard profile and fails on every restricted entitlement.
+has_profile() {  # <team.bundle id> <iOS|OSX>
+  local f
+  for f in "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"/* \
+           "$HOME/Library/MobileDevice/Provisioning Profiles"/*; do
+    [[ -f "$f" ]] || continue
+    openssl smime -inform der -verify -noverify -in "$f" 2>/dev/null | python3 -I -c '
+import datetime, plistlib, sys
+p = plistlib.loads(sys.stdin.buffer.read())
+e = p.get("Entitlements", {})
+ident = e.get("application-identifier") or e.get("com.apple.application-identifier")
+alive = p["ExpirationDate"] > datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
+sys.exit(0 if ident == sys.argv[1] and sys.argv[2] in p.get("Platform", []) and p.get("ProvisionedDevices") and alive else 1)
+' "$1" "$2" && return 0
+  done
+  return 1
+}
+if [[ "$update_profiles" == 0 ]]; then
+  profile_platform=iOS; [[ "$platform" == mac ]] && profile_platform=OSX
+  if ! has_profile "$team.$bundle_id" "$profile_platform"; then
+    echo "local-device-build: Xcode has no development profile for $bundle_id on $platform, so $name can't be signed for it" >&2
+    [[ "$app" == influx ]] && echo "  build Influx Preview instead (leave out --app influx), or" >&2
+    echo "  pass --update-profiles to let Xcode make one (needs Apple's services working; docs/device-builds.md)" >&2
+    exit 1
+  fi
 fi
 
 extra=()
