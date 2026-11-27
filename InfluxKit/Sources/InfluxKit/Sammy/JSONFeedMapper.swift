@@ -16,11 +16,12 @@ enum JSONFeedMapper {
     /// - The body is the first of `summary`, `content_text` and
     ///   `content_html` that has text, always as plain text of at most
     ///   `bodyLimit` characters.
-    /// - The title is plain text: JSON Feed titles aren't HTML.
-    /// - The author is the feed, by its title.
+    /// - The title is plain text: JSON Feed titles aren't HTML. It is cut
+    ///   to `TimelineRow.titleLimit`.
+    /// - The author is the feed, by its title, cut to `TimelineRow.nameLimit`.
     static func item(from item: JSONFeed.Item, feed: JSONFeed, source: Source, fetchedAt: Date) -> Item? {
         guard let remoteID = item.id?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty else { return nil }
-        let title = item.title.map { HTMLText.plainText(HTMLText.escaped($0)) }?.nilIfEmpty
+        let title = item.title.map { TimelineRow.line(HTMLText.plainText(HTMLText.escaped($0)), limit: TimelineRow.titleLimit) }?.nilIfEmpty
         let body = [
             item.summary.map(HTMLText.escaped),
             item.contentText.map(HTMLText.escaped),
@@ -33,7 +34,7 @@ enum JSONFeedMapper {
 
         let url = item.url.flatMap { ArticleMapper.resolve($0, against: nil) }
         let host = url?.host.map { $0.hasPrefix("www.") ? String($0.dropFirst(4)) : $0 } ?? source.url.flatMap { URL(string: $0)?.host } ?? ""
-        let feedTitle = feed.title.map { HTMLText.plainText(HTMLText.escaped($0)) }?.nilIfEmpty
+        let feedTitle = feed.title.map { TimelineRow.line(HTMLText.plainText(HTMLText.escaped($0)), limit: TimelineRow.nameLimit) }?.nilIfEmpty
         return Item(
             sourceID: source.id,
             remoteID: remoteID,
@@ -67,10 +68,18 @@ enum JSONFeedMapper {
     /// The page's articles, in order. Each new one gets its `image`, sized
     /// through the public-only media path (ADR 0012), which never sends
     /// the account's token; articles in `stored` are already in the store,
-    /// so their images aren't looked up again.
-    static func items(from feed: JSONFeed, source: Source, fetchedAt: Date, stored: Set<String>, resolver: MediaResolver) async -> [Item] {
-        await withTaskGroup(of: (Int, Item).self) { group in
-            for (index, entry) in feed.items.enumerated() {
+    /// so their images aren't looked up again. As for an RSS feed
+    /// (`ArticleMapper.items`), only items the window keeps are read, and
+    /// of those the newest `RSSConnector.entryLimit`, so none is looked up
+    /// only to be dropped.
+    static func items(from feed: JSONFeed, source: Source, fetchedAt: Date, stored: Set<String>, notBefore: Date = .distantPast,
+                      resolver: MediaResolver) async -> [Item] {
+        let dated = feed.items.enumerated().map { (index: $0.offset, entry: $0.element, date: $0.element.datePublished ?? $0.element.dateModified ?? fetchedAt) }
+        let kept = ArticleMapper.newest(RSSConnector.entryLimit, of: dated.filter {
+            Refresher.keeps(.article, from: Item.retainedFrom(publishedAt: $0.date, fetchedAt: fetchedAt), notBefore: notBefore, now: fetchedAt)
+        })
+        return await withTaskGroup(of: (Int, Item).self) { group in
+            for (index, entry, _) in kept {
                 guard let mapped = item(from: entry, feed: feed, source: source, fetchedAt: fetchedAt) else { continue }
                 group.addTask {
                     guard !stored.contains(mapped.remoteID) else { return (index, mapped) }

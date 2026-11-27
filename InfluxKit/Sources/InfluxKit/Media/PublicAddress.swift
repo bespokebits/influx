@@ -33,18 +33,32 @@ enum PublicAddress {
             return isPublicV4(address)
         case 16:
             let a = address
-            // IPv4-mapped (::ffff:0:0/96) and NAT64 (64:ff9b::/96) carry an IPv4 address.
+            // IPv4-mapped (::ffff:0:0/96) and NAT64 carry an IPv4 address in
+            // their last four bytes: the well-known prefix (64:ff9b::/96),
+            // and the local-use one (64:ff9b:1::/48) as networks use it,
+            // with a /96 of their own.
             if a[0..<10].allSatisfy({ $0 == 0 }), a[10] == 0xFF, a[11] == 0xFF {
                 return isPublicV4(Array(a[12...]))
             }
             if a[0..<12].elementsEqual([0, 0x64, 0xFF, 0x9B, 0, 0, 0, 0, 0, 0, 0, 0]) {
                 return isPublicV4(Array(a[12...]))
             }
-            if a[0..<15].allSatisfy({ $0 == 0 }) { return false }       // :: and ::1
-            if a[0] & 0xFE == 0xFC { return false }                       // fc00::/7 unique local
-            if a[0] == 0xFE, a[1] & 0x80 == 0x80 { return false }         // fe80::/10 link-local, fec0::/10 site-local
-            if a[0] == 0xFF { return false }                              // multicast
-            if a[0..<4].elementsEqual([0x20, 0x01, 0x0D, 0xB8]) { return false } // documentation
+            if a[0..<6].elementsEqual([0, 0x64, 0xFF, 0x9B, 0, 0x01]) {
+                return isPublicV4(Array(a[12...]))
+            }
+            // Only global unicast (2000::/3) is public, so every other
+            // range is refused without being named: loopback, IPv4-compatible
+            // (::/96), unique local (fc00::/7), link-local, multicast,
+            // discard-only (100::/64) and whatever is assigned later.
+            guard a[0] & 0xE0 == 0x20 else { return false }
+            // Within it, the ranges set aside for protocols (2001::/23,
+            // Teredo among them), for documentation (2001:db8::/32 and
+            // 3fff::/20) and for 6to4 (2002::/16), whose address is an
+            // IPv4 one in another form.
+            if a[0] == 0x20, a[1] == 0x01, a[2] <= 0x01 { return false }
+            if a[0..<4].elementsEqual([0x20, 0x01, 0x0D, 0xB8]) { return false }
+            if a[0] == 0x3F, a[1] == 0xFF, a[2] & 0xF0 == 0 { return false }
+            if a[0] == 0x20, a[1] == 0x02 { return false }
             return true
         default:
             return false

@@ -429,7 +429,8 @@ public struct SammyFeedConnector: Connector {
     private func items(from page: SammyPage, source: Source, request: FetchRequest) async -> [Item] {
         switch page {
         case .article(let feed):
-            return await JSONFeedMapper.items(from: feed, source: source, fetchedAt: request.now, stored: request.storedRemoteIDs, resolver: resolver)
+            return await JSONFeedMapper.items(from: feed, source: source, fetchedAt: request.now, stored: request.storedRemoteIDs,
+                                              notBefore: request.notBefore, resolver: resolver)
         case .rich(let rich):
             return RichFeedMapper.items(from: rich, source: source, fetchedAt: request.now)
         }

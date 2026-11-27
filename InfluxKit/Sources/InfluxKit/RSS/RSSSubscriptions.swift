@@ -39,14 +39,14 @@ public struct RSSSubscriptions: Sendable {
         let source = Source(
             id: Self.sourceID(for: feedURL),
             kind: .rss,
-            title: feed.title.map { HTMLText.plainText($0) }?.nilIfEmpty ?? feedURL.host ?? feedURL.absoluteString,
+            title: Self.name(feed.title.map { HTMLText.plainText($0) }) ?? feedURL.host ?? feedURL.absoluteString,
             url: feedURL.absoluteString,
             colorIndex: Source.colorIndex(for: Self.sourceID(for: feedURL))
         )
         try await store.save(sources: [source])
         // The feed is already in hand, so store it rather than fetch again.
         let request = Refresher.request(for: source, direction: .newer, cursor: nil, now: now)
-        let page = await connector.page(feed, response: response, from: source, fetchedAt: now)
+        let page = await connector.page(feed, response: response, from: source, fetchedAt: now, notBefore: request.notBefore)
         try await Refresher(store: store).record(page, for: source, request: request)
         return source
     }
@@ -68,7 +68,7 @@ public struct RSSSubscriptions: Sendable {
             guard seenURLs.insert(url.absoluteString).inserted, seenIDs.insert(id).inserted else { continue }
             sources.append(Source(
                 id: id, kind: .rss,
-                title: outline.title ?? url.host ?? url.absoluteString,
+                title: Self.name(outline.title) ?? url.host ?? url.absoluteString,
                 url: url.absoluteString,
                 colorIndex: Source.colorIndex(for: id)
             ))
@@ -76,6 +76,13 @@ public struct RSSSubscriptions: Sendable {
         try await store.save(sources: sources)
         _ = try await Refresher(store: store).refreshAll(sources, with: connector, now: now)
         return sources
+    }
+
+    /// A subscription's name as a feed or an OPML file gives it, cut to
+    /// `TimelineRow.nameLimit`: it is shown on every row of the feed, and
+    /// synced. Nil for none.
+    static func name(_ title: String?) -> String? {
+        title.map { TimelineRow.line($0, limit: TimelineRow.nameLimit) }?.nilIfEmpty
     }
 
     /// `rss:` and the feed's address: the same on every device, so synced
@@ -125,6 +132,11 @@ public struct RSSSubscriptions: Sendable {
         }
     }
 
+    /// The address `source` was first added at, which its ID keeps.
+    static func firstAddress(of source: Source) -> URL? {
+        source.id.hasPrefix("rss:") ? URL(string: String(source.id.dropFirst("rss:".count))) : nil
+    }
+
     /// Every address that names `source`: where it is now and where it was
     /// first added from (its ID), each as stored and normalized, since
     /// older subscriptions can hold http addresses.
@@ -134,7 +146,8 @@ public struct RSSSubscriptions: Sendable {
     }
 
     /// The feed at `url`, or else the first one the page there points to,
-    /// or else one at a usual place on the site.
+    /// or else one at a usual place on the site. `url` is the reader's own
+    /// choice, so it may be anywhere; what it leads to is checked.
     private func locateFeed(at url: URL, now: Date) async throws -> (URL, ParsedFeed, HTTPURLResponse) {
         let (data, response, movedTo) = try await get(url, now: now)
         if let feed = try? FeedParser.parse(data, baseURL: response.url ?? url, contentType: response.value(forHTTPHeaderField: "Content-Type")) {
@@ -142,10 +155,15 @@ public struct RSSSubscriptions: Sendable {
         }
         let html = String(data: data, encoding: .utf8) ?? String(decoding: data, as: UTF8.self)
         let pageURL = response.url ?? url
+        // A page read past its limit never gets here: `get` fails first.
         let advertised = FeedDiscovery.feeds(inPage: html, at: pageURL)
         let candidates = (advertised + FeedDiscovery.guesses(for: pageURL)).compactMap { Self.normalize($0.absoluteString) }
         for candidate in candidates where candidate != url {
-            guard let (data, response, movedTo) = try? await get(candidate, now: now),
+            // A public page can't name a feed at an address that isn't
+            // public (`FeedDestinations`); a page on the reader's own
+            // network can. Each is asked about only when its turn comes.
+            guard (try? await FeedDestinations.mayFollow(from: pageURL, to: candidate, resolver: connector.resolver)) == true,
+                  let (data, response, movedTo) = try? await get(candidate, now: now),
                   let feed = try? FeedParser.parse(data, baseURL: response.url ?? candidate, contentType: response.value(forHTTPHeaderField: "Content-Type")) else { continue }
             return (movedTo ?? candidate, feed, response)
         }

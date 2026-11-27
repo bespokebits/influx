@@ -443,6 +443,13 @@ public struct Item: Codable, Sendable, Hashable, Identifiable, FetchableRecord, 
     /// same expression in SQL.
     var retainedFrom: Date { min(max(publishedAt, sortDate), fetchedAt) }
 
+    /// `retainedFrom` for an item not made yet, which will sort by its
+    /// publish date: a connector asks whether the window keeps an entry
+    /// before it does any work for it.
+    static func retainedFrom(publishedAt: Date, fetchedAt: Date) -> Date {
+        min(StorableDate.clamped(publishedAt), fetchedAt)
+    }
+
     public mutating func didInsert(_ inserted: InsertionSuccess) {
         id = inserted.rowID
     }

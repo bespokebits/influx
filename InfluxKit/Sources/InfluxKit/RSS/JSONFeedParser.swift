@@ -76,10 +76,11 @@ enum JSONFeedParser {
             for attachment in item["attachments"]?.array ?? [] {
                 guard let address = url(attachment["url"]) else { continue }
                 let type = attachment["mime_type"]?.string.map(FeedParser.mimeType) ?? ""
+                // No more of either than an entry keeps (`FeedParser.mediaPerEntry`).
                 if type.hasPrefix("image/") {
-                    entry.images.append(ParsedFeed.Image(url: address))
+                    if entry.images.count < FeedParser.mediaPerEntry { entry.images.append(ParsedFeed.Image(url: address)) }
                 } else if FeedParser.isPlayableVideo(type: type.isEmpty ? nil : type, url: address) {
-                    entry.videos.append(ParsedFeed.Video(url: address))
+                    if entry.videos.count < FeedParser.mediaPerEntry { entry.videos.append(ParsedFeed.Video(url: address)) }
                 }
             }
             feed.entries.append(entry)

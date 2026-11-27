@@ -71,26 +71,26 @@ final class FakeHTTPClient: HTTPClient, @unchecked Sendable {
         return (data.prefix(limit), response)
     }
 
-    /// Follows redirects the way URLSession does for subscriptions,
-    /// upgrading http hops to https and noting a permanent move.
-    func sendNotingMove(_ request: URLRequest) async throws -> (data: Data, response: HTTPURLResponse, movedTo: URL?) {
+    /// Follows redirects the way URLSession does for a feed: each one is
+    /// put to the same `FeedRedirects` its delegate asks, and a body past
+    /// the limit fails the same way.
+    func sendNotingMove(_ request: URLRequest, upTo limit: Int, following allowed: @escaping @Sendable (_ from: URL, _ to: URL) async throws -> Bool) async throws -> (data: Data, response: HTTPURLResponse, movedTo: URL?) {
         var current = request
-        var movedTo: URL?
-        var stillPermanent = true
+        var redirects = FeedRedirects(allowed: allowed)
         for _ in 0..<10 {
             let (data, response) = try await send(current)
             guard (300..<400).contains(response.statusCode), response.statusCode != 304,
                   let location = response.value(forHTTPHeaderField: "Location"),
-                  var next = URL(string: location, relativeTo: current.url)?.absoluteURL else {
-                return (data, response, movedTo)
+                  let named = URL(string: location, relativeTo: current.url)?.absoluteURL else {
+                guard data.count <= limit else { throw ConnectorError.bodyOver(limit) }
+                return (data, response, redirects.movedTo)
             }
-            next = HTTPRedirects.upgraded(next) ?? next
-            if stillPermanent, HTTPRedirects.isPermanent(response.statusCode) {
-                movedTo = next
-            } else {
-                stillPermanent = false
+            var proposed = current
+            proposed.url = named
+            guard let next = try await redirects.next(after: response, proposed: proposed) else {
+                throw HTTPRedirects.refused(response.statusCode)
             }
-            current.url = next
+            current = next
         }
         throw ConnectorError.badResponse("too many redirects")
     }

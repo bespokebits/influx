@@ -19,12 +19,24 @@ public struct RSSConnector: Connector {
     /// timeout only counts time with no data, so a server that trickles
     /// could otherwise hold a refresh pass open for good.
     static let fetchLimit: Duration = .seconds(60)
+    /// The largest feed read, in bytes as they arrive, after any
+    /// compression is undone. A feed is tens of kilobytes to a few
+    /// megabytes; a podcast's, with every episode it ever had, can pass
+    /// ten. Past this the fetch stops and the source shows a problem, so
+    /// a server can't make a reader hold whatever it chooses to send.
+    static let largestFeed = 16 * 1024 * 1024
+    /// The most entries taken from one page of a feed: the newest ones.
+    /// Feeds list tens of entries, and the busiest we know of (a day of
+    /// papers in a large field) under two thousand. Every entry kept is
+    /// mapped, looked up and stored in one write, so the count needs an
+    /// end.
+    static let entryLimit = 2_000
 
     public let client: any HTTPClient
     let resolver: MediaResolver
     let fetchLimit: Duration
 
-    public init(client: any HTTPClient = URLSession.shared, resolver: MediaResolver? = nil) {
+    public init(client: any HTTPClient = URLSession.feeds, resolver: MediaResolver? = nil) {
         self.init(client: client, resolver: resolver, fetchLimit: Self.fetchLimit)
     }
 
@@ -49,7 +61,9 @@ public struct RSSConnector: Connector {
         // since Influx makes no cleartext loads, so they are fetched over https.
         let upgraded = HTTPRedirects.upgraded(stored)
         let url = upgraded ?? stored
-        let validators = request.cursor.flatMap(Validators.init(cursor:))
+        guard try await FeedDestinations.mayFetch(source, at: url, resolver: resolver) else { throw FeedDestinations.refused }
+        // Validators go back only to the origin that gave them.
+        let validators = request.cursor.flatMap(Validators.init(cursor:)).flatMap { $0.came(from: url) ? $0 : nil }
         let (data, response, movedTo) = try await get(url, validators: validators)
         try ConnectorError.check(response, now: request.now)
         // Only an https address is kept: Influx makes no cleartext loads.
@@ -66,18 +80,23 @@ public struct RSSConnector: Connector {
         } catch {
             throw ConnectorError.badResponse("not a feed")
         }
-        var fetched = await page(feed, response: response, from: source, fetchedAt: request.now, stored: request.storedRemoteIDs)
+        var fetched = await page(feed, response: response, from: source, fetchedAt: request.now, stored: request.storedRemoteIDs,
+                                 notBefore: request.notBefore)
         fetched.movedTo = moved
         return fetched
     }
 
     /// Sends `request(for:validators:)`, giving up as `.offline` once
-    /// `fetchLimit` has passed.
+    /// `fetchLimit` has passed or a redirect names a host that doesn't
+    /// resolve, and as `.badResponse` on a body longer than `largestFeed`
+    /// or a redirect `FeedDestinations` refuses.
     func get(_ url: URL, validators: Validators?) async throws -> (data: Data, response: HTTPURLResponse, movedTo: URL?) {
-        let client = client, request = Self.request(for: url, validators: validators)
+        let client = client, resolver = resolver, request = Self.request(for: url, validators: validators)
         let answer = await withDeadline(fetchLimit) { () async -> Result<(data: Data, response: HTTPURLResponse, movedTo: URL?), any Error>? in
             do {
-                return .success(try await client.sendNotingMove(request))
+                return .success(try await client.sendNotingMove(request, upTo: Self.largestFeed) { from, to in
+                    try await FeedDestinations.mayFollow(from: from, to: to, resolver: resolver)
+                })
             } catch {
                 return .failure(error)
             }
@@ -105,8 +124,10 @@ public struct RSSConnector: Connector {
     }
 
     /// The page a parsed feed makes, with the cursor its response's
-    /// validators give (`ArticleMapper.items`).
-    func page(_ feed: ParsedFeed, response: HTTPURLResponse, from source: Source, fetchedAt: Date, stored: Set<String> = []) async -> FetchedPage {
+    /// validators give (`ArticleMapper.items`). Entries from before
+    /// `notBefore` are left out, as `Refresher` would leave them out.
+    func page(_ feed: ParsedFeed, response: HTTPURLResponse, from source: Source, fetchedAt: Date, stored: Set<String> = [],
+              notBefore: Date = .distantPast) async -> FetchedPage {
         // Where the feed ended up after redirects, so relative links point there.
         let feedURL = response.url ?? source.url.flatMap(URL.init(string:))
         // A feed that names no icon the app can load gets the one its
@@ -116,21 +137,37 @@ public struct RSSConnector: Connector {
             siteIcon = await resolver.siteIcon(for: page)
         }
         let items = await ArticleMapper.items(from: feed, feedURL: feedURL, source: source, fetchedAt: fetchedAt, stored: stored,
-                                              siteIcon: siteIcon, resolver: resolver)
-        return FetchedPage(items: items, newer: Validators(response: response)?.cursor, older: nil,
+                                              notBefore: notBefore, siteIcon: siteIcon, resolver: resolver)
+        // The validators are kept only when they came from the origin the
+        // next fetch goes to, the subscription's own: after a redirect
+        // they are another server's.
+        let address = source.url.flatMap(URL.init(string:)).map { HTTPRedirects.upgraded($0) ?? $0 }
+        let validators = Validators(response: response).flatMap { validators in address.map(validators.came(from:)) == true ? validators : nil }
+        return FetchedPage(items: items, newer: validators?.cursor, older: nil,
                            articleIcon: ArticleMapper.declaredIcon(feed, siteIcon: siteIcon, feedURL: feedURL))
     }
 
     /// What a conditional request sends back: the `ETag` and
-    /// `Last-Modified` the feed last answered with.
+    /// `Last-Modified` the feed last answered with, and the origin that
+    /// answered. They are sent only to that origin (`came(from:)`), so
+    /// what one server said is never shown to another, whatever redirects
+    /// or moves come between. Validators stored without an origin, as they
+    /// were at first, are sent nowhere.
     struct Validators: Codable, Hashable {
         var etag: String?
         var lastModified: String?
+        var origin: String?
 
         init?(response: HTTPURLResponse) {
             etag = response.value(forHTTPHeaderField: "ETag")
             lastModified = response.value(forHTTPHeaderField: "Last-Modified")
+            origin = response.url.flatMap(HTTPRedirects.origin(of:))
             if etag == nil, lastModified == nil { return nil }
+        }
+
+        /// Whether the server at `url` is the one that gave these.
+        func came(from url: URL) -> Bool {
+            origin != nil && origin == HTTPRedirects.origin(of: url)
         }
 
         init?(cursor: Cursor) {
@@ -166,11 +203,20 @@ enum ArticleMapper {
     /// the YouTube video it embeds; articles in `stored` are already in the
     /// store, so their images aren't looked up again. `siteIcon` is as for
     /// `icon(_:siteIcon:entryURL:feedURL:)`.
+    ///
+    /// Only entries the window keeps are read at all (`Refresher.keeps`),
+    /// and of those the newest `RSSConnector.entryLimit`. A lookup goes to
+    /// a host the feed names, so an entry that would be dropped unstored,
+    /// and so looked up again at every refresh, gets none.
     static func items(from feed: ParsedFeed, feedURL: URL?, source: Source, fetchedAt: Date, stored: Set<String>,
-                      siteIcon: String? = nil, resolver: MediaResolver) async -> [Item] {
+                      notBefore: Date = .distantPast, siteIcon: String? = nil, resolver: MediaResolver) async -> [Item] {
         let daylight = labelsDaylightTimeAsStandard(source.url.flatMap(URL.init(string:)))
+        let dated = feed.entries.enumerated().map { (index: $0.offset, entry: $0.element, date: date(of: $0.element, daylight: daylight, fetchedAt: fetchedAt)) }
+        let kept = newest(RSSConnector.entryLimit, of: dated.filter {
+            Refresher.keeps(.article, from: Item.retainedFrom(publishedAt: $0.date, fetchedAt: fetchedAt), notBefore: notBefore, now: fetchedAt)
+        })
         return await withTaskGroup(of: (Int, Item).self) { group in
-            for (index, entry) in feed.entries.enumerated() {
+            for (index, entry, _) in kept {
                 guard let item = item(from: entry, feed: feed, feedURL: feedURL, source: source, fetchedAt: fetchedAt,
                                       daylight: daylight, siteIcon: siteIcon) else { continue }
                 group.addTask {
@@ -189,6 +235,19 @@ enum ArticleMapper {
         }
     }
 
+    /// The `limit` newest of `entries`, in the order they came in. An
+    /// entry with no date of its own has the fetch's, so it counts as new.
+    static func newest<Entry>(_ limit: Int, of entries: [(index: Int, entry: Entry, date: Date)]) -> [(index: Int, entry: Entry, date: Date)] {
+        guard entries.count > limit else { return entries }
+        return entries.sorted { ($1.date, $0.index) < ($0.date, $1.index) }.prefix(limit).sorted { $0.index < $1.index }
+    }
+
+    /// When `entry` says it was published, else updated, else `fetchedAt`.
+    /// `daylight` is as for `item(from:feed:feedURL:source:fetchedAt:daylight:siteIcon:)`.
+    static func date(of entry: ParsedFeed.Entry, daylight: Bool, fetchedAt: Date) -> Date {
+        (daylight ? entry.publishedAsDaylight : nil) ?? entry.published ?? entry.updated ?? fetchedAt
+    }
+
     /// The article for `entry`, or nil when it has nothing to show.
     /// `daylight` reads US standard-time names as daylight time, for a
     /// feed that `labelsDaylightTimeAsStandard`. `siteIcon` is as for
@@ -202,7 +261,7 @@ enum ArticleMapper {
         let url = link ?? permalinkGUID
         // Where the row opens; unlike `url`, never a merge key.
         let opens = url ?? entry.externalLink.flatMap { resolve($0, against: feedURL) }
-        let title = entry.title.map { HTMLText.plainText($0) }.flatMap { $0.isEmpty ? nil : $0 }
+        let title = shownTitle(of: entry)
         // The summary first: content is often the whole article. An XML
         // feed's may be escaped twice; JSON Feed's plain text is escaped
         // here on purpose, so it is read only once.
@@ -216,14 +275,14 @@ enum ArticleMapper {
 
         let id = entry.id?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         let remoteID = id ?? url?.absoluteString ?? fallbackID(entry)
-        let published = (daylight ? entry.publishedAsDaylight : nil) ?? entry.published ?? entry.updated ?? fetchedAt
+        let published = date(of: entry, daylight: daylight, fetchedAt: fetchedAt)
         let host = (url ?? feedURL)?.host.map { $0.hasPrefix("www.") ? String($0.dropFirst(4)) : $0 } ?? ""
         return Item(
             sourceID: source.id,
             remoteID: remoteID,
             kind: .article,
             mergeKey: mergeKey(id: id, url: url, source: source, feedURL: feedURL, remoteID: remoteID),
-            authorName: entry.author.map { HTMLText.plainText($0) }?.nilIfEmpty ?? source.title,
+            authorName: entry.author.map { TimelineRow.line(HTMLText.plainText($0), limit: TimelineRow.nameLimit) }?.nilIfEmpty ?? source.title,
             authorHandle: host,
             authorAvatar: icon(feed, siteIcon: siteIcon, entryURL: url, feedURL: feedURL),
             title: title,
@@ -232,6 +291,12 @@ enum ArticleMapper {
             publishedAt: published,
             fetchedAt: fetchedAt
         )
+    }
+
+    /// The entry's title as a row shows it: plain text of at most
+    /// `TimelineRow.titleLimit` UTF-16 units, or nil when it has none.
+    static func shownTitle(of entry: ParsedFeed.Entry) -> String? {
+        entry.title.map { TimelineRow.line(HTMLText.plainText($0), limit: TimelineRow.titleLimit) }?.nilIfEmpty
     }
 
     /// The picture an article's row shows beside it: the feed's own icon,
@@ -297,7 +362,7 @@ enum ArticleMapper {
             return card
         }
         let still = Item.Media(kind: .image, url: "https://i.ytimg.com/vi/\(id)/hqdefault.jpg", width: 480, height: 360)
-        return Item.LinkCard(url: page, site: "YouTube", title: entry.title.map { HTMLText.plainText($0) }?.nilIfEmpty ?? "YouTube", image: still)
+        return Item.LinkCard(url: page, site: "YouTube", title: shownTitle(of: entry) ?? "YouTube", image: still)
     }
 
     /// The ID of the first YouTube video in `html`, from an embed's

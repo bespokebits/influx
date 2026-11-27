@@ -823,9 +823,11 @@ enum RichFeedMapper {
     static func textAndLinks(_ text: String, _ links: [RichFeedPage.Link], shownByCard: String? = nil) -> (String, [Item.Link]) {
         var placed: [Item.Link] = []
         var unplaced: [String] = []
+        // Offsets are in UTF-16, so the text is searched as UTF-16.
+        let units = Array(text.utf16)
         for link in links {
             let needles = [link.url] + [link.text].compactMap { $0?.isEmpty == false ? $0 : nil }
-            if let found = needles.lazy.compactMap({ firstFree($0, in: text, taken: placed) }).first {
+            if let found = needles.lazy.compactMap({ firstFree($0, in: units, taken: placed) }).first {
                 placed.append(Item.Link(start: found.start, length: found.length, url: link.url))
             } else if !unplaced.contains(link.url), link.url != shownByCard {
                 unplaced.append(link.url)
@@ -833,25 +835,58 @@ enum RichFeedMapper {
         }
         guard !unplaced.isEmpty else { return (text, placed.sorted { $0.start < $1.start }) }
         var body = text + "\n\n"
+        var length = units.count + 2
         for (index, url) in unplaced.enumerated() {
-            placed.append(Item.Link(start: body.utf16.count, length: url.utf16.count, url: url))
+            let urlLength = url.utf16.count
+            placed.append(Item.Link(start: length, length: urlLength, url: url))
             body += url
-            if index < unplaced.count - 1 { body += "\n" }
+            length += urlLength
+            if index < unplaced.count - 1 {
+                body += "\n"
+                length += 1
+            }
         }
         return (body, placed.sorted { $0.start < $1.start })
     }
 
     /// Where `needle` first occurs in `text` without overlapping a link
     /// already placed, in UTF-16 offsets.
-    private static func firstFree(_ needle: String, in text: String, taken: [Item.Link]) -> (start: Int, length: Int)? {
-        var from = text.startIndex
-        while from < text.endIndex, let range = text.range(of: needle, options: .literal, range: from..<text.endIndex) {
-            let start = text.utf16.distance(from: text.startIndex, to: range.lowerBound)
-            let length = text.utf16.distance(from: range.lowerBound, to: range.upperBound)
-            if !taken.contains(where: { $0.start < start + length && start < $0.start + $0.length }) {
-                return (start, length)
+    ///
+    /// The cost is the length of the text and the needle, whatever they
+    /// hold: a post's text and its links' text have no stated length, so a
+    /// search that compared the needle at every place, or went back to try
+    /// each place inside a link already placed, could take the product of
+    /// the two. The search never goes back in the text (Knuth, Morris and
+    /// Pratt's method), and after a place that is taken it goes on from
+    /// the end of the link that has it.
+    private static func firstFree(_ needle: String, in text: [UInt16], taken: [Item.Link]) -> (start: Int, length: Int)? {
+        let needle = Array(needle.utf16)
+        guard !needle.isEmpty, needle.count <= text.count else { return nil }
+        // For each length of needle matched, the longest shorter start of
+        // the needle that also ends there: where to carry on after a
+        // mismatch.
+        var shorter = [Int](repeating: 0, count: needle.count)
+        var matched = 0
+        for index in needle.indices.dropFirst() {
+            while matched > 0, needle[index] != needle[matched] { matched = shorter[matched - 1] }
+            if needle[index] == needle[matched] { matched += 1 }
+            shorter[index] = matched
+        }
+        matched = 0
+        var index = 0
+        while index < text.count {
+            while matched > 0, text[index] != needle[matched] { matched = shorter[matched - 1] }
+            if text[index] == needle[matched] { matched += 1 }
+            index += 1
+            guard matched == needle.count else { continue }
+            let start = index - matched
+            guard let other = taken.first(where: { $0.start < index && start < $0.start + $0.length }) else {
+                return (start, matched)
             }
-            from = text.index(after: range.lowerBound)
+            // Every place from here to the end of that link overlaps it
+            // too, so the next place to try is after it.
+            index = other.start + other.length
+            matched = 0
         }
         return nil
     }

@@ -627,7 +627,9 @@ private let feedSource = Source(id: "rss:https://sixcolors.com/feed/", kind: .rs
     private func refreshed(_ routes: [String: FakeHTTPClient.Response], others: [Source] = []) async throws -> (InfluxStore, Source?) {
         let store = try InfluxStore.inMemory()
         try await store.save(sources: [feedSource] + others)
-        _ = try await Refresher(store: store).refresh(feedSource, with: RSSConnector(client: FakeHTTPClient(routes: routes)), now: t0)
+        // The resolver is the tests' own: a redirect to another host is asked about.
+        let client = FakeHTTPClient(routes: routes)
+        _ = try await Refresher(store: store).refresh(feedSource, with: RSSConnector(client: client, resolver: .testing(client)), now: t0)
         return (store, try await store.sources().first { $0.id == feedSource.id })
     }
 
@@ -675,7 +677,7 @@ private let feedSource = Source(id: "rss:https://sixcolors.com/feed/", kind: .rs
         ])
         let store = try InfluxStore.inMemory()
         try await store.save(sources: [feedSource])
-        let connector = RSSConnector(client: client)
+        let connector = RSSConnector(client: client, resolver: .testing(client))
         _ = try await Refresher(store: store).refresh(feedSource, with: connector, now: t0)
         let subscriptions = RSSSubscriptions(store: store, connector: connector)
         #expect(try await subscriptions.add(old, now: t0).url == new)
@@ -741,7 +743,7 @@ private let feedSource = Source(id: "rss:https://sixcolors.com/feed/", kind: .rs
             new: .init(text: rss2Feed),
         ])
         let store = try InfluxStore.inMemory()
-        let subscriptions = RSSSubscriptions(store: store, connector: RSSConnector(client: client))
+        let subscriptions = RSSSubscriptions(store: store, connector: RSSConnector(client: client, resolver: .testing(client)))
         let source = try await subscriptions.add(old, now: t0)
         #expect(source.url == new)
         #expect(source.id == "rss:" + new)
@@ -768,5 +770,9 @@ private struct TricklingClient: HTTPClient {
     }
     func send(_ request: URLRequest, followingRedirectsOnlyTo allowed: @escaping @Sendable (URL) -> Bool) async throws -> (Data, HTTPURLResponse) {
         try await send(request)
+    }
+    func sendNotingMove(_ request: URLRequest, upTo limit: Int, following allowed: @escaping @Sendable (URL, URL) async throws -> Bool) async throws -> (data: Data, response: HTTPURLResponse, movedTo: URL?) {
+        let (data, response) = try await send(request)
+        return (data, response, nil)
     }
 }

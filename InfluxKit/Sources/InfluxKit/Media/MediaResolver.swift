@@ -224,6 +224,30 @@ public actor MediaResolver {
         return nil
     }
 
+    /// Where an address leads, as far as its name and what the name
+    /// resolves to can say.
+    enum Destination: Sendable, Hashable {
+        /// https, at a public name whose every address is public.
+        case publicInternet
+        /// Not https, not a public name, or a name with an address that
+        /// isn't public.
+        case elsewhere
+        /// A public name that gave no address in time.
+        case unresolved
+    }
+
+    /// Where `url` leads, judged as a lookup's destination is. It is for
+    /// a fetch that URLSession makes (`FeedDestinations`), which can't
+    /// connect to the address checked as a lookup does: the name is
+    /// resolved here only to be judged, and URLSession resolves it again
+    /// to connect. Gives up as `.unresolved` after the lookup timeout.
+    nonisolated func destination(of url: URL) async -> Destination {
+        guard url.scheme?.lowercased() == "https", let host = url.host, PublicAddress.isPublicName(host) else { return .elsewhere }
+        let addresses = addresses
+        guard let resolved = await withDeadline(timeout, { await addresses.resolve(host) }), !resolved.isEmpty else { return .unresolved }
+        return resolved.allSatisfy(PublicAddress.isPublic) ? .publicInternet : .elsewhere
+    }
+
     /// The address to connect to for `url`, when it is https to a public
     /// name whose every address is public. IPv4 is preferred, as the one
     /// most likely to be reachable.

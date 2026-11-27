@@ -11,10 +11,19 @@ enum HTMLText {
         text.reserveCapacity(min(html.utf8.count, 4096))
         var index = html.startIndex
         var skipping: String?
+        // Whether a ">" and a "-->" are still ahead. A search that finds
+        // none would find none from any later place either, so each is
+        // made once: text full of "<" that nothing closes is still read
+        // in one pass.
+        var closeAhead = true
+        var commentEndAhead = true
         while index < html.endIndex {
             let character = html[index]
-            if character == "<", startsTag(html[html.index(after: index)...]),
-               let close = html[index...].firstIndex(of: ">") {
+            if character == "<", closeAhead, startsTag(html[html.index(after: index)...]) {
+                guard let close = html[index...].firstIndex(of: ">") else {
+                    closeAhead = false
+                    continue
+                }
                 let tag = html[html.index(after: index)..<close]
                 let name = tag.prefix { $0.isLetter || $0.isNumber || $0 == "/" || $0 == "!" }.lowercased()
                 if let open = skipping {
@@ -25,11 +34,12 @@ enum HTMLText {
                     skipping = name
                 } else if tag.hasPrefix("!--") {
                     // A comment may contain ">"; skip to its real end.
-                    if let end = html.range(of: "-->", range: index..<html.endIndex) {
-                        index = end.upperBound
+                    if commentEndAhead, let end = commentEnd(in: html, from: index) {
+                        index = end
                         text.append(" ")
                         continue
                     }
+                    commentEndAhead = false
                 } else if blockTags.contains(name.trimmingCharacters(in: CharacterSet(charactersIn: "/"))) {
                     text.append(" ")
                 }
@@ -61,11 +71,34 @@ enum HTMLText {
         return decodeEntities(html)
     }
 
+    /// The place just after the first "-->" at or after `start`, or nil
+    /// when there is none.
+    private static func commentEnd(in html: String, from start: String.Index) -> String.Index? {
+        var dashes = 0
+        var index = start
+        while index < html.endIndex {
+            let character = html[index]
+            index = html.index(after: index)
+            if character == "-" {
+                dashes += 1
+            } else if character == ">", dashes >= 2 {
+                return index
+            } else {
+                dashes = 0
+            }
+        }
+        return nil
+    }
+
+    /// Whether a "<" that begins a tag has a ">" somewhere after it.
     private static func hasTag(_ html: String) -> Bool {
-        var rest = html[...]
+        // Only the last ">" matters, so the text is read once however
+        // many "<" it holds.
+        guard let lastClose = html.lastIndex(of: ">") else { return false }
+        var rest = html[..<lastClose]
         while let open = rest.firstIndex(of: "<") {
             rest = rest[rest.index(after: open)...]
-            if startsTag(rest), rest.contains(">") { return true }
+            if startsTag(rest) { return true }
         }
         return false
     }
@@ -73,11 +106,14 @@ enum HTMLText {
     /// Whether `html` holds "&lt;/name&gt;" for a tag name of letters and
     /// digits.
     private static func hasEscapedClosingTag(_ html: String) -> Bool {
-        var rest = html[...]
-        while let start = rest.range(of: "&lt;/") {
-            rest = rest[start.upperBound...]
+        // Searched in the whole string from a moving start: a search in a
+        // slice can cost the slice's length each time, whatever it finds.
+        var from = html.startIndex
+        while let start = html.range(of: "&lt;/", range: from..<html.endIndex) {
+            from = start.upperBound
+            let rest = html[from...]
             let name = rest.prefix { $0.isASCII && ($0.isLetter || $0.isNumber) }
-            if let first = name.first, first.isLetter, rest.dropFirst(name.count).hasPrefix("&gt;") { return true }
+            if let first = name.first, first.isLetter, rest[name.endIndex...].hasPrefix("&gt;") { return true }
         }
         return false
     }

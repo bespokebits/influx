@@ -237,10 +237,17 @@ public struct Refresher: Sendable {
     private static func inWindow(_ page: FetchedPage, for source: Source, request: FetchRequest) -> FetchedPage {
         var kept = page
         kept.items = page.items.filter { item in
-            item.sourceID == source.id && item.retainedFrom >= request.notBefore
-                && item.retainedFrom >= request.now.addingTimeInterval(-InfluxStore.retention(for: item.kind))
+            item.sourceID == source.id && keeps(item.kind, from: item.retainedFrom, notBefore: request.notBefore, now: request.now)
         }
         return kept
+    }
+
+    /// Whether the window keeps an item of `kind` whose age counts from
+    /// `retainedFrom` (`Item.retainedFrom`). A connector asks before it
+    /// looks anything up for an item, so it sends no request for one that
+    /// is dropped here anyway.
+    static func keeps(_ kind: Item.Kind, from retainedFrom: Date, notBefore: Date, now: Date) -> Bool {
+        retainedFrom >= notBefore && retainedFrom >= now.addingTimeInterval(-InfluxStore.retention(for: kind))
     }
 
     /// The request for `source`, with the retention window it is kept for.

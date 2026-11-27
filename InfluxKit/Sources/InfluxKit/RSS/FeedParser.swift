@@ -205,6 +205,12 @@ enum FeedParser {
     /// bound `MastodonMapper.pixels` keeps).
     static let largestStatedSide = 100_000
 
+    /// The most pictures, and the most videos, kept for one entry: the
+    /// best ones. A row shows one, and only the first few are ever tried
+    /// (`ArticleMapper.imagesTried`), so an entry that lists hundreds
+    /// costs no more than one that lists these.
+    static let mediaPerEntry = 20
+
     /// A width or height as a feed states it, when it is a sane pixel count.
     static func statedSide(_ value: String?) -> Int? {
         guard let side = value.flatMap({ Int($0.trimmingCharacters(in: .whitespaces)) }),
@@ -248,10 +254,12 @@ private final class Delegate: NSObject, XMLParserDelegate {
     private var atomTextType: String?
     /// The `xml:base` in force for each open element.
     private var bases: [URL?] = []
-    /// The rank of each of the open entry's images.
-    private var imageRanks: [Int] = []
-    /// The rank of each of the open entry's videos.
-    private var videoRanks: [Int] = []
+    /// The open entry's images by rank, best rank first, each in document
+    /// order and at most `FeedParser.mediaPerEntry` long. `finished(_:)`
+    /// joins them, so noting one more never sorts or copies the rest.
+    private var imagesByRank: [[ParsedFeed.Image]] = [[], [], []]
+    /// The open entry's videos by rank, kept as its images are.
+    private var videosByRank: [[ParsedFeed.Video]] = [[], []]
     /// The path length of the open video `media:content`, whose
     /// thumbnail is that video's still.
     private var videoContentDepth: Int?
@@ -312,8 +320,8 @@ private final class Delegate: NSObject, XMLParserDelegate {
             }
             if name == "item", namespace == "" || namespace == FeedParser.rss1Namespace {
                 entry = ParsedFeed.Entry()
-                imageRanks = []
-                videoRanks = []
+                imagesByRank = [[], [], []]
+                videosByRank = [[], []]
             } else if name == "guid", entry != nil, ancestor() == "item" {
                 entry?.idIsPermaLink = attributes["isPermaLink"]?.lowercased() != "false"
             }
@@ -323,8 +331,8 @@ private final class Delegate: NSObject, XMLParserDelegate {
             guard namespace == FeedParser.atomNamespace else { return }
             if name == "entry" {
                 entry = ParsedFeed.Entry()
-                imageRanks = []
-                videoRanks = []
+                imagesByRank = [[], [], []]
+                videosByRank = [[], []]
             } else if name == "link" {
                 let rel = attributes["rel"] ?? "alternate"
                 let type = attributes["type"] ?? "text/html"
@@ -489,13 +497,9 @@ private final class Delegate: NSObject, XMLParserDelegate {
         if let base = bases.last ?? nil, let resolved = URL(string: url, relativeTo: base)?.absoluteURL {
             url = resolved.absoluteString
         }
-        let image = ParsedFeed.Image(url: url, width: FeedParser.statedSide(attributes["width"]), height: FeedParser.statedSide(attributes["height"]))
-        imageRanks.append(rank)
-        entry?.images.append(image)
-        // Keep them best first, in document order within a rank.
-        let order = zip(imageRanks, entry?.images ?? []).enumerated().sorted { ($0.element.0, $0.offset) < ($1.element.0, $1.offset) }
-        imageRanks = order.map(\.element.0)
-        entry?.images = order.map(\.element.1)
+        // More of one rank than an entry keeps in all can't be among its best.
+        guard imagesByRank[rank].count < FeedParser.mediaPerEntry else { return }
+        imagesByRank[rank].append(ParsedFeed.Image(url: url, width: FeedParser.statedSide(attributes["width"]), height: FeedParser.statedSide(attributes["height"])))
     }
 
     /// Media RSS video content and video enclosures the app plays: movie
@@ -504,8 +508,8 @@ private final class Delegate: NSObject, XMLParserDelegate {
     private func noteVideo(namespace: String, name: String, attributes: [String: String]) {
         if namespace == FeedParser.mediaNamespace, name == "thumbnail", let depth = videoContentDepth, path.count == depth + 1 {
             // The still of the video this thumbnail sits in.
-            if let url = resolved(attributes["url"]), let last = entry?.videos.indices.last, entry?.videos[last].thumbnail == nil {
-                entry?.videos[last].thumbnail = url
+            if let url = resolved(attributes["url"]), let last = videosByRank[0].indices.last, videosByRank[0][last].thumbnail == nil {
+                videosByRank[0][last].thumbnail = url
             }
             return
         }
@@ -524,17 +528,17 @@ private final class Delegate: NSObject, XMLParserDelegate {
             return
         }
         guard let url = resolved(attributes[urlKey]), FeedParser.isPlayableVideo(type: type, url: url) else { return }
-        entry?.videos.append(ParsedFeed.Video(url: url, width: FeedParser.statedSide(attributes["width"]), height: FeedParser.statedSide(attributes["height"])))
-        videoRanks.append(rank)
+        guard videosByRank[rank].count < FeedParser.mediaPerEntry else { return }
+        videosByRank[rank].append(ParsedFeed.Video(url: url, width: FeedParser.statedSide(attributes["width"]), height: FeedParser.statedSide(attributes["height"])))
         if rank == 0 { videoContentDepth = path.count }
     }
 
-    /// The entry with its videos best first, in document order within a rank.
+    /// The entry with its images and its videos best first, in document
+    /// order within a rank, and no more of either than an entry keeps.
     private func finished(_ entry: ParsedFeed.Entry) -> ParsedFeed.Entry {
         var entry = entry
-        entry.videos = zip(videoRanks, entry.videos).enumerated()
-            .sorted { ($0.element.0, $0.offset) < ($1.element.0, $1.offset) }
-            .map(\.element.1)
+        entry.images = Array(imagesByRank.joined().prefix(FeedParser.mediaPerEntry))
+        entry.videos = Array(videosByRank.joined().prefix(FeedParser.mediaPerEntry))
         return entry
     }
 

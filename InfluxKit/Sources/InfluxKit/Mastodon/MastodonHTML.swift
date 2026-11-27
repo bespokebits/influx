@@ -13,51 +13,73 @@ enum MastodonHTML {
     /// The plain text, and where each link sits in it: web links, mentions
     /// and hashtags, each with the address its anchor goes to.
     static func textAndLinks(_ html: String) -> (text: String, links: [Item.Link]) {
+        // The status is read once, whatever it holds: nothing below
+        // looks again at text already read, or counts what is already
+        // written.
         var output = ""
+        // The length of `output` in UTF-16, kept as it grows.
+        var length = 0
         var links: [Item.Link] = []
         // Where the open anchor's text starts, in UTF-16, and where it goes.
         var anchor: (start: Int, href: String)?
         // Each open span: whether it hides its text, or ends in an ellipsis.
         var spans: [(hidden: Bool, ellipsis: Bool)] = []
-        var hidden: Bool { spans.contains { $0.hidden } }
+        // How many of the open spans hide their text.
+        var hiding = 0
+        var hidden: Bool { hiding > 0 }
+        // Whether a ">" is still ahead: once a search finds none, no later
+        // one would.
+        var closeAhead = true
         var index = html.startIndex
+
+        func write(_ text: String) {
+            output += text
+            length += text.utf16.count
+        }
 
         func newlines(_ count: Int) {
             guard !output.isEmpty else { return }
-            let have = output.reversed().prefix { $0 == "\n" }.count
+            let have = output.suffix(count).reversed().prefix { $0 == "\n" }.count
             if have < count {
-                output += String(repeating: "\n", count: count - have)
+                write(String(repeating: "\n", count: count - have))
             }
         }
 
         while index < html.endIndex {
-            if html[index] == "<", let close = html[index...].firstIndex(of: ">") {
+            if html[index] == "<", closeAhead {
+                guard let close = html[index...].firstIndex(of: ">") else {
+                    closeAhead = false
+                    continue
+                }
                 let tag = html[html.index(after: index)..<close]
                 index = html.index(after: close)
                 let isClosing = tag.hasPrefix("/")
                 let name = tag.drop { $0 == "/" }.prefix { $0.isLetter || $0.isNumber }.lowercased()
                 switch (name, isClosing) {
                 case ("br", _):
-                    if !hidden { output += "\n" }
+                    if !hidden { write("\n") }
                 case ("p", false), ("blockquote", false), ("li", false):
                     newlines(2)
                 case ("p", true), ("blockquote", true), ("li", true):
                     newlines(2)
                 case ("span", false):
                     let classes = attribute("class", in: tag)?.split(separator: " ") ?? []
-                    spans.append((classes.contains("invisible"), classes.contains("ellipsis")))
+                    let span = (hidden: classes.contains("invisible"), ellipsis: classes.contains("ellipsis"))
+                    spans.append(span)
+                    if span.hidden { hiding += 1 }
                 case ("span", true):
-                    if let span = spans.popLast(), span.ellipsis, !hidden {
-                        output += "…"
+                    if let span = spans.popLast() {
+                        if span.hidden { hiding -= 1 }
+                        if span.ellipsis, !hidden { write("…") }
                     }
                 case ("a", false):
                     if let href = attribute("href", in: tag).map({ text(String($0)) }),
                        href.hasPrefix("https://") || href.hasPrefix("http://") {
-                        anchor = (output.utf16.count, href)
+                        anchor = (length, href)
                     }
                 case ("a", true):
-                    if let open = anchor, output.utf16.count > open.start {
-                        links.append(Item.Link(start: open.start, length: output.utf16.count - open.start, url: open.href))
+                    if let open = anchor, length > open.start {
+                        links.append(Item.Link(start: open.start, length: length - open.start, url: open.href))
                     }
                     anchor = nil
                 default:
@@ -65,20 +87,20 @@ enum MastodonHTML {
                 }
             } else if html[index] == "&", let end = html[index...].prefix(12).firstIndex(of: ";"),
                       let decoded = entity(html[html.index(after: index)..<end]) {
-                if !hidden { output += decoded }
+                if !hidden { write(decoded) }
                 index = html.index(after: end)
             } else {
-                if !hidden { output.append(html[index]) }
+                if !hidden { write(String(html[index])) }
                 index = html.index(after: index)
             }
         }
         let trimmed = output.trimmingCharacters(in: .whitespacesAndNewlines)
         // Trimming moves the text back by what it took off the front.
-        let lead = output.utf16.count - output.drop { $0.isWhitespace || $0.isNewline }.utf16.count
-        let length = trimmed.utf16.count
+        let lead = length - output.drop { $0.isWhitespace || $0.isNewline }.utf16.count
+        let trimmedLength = trimmed.utf16.count
         let placed = links.compactMap { link -> Item.Link? in
             let start = max(0, link.start - lead)
-            let end = min(length, link.start + link.length - lead)
+            let end = min(trimmedLength, link.start + link.length - lead)
             return end > start ? Item.Link(start: start, length: end - start, url: link.url) : nil
         }
         return (trimmed, placed)
@@ -88,10 +110,18 @@ enum MastodonHTML {
     /// hashtags or the quote of another post.
     static func links(_ html: String) -> [String] {
         var links: [String] = []
+        var listed = Set<String>()
         var index = html.startIndex
-        while let open = html[index...].range(of: "<a ", options: .caseInsensitive) {
-            guard let close = html[open.upperBound...].firstIndex(of: ">") else { break }
-            let tag = html[open.lowerBound..<close]
+        // Each "<" is looked at once. A search for "<a " in the text that
+        // is left can cost that text's length each time, whatever it finds.
+        while let open = html[index...].firstIndex(of: "<") {
+            let name = html[html.index(after: open)...].prefix(2)
+            guard name.count == 2, name.first == "a" || name.first == "A", name.last == " " else {
+                index = html.index(after: open)
+                continue
+            }
+            guard let close = html[open...].firstIndex(of: ">") else { break }
+            let tag = html[open..<close]
             index = close
             let classes = attribute("class", in: tag)?.split(separator: " ") ?? []
             let rel = attribute("rel", in: tag)?.split(separator: " ") ?? []
@@ -99,7 +129,7 @@ enum MastodonHTML {
                   !rel.contains("tag"),
                   let href = attribute("href", in: tag).map({ text(String($0)) }),
                   href.hasPrefix("https://") || href.hasPrefix("http://") else { continue }
-            if !links.contains(href) { links.append(href) }
+            if listed.insert(href).inserted { links.append(href) }
         }
         return links
     }

@@ -3,13 +3,21 @@ import Foundation
 /// Finds the feeds a web page points to, for adding a subscription from a
 /// site's address instead of its feed's.
 enum FeedDiscovery {
+    /// The most feeds taken from one page. Each is fetched in turn until
+    /// one answers with a feed, so a page can't send a reader to every
+    /// address it cares to list. Pages advertise a handful: posts,
+    /// comments, a category or two.
+    static let feedLimit = 10
+
     /// The feeds `html` advertises with `<link rel="alternate">`, resolved
-    /// against `pageURL`, RSS, Atom and JSON Feed only, in page order.
+    /// against `pageURL`, RSS, Atom and JSON Feed only, in page order, at
+    /// most `feedLimit` of them.
     static func feeds(inPage html: String, at pageURL: URL) -> [URL] {
         // Only the head can hold them, and pages can be large.
         let head = html.range(of: "</head", options: .caseInsensitive).map { html[..<$0.lowerBound] } ?? html[...]
         var base = pageURL
         var found: [URL] = []
+        var listed = Set<URL>()
         for tag in tags(named: ["link", "base"], in: head) {
             let attributes = attributes(of: tag.body)
             if tag.name == "base", let href = attributes["href"], let url = URL(string: href, relativeTo: pageURL) {
@@ -22,8 +30,9 @@ enum FeedDiscovery {
                   let href = attributes["href"].map(HTMLText.decodeEntities),
                   let url = URL(string: href.trimmingCharacters(in: .whitespaces), relativeTo: base)?.absoluteURL,
                   url.scheme == "http" || url.scheme == "https",
-                  !found.contains(url) else { continue }
+                  listed.insert(url).inserted else { continue }
             found.append(url)
+            if found.count == feedLimit { break }
         }
         return found
     }

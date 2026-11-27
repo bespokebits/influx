@@ -109,27 +109,98 @@ extension TimelineRow {
     /// the start and an ellipsis, and the post's own page has the rest.
     public static let bodyLimit = 2_000
 
+    /// The most lines of a body a row shows. The unit limit alone doesn't
+    /// bound a row's height: a body of one-character lines has a thousand
+    /// of them within it. Prose at the unit limit wraps to about fifty
+    /// lines on a phone, so this allows a list or a poem twice that many
+    /// before it cuts.
+    public static let bodyLineLimit = 100
+
+    /// The most of an article's title a row shows, in UTF-16 code units.
+    /// A title is drawn whole, in the row's largest type, and a feed can
+    /// send one of any length. Headlines run to a hundred or two; feeds
+    /// that put a whole short post in the title, a few hundred.
+    public static let titleLimit = 500
+
+    /// The most of a name a row shows, in UTF-16 code units: the author's,
+    /// and a subscription's. It is one line of the row. A feed that names
+    /// every author of a paper can run to a few hundred.
+    public static let nameLimit = 200
+
     /// `body` cut to `bodyLimit` at the last space or line break in its
-    /// final tenth (else at the limit, never inside a character), with an
+    /// final tenth (else at the limit, never inside a character), or at
+    /// the end of its line `bodyLineLimit` if that comes first, with an
     /// ellipsis, and the links that still fit whole.
     static func bounded(_ body: String, _ links: [Item.Link]) -> (String, [Item.Link]) {
-        guard body.utf16.count > bodyLimit else { return (body, links) }
-        // The last whole character that fits.
-        var end = body.startIndex
-        var units = 0
-        while end < body.endIndex, units + body[end].utf16.count <= bodyLimit {
-            units += body[end].utf16.count
-            end = body.index(after: end)
-        }
-        if let space = body[..<end].lastIndex(where: \.isWhitespace),
-           body.utf16.distance(from: body.startIndex, to: space) >= bodyLimit * 9 / 10 {
-            end = space
-        }
-        // Trailing space only: the start stays put, so link offsets do.
-        var kept = body[..<end]
-        while let last = kept.last, last.isWhitespace { kept = kept.dropLast() }
+        guard let kept = cut(body, units: bodyLimit, lines: bodyLineLimit) else { return (body, links) }
         let length = kept.utf16.count
         return (kept + "…", links.filter { $0.start + $0.length <= length })
+    }
+
+    /// `text` as one line of at most `limit` UTF-16 units, cut as a body
+    /// is, with an ellipsis: a title or a name, where it is made and again
+    /// where a row shows it, so a row stored before the limit is held to
+    /// it too. Text within the limit comes back as it is.
+    static func line(_ text: String, limit: Int) -> String {
+        cut(text, units: limit, lines: 1).map { $0 + "…" } ?? text
+    }
+
+    /// The start of `text` that fits in `units` UTF-16 units and `lines`
+    /// lines, without the space it ends in, or nil when all of it fits.
+    /// The start stays put, so offsets into the text still hold.
+    private static func cut(_ text: String, units limit: Int, lines: Int) -> Substring? {
+        // Most text fits, and a row is made for every post shown, so the
+        // bytes are counted before any character is read. A line break is
+        // one or two of the first four bytes, or U+0085, U+2028 or U+2029
+        // as UTF-8 writes them.
+        var breaks = 0
+        var before: (UInt8, UInt8) = (0, 0)
+        for byte in text.utf8 {
+            switch byte {
+            case 0x0A...0x0D:
+                breaks += 1
+            case 0x85 where before.1 == 0xC2:
+                breaks += 1
+            case 0xA8 where before == (0xE2, 0x80):
+                breaks += 1
+            case 0xA9 where before == (0xE2, 0x80):
+                breaks += 1
+            default:
+                break
+            }
+            before = (before.1, byte)
+        }
+        guard breaks >= lines || text.utf16.count > limit else { return nil }
+
+        var end = text.startIndex
+        var units = 0
+        var linesEnded = 0
+        // The last space in the final tenth of the limit.
+        var space: String.Index?
+        var cutAt: String.Index?
+        while end < text.endIndex {
+            let character = text[end]
+            if character.isNewline {
+                linesEnded += 1
+                if linesEnded == lines {
+                    cutAt = end
+                    break
+                }
+            }
+            // The last whole character that fits.
+            let width = character.utf16.count
+            if units + width > limit {
+                cutAt = space ?? end
+                break
+            }
+            if character.isWhitespace, units >= limit * 9 / 10 { space = end }
+            units += width
+            end = text.index(after: end)
+        }
+        guard let cutAt else { return nil }
+        var kept = text[..<cutAt]
+        while let last = kept.last, last.isWhitespace { kept = kept.dropLast() }
+        return kept
     }
 }
 
@@ -145,9 +216,10 @@ extension TimelineRow: FetchableRecord {
         sourceID = row["sourceID"]
         sourceTitle = row["sourceTitle"]
         colorIndex = row["colorIndex"]
-        authorName = row["authorName"]
+        authorName = Self.line(row["authorName"], limit: Self.nameLimit)
         authorHandle = row["authorHandle"]
-        title = row["title"]
+        let fullTitle: String? = row["title"]
+        title = fullTitle.map { Self.line($0, limit: Self.titleLimit) }
         let fullBody: String = row["body"]
         url = row["url"]
         publishedAt = row["publishedAt"]

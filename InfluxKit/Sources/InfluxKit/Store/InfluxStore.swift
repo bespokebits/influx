@@ -972,7 +972,9 @@ public final class InfluxStore: Sendable {
             )
             SELECT
                 i.id, i.kind, i.mergeKey, i.sourceID, s.title AS sourceTitle, s.colorIndex, s.kind AS sourceKind,
-                i.authorName, i.authorHandle,
+                -- No more of a name or a title than a row can show, as for
+                -- the body below (TimelineRow.nameLimit, titleLimit).
+                substr(i.authorName, 1, \(TimelineRow.nameLimit + 1)) AS authorName, i.authorHandle,
                 -- The shown copy's picture. A row shown from a rich post
                 -- with none takes another in-scope copy's, a rich post's
                 -- first (its Mastodon copy may have one). Any other row is
@@ -988,7 +990,7 @@ public final class InfluxStore: Sendable {
                         LIMIT 1
                     )
                 END AS authorAvatar,
-                i.title,
+                substr(i.title, 1, \(TimelineRow.titleLimit + 1)) AS title,
                 -- No more of the body than a row can show (TimelineRow.bodyLimit
                 -- UTF-16 units, so at most that many characters, and one more
                 -- to tell it was cut): a row is never built from a whole
