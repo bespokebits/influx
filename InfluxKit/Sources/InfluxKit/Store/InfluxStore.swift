@@ -145,7 +145,8 @@ public final class InfluxStore: Sendable {
     /// a post bridged between Bluesky and the fediverse joins its other
     /// copy (`joiningBridgedCopies`), as does a copy that a rich feed's
     /// post names as itself (`PostIdentity`, with `identities` as
-    /// `FetchedPage.identities`).
+    /// `FetchedPage.identities`). An article and a post never share a
+    /// row (`separatingKinds`).
     /// Within one batch the earliest copy wins, so the order a service
     /// returns a page in doesn't matter. A position already agreed through
     /// iCloud for the merge key wins over all of them.
@@ -331,15 +332,94 @@ public final class InfluxStore: Sendable {
 
     /// `items`, each one already stored with its stored keys, and each new
     /// one with the merge key of the row its post already has: a key only
-    /// its source uses for one claiming a rich post's key that isn't its
-    /// own, then its bridged copy's (`joiningBridgedCopies`), then that of
+    /// its source uses for one claiming a key that only the store gives
+    /// (`reservingKindKeys`) or a rich post's key that isn't its own, then
+    /// its bridged copy's (`joiningBridgedCopies`), then that of
     /// a copy it is the same post as by identity (`PostIdentity`), which
     /// is the only way an item from elsewhere comes to a rich post's key.
+    /// Last, one whose key's row is of the other kind is filed apart from
+    /// it (`separatingKinds`).
     static func joiningCopies(_ items: [Item], identities: [String: [String]] = [:], _ db: Database) throws -> [Item] {
         let (kept, isStored) = try keepingStoredKeys(items, db)
-        let reserved = try reservingSammyPostKeys(kept, isStored: isStored, db)
+        let reserved = try reservingSammyPostKeys(reservingKindKeys(kept, isStored: isStored), isStored: isStored, db)
         let bridged = try joiningBridgedCopies(reserved, isStored: isStored, db)
-        return try PostIdentity.joining(bridged, isStored: isStored, identities: identities, db)
+        let joined = try PostIdentity.joining(bridged, isStored: isStored, identities: identities, db)
+        return try separatingKinds(joined, isStored: isStored, db)
+    }
+
+    /// What goes before a merge key to file an item apart from a row of
+    /// the other kind that holds the key (`separatingKinds`).
+    static func kindKeyPrefix(_ kind: Item.Kind) -> String {
+        switch kind {
+        case .article: "article-of:"
+        case .post: "post-of:"
+        }
+    }
+
+    /// `items`, with each new one whose merge key's row is of the other
+    /// kind filed apart from it, so an article and a post never share a
+    /// row (ADR 0014). An article's key can be an address, and so can a
+    /// Mastodon post's: a feed on a post's own host could give the post's
+    /// URI as an article's ID, and the two would be one row, shown from
+    /// whichever was stored first, with the post's boosters above it.
+    ///
+    /// A row's kind is that of the earliest item stored under its key;
+    /// within a batch, of the item `insert` stores first. An item of the
+    /// other kind takes the key with its kind before it (`article-of:`,
+    /// `post-of:`). That key is the same for every copy, so the copies of
+    /// a post kept apart still share a row with each other, as do an
+    /// article's from two feeds. A post keeps its own ID in `postKey`, as
+    /// a joined copy does, so what looks a post up by its ID still finds
+    /// it. Neither key is ever taken from a connector
+    /// (`reservingKindKeys`). Nothing stored is re-keyed, so two devices
+    /// that stored the two in a different order file them under different
+    /// keys, which costs what it costs a bridged pair.
+    private static func separatingKinds(_ items: [Item], isStored: [Bool], _ db: Database) throws -> [Item] {
+        let new = items.indices.filter { !(isStored.indices.contains($0) && isStored[$0]) }
+        guard !new.isEmpty else { return items }
+        // Keys compare as bytes, as SQLite compares them.
+        let keys = Array(Dictionary(new.map { (Array(items[$0].mergeKey.utf8), items[$0].mergeKey) }, uniquingKeysWith: { first, _ in first }).values)
+        var kinds: [[UInt8]: Item.Kind] = [:]
+        for row in try Row.fetchAll(db, SQLRequest<Row>(literal: """
+            SELECT mergeKey, kind FROM item WHERE id IN (SELECT MIN(id) FROM item WHERE mergeKey IN \(keys) GROUP BY mergeKey)
+            """)) {
+            guard let kind = Item.Kind(rawValue: row["kind"]) else { continue }
+            kinds[Array((row["mergeKey"] as String).utf8)] = kind
+        }
+        var result = items
+        let ordered = new.sorted { a, b in
+            (items[a].placement, items[a].sourceID, items[a].remoteID) < (items[b].placement, items[b].sourceID, items[b].remoteID)
+        }
+        for index in ordered {
+            let item = items[index], key = Array(item.mergeKey.utf8)
+            guard let held = kinds[key] else {
+                kinds[key] = item.kind
+                continue
+            }
+            guard held != item.kind else { continue }
+            if item.kind == .post {
+                result[index].postKey = item.postKey ?? item.mergeKey
+            }
+            result[index].mergeKey = kindKeyPrefix(item.kind) + item.mergeKey
+        }
+        return result
+    }
+
+    /// `items`, with every new one that arrives with a key only the store
+    /// gives (`kindKeyPrefix`) given the key only its source uses instead.
+    /// No connector makes such a key for an article, but Mastodon takes a
+    /// post's URI as the server sends it, and one sent with `post-of:`
+    /// before another post's URI would join that post's row.
+    private static func reservingKindKeys(_ items: [Item], isStored: [Bool]) -> [Item] {
+        let prefixes = Item.Kind.allCases.map { Array(kindKeyPrefix($0).utf8) }
+        var result = items
+        for index in items.indices where !(isStored.indices.contains(index) && isStored[index]) {
+            let key = Array(items[index].mergeKey.utf8)
+            guard prefixes.contains(where: { key.starts(with: $0) }) else { continue }
+            result[index].mergeKey = "\(items[index].sourceID)#\(items[index].remoteID)"
+            result[index].postKey = nil
+        }
+        return result
     }
 
     /// The source kinds that are Bluesky.
@@ -399,8 +479,9 @@ public final class InfluxStore: Sendable {
                   let key = keys[fromBluesky]?[url], key != item.mergeKey,
                   // A key from this side's own service is the ID of the
                   // post first stored for the pair, so it names the post
-                  // even after that copy has gone.
-                  (posts[fromBluesky]?[key] ?? (key.hasPrefix("at://") == fromBluesky ? key : nil)).map({ $0 == item.mergeKey }) ?? true
+                  // even after that copy has gone. A pair filed apart from
+                  // an article is under that ID with `post-of:` before it.
+                  (posts[fromBluesky]?[key] ?? postNamed(by: key, fromBluesky: fromBluesky)).map({ $0 == item.mergeKey }) ?? true
             else { continue }
             // Later items in this batch are checked against this one too.
             posts[fromBluesky]?[key] = item.mergeKey
@@ -419,13 +500,13 @@ public final class InfluxStore: Sendable {
     ///
     /// Of the other connectors, RSS can never make such a key:
     /// `ArticleMapper.mergeKey` gives an ID only when it starts `http://`,
-    /// `https://`, `tag:` or `urn:`, a link only as an http(s) URL, and
+    /// `https://`, `tag:` or `urn:uuid:`, a link only as an http(s) URL, and
     /// otherwise `<source ID>#<remote ID>`, whose source ID starts `rss:`
-    /// or `sammy:`. Mastodon and Bluesky can: `MastodonMapper.mergeKey(uri:)`
-    /// and the Bluesky mapper take the post's URI as the server sends it,
-    /// and a server can send any string, so this check is what keeps them
-    /// out. Items already stored keep their keys, which were checked here
-    /// when they were stored.
+    /// or `sammy:`. Nor can Bluesky, whose key is an `at://` URI or its
+    /// source's own. Mastodon can: `MastodonMapper.mergeKey(uri:)` takes
+    /// the post's URI as the server sends it, and a server can send any
+    /// string, so this check is what keeps it out. Items already stored
+    /// keep their keys, which were checked here when they were stored.
     private static func reservingSammyPostKeys(_ items: [Item], isStored: [Bool], _ db: Database) throws -> [Item] {
         let claiming = items.indices.filter { index in
             !(isStored.indices.contains(index) && isStored[index]) && items[index].mergeKey.hasPrefix(SammyPostKey.prefix)
@@ -466,6 +547,15 @@ public final class InfluxStore: Sendable {
             return kept
         }
         return (kept, isStored)
+    }
+
+    /// The ID of the post a pair's key names on one side, when the key is
+    /// from that side's service: the key itself, without the `post-of:`
+    /// that files a post apart from an article.
+    private static func postNamed(by key: String, fromBluesky: Bool) -> String? {
+        let prefix = kindKeyPrefix(.post)
+        let named = key.utf8.starts(with: prefix.utf8) ? String(key.dropFirst(prefix.count)) : key
+        return named.hasPrefix("at://") == fromBluesky ? named : nil
     }
 
     /// Whether a fediverse post's link is on the server its ActivityPub ID

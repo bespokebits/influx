@@ -1,9 +1,11 @@
 import Foundation
 
 /// Turns a Sammy feed page's items into articles. They are merged as RSS
-/// articles are (ADR 0014): Sammy's `urn:uuid:` item IDs are global URIs,
-/// so they are the merge key as they are, and survive a change of the
-/// server's address.
+/// articles are (ADR 0014), by a key the feed may name
+/// (`ArticleMapper.mayName`): Sammy's `urn:uuid:` item IDs are its
+/// server's own, so they are the merge key as they are, and survive a
+/// change of the server's address. An article's link is another site's
+/// page, so it is never the key.
 enum JSONFeedMapper {
     /// The longest body a row shows, as for RSS.
     static let bodyLimit = RSSConnector.summaryLimit

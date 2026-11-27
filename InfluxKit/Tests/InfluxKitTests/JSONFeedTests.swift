@@ -263,8 +263,10 @@ private let feedSource = Source(id: "rss:https://example.com/feed.json", kind: .
         let first = items[0]
         #expect(first.kind == .article)
         #expect(first.remoteID == "2")
-        // A feed-local ID merges by link, as an RSS GUID does.
-        #expect(first.mergeKey == "https://example.org/second-item")
+        // A feed-local ID merges by link, as an RSS GUID does, but only a
+        // link on the feed's own host: this feed is read from example.com.
+        #expect(first.mergeKey == "\(feedSource.id)#2")
+        #expect(first.url == "https://example.org/second-item")
         // Without a title the row shows its text.
         #expect(first.title == nil)
         #expect(first.body == "This is a second item.")

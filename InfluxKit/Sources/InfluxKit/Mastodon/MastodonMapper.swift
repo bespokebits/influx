@@ -58,7 +58,7 @@ public enum MastodonMapper {
             sourceID: sourceID,
             remoteID: entry.id,
             kind: .post,
-            mergeKey: mergeKey(uri: post.uri),
+            mergeKey: mergeKey(uri: post.uri, source: sourceID, remoteID: entry.id),
             authorName: displayName(post.account),
             authorHandle: "@" + fullAcct(post.account.acct, instanceHost: instanceHost),
             authorAvatar: avatar(post.account),
@@ -98,6 +98,15 @@ public enum MastodonMapper {
         let wrapped = String(uri.dropFirst(bridgedBlueskyPrefix.count))
         let decoded = wrapped.removingPercentEncoding ?? wrapped
         return decoded.hasPrefix("at://") ? decoded : uri
+    }
+
+    /// The merge key of a status of `sourceID`: `mergeKey(uri:)`, except
+    /// that an `at://` URI counts only when Bridgy Fed's address wraps it.
+    /// A status whose own URI is one gets the key only its source uses: a
+    /// server can send any string as a URI, and that one would file the
+    /// status under a Bluesky post's key (ADR 0014).
+    static func mergeKey(uri: String, source sourceID: String, remoteID: String) -> String {
+        uri.utf8.starts(with: "at://".utf8) ? "\(sourceID)#\(remoteID)" : mergeKey(uri: uri)
     }
 
     /// An account as every instance names it: its profile URL, or else its

@@ -74,7 +74,7 @@ enum BlueskyMapping {
 
         let media = Media.of(post.embed)
         return Item(
-            sourceID: sourceID, remoteID: remoteID, kind: .post, mergeKey: post.uri,
+            sourceID: sourceID, remoteID: remoteID, kind: .post, mergeKey: mergeKey(of: post, sourceID: sourceID, remoteID: remoteID),
             authorName: post.author.name, authorHandle: "@" + post.author.handle,
             authorAvatar: post.author.avatar?.nilIfEmpty,
             body: post.record.text, url: url(of: post),
@@ -86,6 +86,21 @@ enum BlueskyMapping {
             viewer: viewer(post.viewer),
             links: links(post.record)
         )
+    }
+
+    /// What makes two items the same post: the post's `at://` URI, when
+    /// it is a record in its author's own repository
+    /// (`at://<the author's DID>/…`), as every post's is. A post with any
+    /// other URI gets the key only its source uses, so no answer can file
+    /// a post under another account's record, or under a key that isn't a
+    /// Bluesky post's at all (ADR 0014). Compared as bytes, as keys are.
+    static func mergeKey(of post: PostView, sourceID: String, remoteID: String) -> String {
+        let did = post.author.did
+        let own = "at://\(did)/".utf8
+        guard did.hasPrefix("did:"), !did.contains("/"), post.uri.utf8.count > own.count, post.uri.utf8.starts(with: own) else {
+            return "\(sourceID)#\(remoteID)"
+        }
+        return post.uri
     }
 
     /// The record's facets as links into its text, in UTF-16 offsets. A

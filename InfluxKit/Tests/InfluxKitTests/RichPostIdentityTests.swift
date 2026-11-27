@@ -410,17 +410,119 @@ private func keys(_ store: InfluxStore) async throws -> [String: (mergeKey: Stri
         let lookalike = Item(sourceID: bluesky.id, remoteID: "b1", kind: .post, mergeKey: nativeKey, authorName: "Ada", authorHandle: "@ada",
                              body: "Lookalike", url: "https://bsky.app/profile/ada/post/1", publishedAt: now, fetchedAt: now)
         try await store.insert([article, lookalike])
-        // The article and the lookalike share a key, so a row.
-        #expect(try await store.rows().count == 3)
+        // The article and the lookalike arrive with one key, but an article
+        // and a post never share a row: the article is filed apart.
+        #expect(try await store.rows().count == 4)
+        #expect(try await keys(store)[nativeKey]?.mergeKey == "article-of:\(nativeKey)")
         _ = try await refresh(store, rich, try richConnector([RichFixtures.richFeedID: [try fixtureRichItem()]]))
         let rows = try await store.rows()
-        #expect(rows.count == 4)
+        #expect(rows.count == 5)
         #expect(rows.filter { $0.sourceID == rich.id }.map(\.mergeKey) == [richKey])
         // Nor does one stored after it.
         let late = Item(sourceID: bluesky.id, remoteID: "b2", kind: .post, mergeKey: nativeKey, authorName: "Ada", authorHandle: "@ada",
                         body: "Lookalike", publishedAt: now, fetchedAt: now)
         try await store.insert([late])
         #expect(try await keys(store)["b2"]?.mergeKey == nativeKey)
+    }
+
+    // A rich post names one post, which is one post on each service it
+    // was sent to. Its aliases can list more: only the first of a service
+    // joins its row, and the others keep their own rows.
+    private static let second = "https://posts.example.com/authors/bo/posts/2002"
+    private static let both = [nativeAlias, LegacyPostIdentity.alias(of: second)!]
+
+    @Test func aRichPostBringsOnlyOnePostOfAServiceIntoItsRow() async throws {
+        let store = try await makeStore()
+        _ = try await refresh(store, rich, try richConnector([RichFixtures.richFeedID: [richPost(aliases: Self.both)]]))
+        // Both arrive after it, in one page: the earlier joins.
+        _ = try await refresh(store, mastodon, mastodonConnector([
+            status("1"),
+            status("2", uri: Self.second, url: "https://posts.example.com/@bo/2002", at: "2026-11-02T09:45:00.000Z", text: "Another post"),
+        ]), at: 60)
+        var rows = try await store.rows()
+        #expect(rows.count == 2)
+        #expect(try await keys(store)["1"]?.mergeKey == richKey)
+        #expect(try await keys(store)["2"]?.mergeKey == Self.second)
+        #expect(rows.first { $0.mergeKey == Self.second }?.body == "Another post")
+        // A later copy of each goes to its own post's row.
+        _ = try await refresh(store, mastodon, mastodonConnector([
+            status("3"),
+            status("4", uri: Self.second, url: "https://posts.example.com/@bo/2002", at: "2026-11-02T09:45:00.000Z", text: "Another post"),
+        ]), at: 120)
+        rows = try await store.rows()
+        #expect(rows.count == 2)
+        #expect(try await keys(store)["3"]?.mergeKey == richKey)
+        #expect(try await keys(store)["4"]?.mergeKey == Self.second)
+    }
+
+    @Test func theSecondPostOfAServiceStaysOutWhenItArrivesLater() async throws {
+        let store = try await makeStore()
+        _ = try await refresh(store, rich, try richConnector([RichFixtures.richFeedID: [richPost(aliases: Self.both)]]))
+        _ = try await refresh(store, mastodon, mastodonConnector([
+            status("2", uri: Self.second, url: "https://posts.example.com/@bo/2002", text: "Another post"),
+        ]), at: 60)
+        _ = try await refresh(store, mastodon, mastodonConnector([status("1")]), at: 120)
+        #expect(try await store.rows().count == 2)
+        #expect(try await keys(store)["2"]?.mergeKey == richKey)
+        #expect(try await keys(store)["1"]?.mergeKey == nativeKey)
+    }
+
+    @Test func aRichPostArrivingAfterTwoPostsOfAServiceJoinsTheEarlierAndLeavesTheOther() async throws {
+        let store = try await makeStore()
+        _ = try await refresh(store, mastodon, mastodonConnector([
+            status("1"),
+            status("2", uri: Self.second, url: "https://posts.example.com/@bo/2002", at: "2026-11-02T09:45:00.000Z", text: "Another post"),
+        ]))
+        _ = try await refresh(store, rich, try richConnector([RichFixtures.richFeedID: [richPost(aliases: Self.both)]]), at: 60)
+        #expect(try await store.rows().count == 2)
+        #expect(try await keys(store)["urn:uuid:7bba3b0c-45df-8386-8c67-1dafda0e9042"]?.mergeKey == nativeKey)
+        // With the first post's copies gone, the other still does not join
+        // by a new copy: its own row is where its post is.
+        _ = try await refresh(store, mastodon, mastodonConnector([
+            status("5", uri: Self.second, url: "https://posts.example.com/@bo/2002", at: "2026-11-02T09:45:00.000Z", text: "Another post"),
+        ]), at: 120)
+        #expect(try await keys(store)["5"]?.mergeKey == Self.second)
+        #expect(try await store.rows().count == 2)
+    }
+
+    @Test func onePostOfEachServiceJoinsARichPost() async throws {
+        let store = try await makeStore()
+        // The same post on Bluesky, carried to Mastodon by the bridge too,
+        // and the author's own Mastodon post.
+        let record = "at://did:plc:ada/app.bsky.feed.post/3lada1"
+        _ = try await refresh(store, rich, try richConnector([RichFixtures.richFeedID: [
+            richPost(aliases: [nativeAlias, LegacyPostIdentity.alias(of: record)!]),
+        ]]))
+        let onBluesky = Item(sourceID: bluesky.id, remoteID: record, kind: .post, mergeKey: record, authorName: "Ada", authorHandle: "@ada",
+                             body: "Short native copy", url: "https://bsky.app/profile/did:plc:ada/post/3lada1", publishedAt: now, fetchedAt: now)
+        try await store.insert([onBluesky])
+        _ = try await refresh(store, mastodon, mastodonConnector([
+            status("1"),
+            status("2", uri: "https://bsky.brid.gy/convert/ap/\(record)", url: "https://bsky.app/profile/did:plc:ada/post/3lada1"),
+        ]), at: 60)
+        #expect(try await store.rows().count == 1)
+        let stored = try await keys(store)
+        #expect(stored.values.allSatisfy { $0.mergeKey == richKey })
+        #expect(stored.count == 4)
+    }
+
+    @Test func aPostFiledApartFromAnArticleStillJoinsItsRichCopy() async throws {
+        let store = try await makeStore()
+        // An article holds the post's address as its key (ADR 0014).
+        let article = Item(sourceID: rss.id, remoteID: "a1", kind: .article, mergeKey: nativeKey, authorName: "Example", authorHandle: "example.com",
+                           title: "An article", body: "", url: nativeKey, publishedAt: now.addingTimeInterval(-600), fetchedAt: now)
+        try await store.insert([article])
+        _ = try await refresh(store, mastodon, mastodonConnector([status("1")]))
+        #expect(try await keys(store)["1"]?.mergeKey == "post-of:\(nativeKey)")
+        #expect(try await keys(store)["1"]?.postKey == nativeKey)
+        // The rich copy finds the post by its own ID, and so does a boost.
+        _ = try await refresh(store, rich, try richConnector([RichFixtures.richFeedID: [try fixtureRichItem()]]), at: 60)
+        _ = try await refresh(store, mastodon, mastodonConnector([status("2")]), at: 120)
+        let rows = try await store.rows()
+        #expect(rows.count == 2)
+        #expect(rows.first { $0.sourceID == rich.id }?.mergeKey == "post-of:\(nativeKey)")
+        #expect(try await keys(store)["2"]?.mergeKey == "post-of:\(nativeKey)")
+        #expect(rows.first { $0.kind == .article }?.mergeKey == nativeKey)
     }
 
     @Test func twoPostsSharingADisplayURLJoinOnlyTheOneNamed() async throws {
@@ -492,6 +594,50 @@ private func keys(_ store: InfluxStore) async throws -> [String: (mergeKey: Stri
         #expect(try await store.rows().count == 2)
     }
 
+}
+
+// A Bluesky post reaches the reader twice: from Bluesky, and from Mastodon
+// as the copy Bridgy Fed carries there, which keeps the post's `at://` ID.
+// Both are the same post by that ID, whichever service the copy came from.
+@Suite struct ABlueskyPostAndItsBridgedCopy {
+    private static let record = "at://did:plc:ada/app.bsky.feed.post/3lada1"
+    private static let web = "https://bsky.app/profile/did:plc:ada/post/3lada1"
+    private var named: [String: Any] { richPost(aliases: [LegacyPostIdentity.alias(of: Self.record)!]) }
+    private var bridged: [String: Any] { status("1", uri: "https://bsky.brid.gy/convert/ap/\(Self.record)", url: Self.web) }
+    private var onBluesky: Item {
+        Item(sourceID: bluesky.id, remoteID: Self.record, kind: .post, mergeKey: Self.record, authorName: "Ada", authorHandle: "@ada",
+             body: "Short native copy", url: Self.web, publishedAt: now, fetchedAt: now.addingTimeInterval(120))
+    }
+
+    @Test func theBlueskyCopyJoinsTheRichRowItsBridgedCopyJoined() async throws {
+        let store = try await makeStore()
+        _ = try await refresh(store, rich, try richConnector([RichFixtures.richFeedID: [named]]))
+        _ = try await refresh(store, mastodon, mastodonConnector([bridged]), at: 60)
+        #expect(try await keys(store)["1"]?.mergeKey == richKey)
+        #expect(try await keys(store)["1"]?.postKey == Self.record)
+        try await store.insert([onBluesky])
+        #expect(try await keys(store)[Self.record]?.mergeKey == richKey)
+        #expect(try await store.rows().count == 1)
+    }
+
+    @Test func eachCopyFindsTheOtherInTheRowOnceTheRichFeedIsRemoved() async throws {
+        // The rich copy is gone, and the copy it brought in keeps the row.
+        let store = try await makeStore()
+        _ = try await refresh(store, rich, try richConnector([RichFixtures.richFeedID: [named]]))
+        _ = try await refresh(store, mastodon, mastodonConnector([bridged]), at: 60)
+        try await store.delete(sourceID: rich.id, at: now)
+        try await store.insert([onBluesky])
+        #expect(try await keys(store)[Self.record]?.mergeKey == richKey)
+        #expect(try await store.rows().count == 1)
+        // The other way round.
+        let other = try await makeStore()
+        _ = try await refresh(other, rich, try richConnector([RichFixtures.richFeedID: [named]]))
+        try await other.insert([onBluesky])
+        try await other.delete(sourceID: rich.id, at: now)
+        _ = try await refresh(other, mastodon, mastodonConnector([bridged]), at: 60)
+        #expect(try await keys(other)["1"]?.mergeKey == richKey)
+        #expect(try await other.rows().count == 1)
+    }
 }
 
 @Suite struct RemovingASourceOfAJoinedPost {

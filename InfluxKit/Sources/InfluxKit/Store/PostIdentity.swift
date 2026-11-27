@@ -12,7 +12,9 @@ import GRDB
 /// chain of copies. A new copy joins the row of the earliest stored copy it
 /// is the same post as, taking its merge key and keeping its own in
 /// `postKey`. The copy stored first keeps its key, and nothing stored is
-/// re-keyed, as for bridged copies.
+/// re-keyed, as for bridged copies. A row takes one native post of a
+/// service: a second, different one that a rich post names keeps its own
+/// row.
 ///
 /// Only a rich feed's aliases count, from a `.sammyFeed` source whose key
 /// the store accepted as its server's (`reservingSammyPostKeys`): no other
@@ -56,12 +58,6 @@ enum PostIdentity {
         return SammyPostKey.canonicalID(of: own) == nil ? nil : own
     }
 
-    /// Which service a native post is from, so a copy is only ever found by
-    /// its own ID among copies from its own service.
-    private static func service(_ kind: Source.Kind) -> Int? {
-        blueskyKinds.contains(kind) ? 1 : mastodonKinds.contains(kind) ? 2 : nil
-    }
-
     /// `items`, with each new copy of a post that another copy is the same
     /// post as, by identity, given the merge key of that copy's row, and its
     /// own key as `postKey`. `isStored` says which items are stored, which
@@ -97,7 +93,8 @@ enum PostIdentity {
         }
 
         // Stored copies each node is the same post as: by its own key (the
-        // post already has a row), and by identity.
+        // post already has a row), and by identity. Only a post is a copy:
+        // an article can hold the same key (`separatingKinds`).
         var ownRows: [Int: [Stored]] = [:]
         var identityRows: [Int: [Stored]] = [:]
         // Keys compare as bytes, as SQLite compares them: two IDs that are
@@ -107,22 +104,24 @@ enum PostIdentity {
         for row in try Row.fetchAll(db, SQLRequest<Row>(literal: """
             SELECT item.id, item.mergeKey, item.postKey, source.kind AS sourceKind
             FROM item JOIN source ON source.id = item.sourceID
-            WHERE item.mergeKey IN \(owns) OR item.postKey IN \(owns)
+            WHERE item.kind = \(Item.Kind.post.rawValue) AND (item.mergeKey IN \(owns) OR item.postKey IN \(owns))
             """)) {
             let stored = Stored(id: row["id"], mergeKey: row["mergeKey"])
             for n in byOwn[Exact(stored.mergeKey)] ?? [] {
                 ownRows[n, default: []].append(stored)
             }
             // A copy of the post filed under another row: a rich post's
-            // other copy, or a native post's copy from the same service
-            // that joined a row by identity.
+            // other copy, or a native post's copy that joined a row by
+            // identity. A native copy counts by its ID, whichever service
+            // it came from: a Bluesky post and the copy of it that Bridgy
+            // Fed carries to Mastodon have the same `at://` ID, so each
+            // finds the row the other joined, also once the rich copy that
+            // named them has gone.
             guard let postKey = row["postKey"] as String?, Exact(postKey) != Exact(stored.mergeKey),
                   let sourceKind = Source.Kind(rawValue: row["sourceKind"]) else { continue }
-            for n in byOwn[Exact(postKey)] ?? [] {
-                let node = nodes[n]
-                if node.isRich ? sourceKind == .sammyFeed : service(sourceKind) == service(node.sourceKind) {
-                    ownRows[n, default: []].append(stored)
-                }
+            let isNative = nativeIdentity(kind: .post, mergeKey: stored.mergeKey, postKey: postKey, sourceKind: sourceKind) != nil
+            for n in byOwn[Exact(postKey)] ?? [] where nodes[n].isRich ? sourceKind == .sammyFeed : isNative {
+                ownRows[n, default: []].append(stored)
             }
         }
         var byIdentity: [String: [Int]] = [:], byLegacy: [String: [Int]] = [:]
@@ -182,26 +181,81 @@ enum PostIdentity {
         // Each node's row: the one its post already has; otherwise the
         // group's, which is the earliest stored row any of it already has,
         // else the earliest stored copy it is the same post as, else the
-        // copy `insert` stores first.
+        // copy `insert` stores first. Groups and their members are taken
+        // in the order `insert` stores them, so which of two posts joins
+        // a row that takes only one doesn't depend on the page's order.
+        let storedBefore = { (a: Int, b: Int) -> Bool in
+            let x = items[nodes[a].index], y = items[nodes[b].index]
+            return (x.placement, x.sourceID, x.remoteID) < (y.placement, y.sourceID, y.remoteID)
+        }
         var groups: [Int: [Int]] = [:]
         for n in nodes.indices { groups[root(n), default: []].append(n) }
-        var result = items
-        for members in groups.values {
+        let plans = groups.values.map { members -> (key: String, members: [Int]) in
             let earliest = { (rows: [Int: [Stored]]) in members.compactMap { rows[$0]?.min { $0.id < $1.id } }.min { $0.id < $1.id } }
-            let first = members.min { a, b in
-                let x = items[nodes[a].index], y = items[nodes[b].index]
-                return (x.placement, x.sourceID, x.remoteID) < (y.placement, y.sourceID, y.remoteID)
-            }!
-            let groupKey = earliest(ownRows)?.mergeKey ?? earliest(identityRows)?.mergeKey ?? nodes[first].own
-            for n in members {
-                let key = ownRows[n]?.min { $0.id < $1.id }?.mergeKey ?? groupKey
+            let ordered = members.sorted(by: storedBefore)
+            return (earliest(ownRows)?.mergeKey ?? earliest(identityRows)?.mergeKey ?? nodes[ordered[0]].own, ordered)
+        }.sorted { storedBefore($0.members[0], $1.members[0]) }
+
+        // A row takes one native post of a service. A rich post names one
+        // post, which is one post on each service, but its aliases can
+        // list more, and each would bring a different post into its row,
+        // hidden behind the rich copy. So a native post joins a row by
+        // identity only when the row holds no other post of its service;
+        // otherwise it keeps its own row. The row its post already has
+        // (`ownRows`) is always its row.
+        let joinsByIdentity = { (n: Int, key: String) in ownRows[n] == nil && !nodes[n].isRich && Exact(key) != Exact(nodes[n].own) }
+        let wanted = Array(Dictionary(plans.flatMap { plan in
+            plan.members.contains { joinsByIdentity($0, plan.key) } ? [(Exact(plan.key), plan.key)] : []
+        }, uniquingKeysWith: { first, _ in first }).values)
+        var held: [Exact: [Int: Set<Exact>]] = [:]
+        func hold(_ own: String, in key: String) {
+            held[Exact(key), default: [:]][idService(own), default: []].insert(Exact(own))
+        }
+        if !wanted.isEmpty {
+            for row in try Row.fetchAll(db, SQLRequest<Row>(literal: """
+                SELECT item.kind, item.mergeKey, item.postKey, source.kind AS sourceKind
+                FROM item JOIN source ON source.id = item.sourceID
+                WHERE item.mergeKey IN \(wanted)
+                """)) {
+                let mergeKey: String = row["mergeKey"]
+                guard let kind = Item.Kind(rawValue: row["kind"]), let sourceKind = Source.Kind(rawValue: row["sourceKind"]),
+                      let own = nativeIdentity(kind: kind, mergeKey: mergeKey, postKey: row["postKey"], sourceKind: sourceKind) else { continue }
+                hold(own, in: mergeKey)
+            }
+            // New copies that aren't nodes: a bridged copy, filed already.
+            let isNode = Set(nodes.map(\.index))
+            for index in items.indices where !isNode.contains(index) && !(isStored.indices.contains(index) && isStored[index]) {
+                guard let kind = kinds[items[index].sourceID],
+                      let own = nativeIdentity(kind: items[index].kind, mergeKey: items[index].mergeKey, postKey: items[index].postKey, sourceKind: kind)
+                else { continue }
+                hold(own, in: items[index].mergeKey)
+            }
+        }
+
+        var result = items
+        for plan in plans {
+            for n in plan.members {
+                var key = ownRows[n]?.min { $0.id < $1.id }?.mergeKey ?? plan.key
+                let own = nodes[n].own
+                if joinsByIdentity(n, key), let others = held[Exact(key)]?[idService(own)], !others.isEmpty, !others.contains(Exact(own)) {
+                    key = own
+                }
+                if !nodes[n].isRich { hold(own, in: key) }
                 let index = nodes[n].index
                 guard Exact(key) != Exact(items[index].mergeKey) else { continue }
-                result[index].postKey = nodes[n].own
+                result[index].postKey = own
                 result[index].mergeKey = key
             }
         }
         return result
+    }
+
+    /// Which service a native post's ID is of: Bluesky for an `at://` URI,
+    /// wherever the copy came from, else the fediverse. A Bluesky post
+    /// that Bridgy Fed carries to Mastodon keeps its `at://` ID, so it and
+    /// the author's own Mastodon post can both be in one row.
+    private static func idService(_ own: String) -> Int {
+        own.utf8.starts(with: "at://".utf8) ? 1 : 2
     }
 
     /// Records a newly stored item's identities: a rich post's set (the one

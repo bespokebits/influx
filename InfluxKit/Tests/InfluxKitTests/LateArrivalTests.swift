@@ -151,8 +151,9 @@ import Testing
         let first = Item(sourceID: "social", remoteID: "y", kind: .post, mergeKey: "shared/y", authorName: "social",
                          authorHandle: "", body: "y", publishedAt: t0 + 300, fetchedAt: t0 + 9_000)
         try await refresh(store, "social", [first], at: t0 + 9_000)
-        let fuller = Item(sourceID: "feed", remoteID: "y", kind: .article, mergeKey: "shared/y", authorName: "feed",
-                          authorHandle: "", title: "Y", body: "y", publishedAt: t0 + 300, fetchedAt: t0 + 12_000)
+        // A post too: an article would not join a post's row (ADR 0014).
+        let fuller = Item(sourceID: "feed", remoteID: "y", kind: .post, mergeKey: "shared/y", authorName: "feed",
+                          authorHandle: "", body: "y", publishedAt: t0 + 300, fetchedAt: t0 + 12_000)
         try await refresh(store, "feed", [fuller], at: t0 + 12_000)
         for scope in [InfluxStore.Scope.all, .sources(["feed"])] {
             let rows = try await store.rows(in: scope).filter { $0.mergeKey == "shared/y" }

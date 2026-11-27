@@ -94,7 +94,9 @@ public struct Item: Codable, Sendable, Hashable, Identifiable, FetchableRecord, 
     public var remoteID: String
     public var kind: Kind
     /// What makes two items the same post: the post's canonical URI (an
-    /// `at://` URI or a Mastodon status URL), or an article's GUID or link.
+    /// `at://` URI or a Mastodon status URL), or an article's GUID or link
+    /// when its feed may name it, else a key only its source uses. The
+    /// store can change it when the item is stored (ADR 0014).
     public var mergeKey: String
     public var authorName: String
     public var authorHandle: String

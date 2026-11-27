@@ -222,7 +222,7 @@ enum ArticleMapper {
             sourceID: source.id,
             remoteID: remoteID,
             kind: .article,
-            mergeKey: mergeKey(id: id, url: url, source: source, remoteID: remoteID),
+            mergeKey: mergeKey(id: id, url: url, source: source, feedURL: feedURL, remoteID: remoteID),
             authorName: entry.author.map { HTMLText.plainText($0) }?.nilIfEmpty ?? source.title,
             authorHandle: host,
             authorAvatar: icon(feed, siteIcon: siteIcon, entryURL: url, feedURL: feedURL),
@@ -414,21 +414,63 @@ enum ArticleMapper {
     }
 
     /// What makes an article the same in two feeds (a site's main feed and
-    /// a category feed, say): an ID that is a global URI, else its link.
-    /// A bare ID like "1234" only means something within its own feed.
-    static func mergeKey(id: String?, url: URL?, source: Source, remoteID: String) -> String {
-        if let id, isGlobalURI(id) {
+    /// a category feed, say): an ID that is a global URI, else its link,
+    /// whichever comes first that the feed may name (`mayName`). An
+    /// article with neither gets the key only its source uses, and so
+    /// does a bare ID like "1234", which only means something within its
+    /// own feed. `feedURL` is where the feed was read from.
+    ///
+    /// A key is shared by every feed that gives it, and the first item
+    /// stored for a key fixes its row. So a feed that could give any key
+    /// could put its own item where another site's article belongs, before
+    /// that article is out, and the article would then join that row
+    /// unseen (ADR 0014).
+    static func mergeKey(id: String?, url: URL?, source: Source, feedURL: URL? = nil, remoteID: String) -> String {
+        let hosts = Set([source.url.flatMap(URL.init(string:)), feedURL].compactMap { $0.flatMap(siteHost) })
+        if let id, mayName(id, from: source, on: hosts) {
             return id
         }
-        if let url {
-            return url.absoluteString
+        if let link = url?.absoluteString, mayName(link, from: source, on: hosts) {
+            return link
         }
         return "\(source.id)#\(remoteID)"
     }
 
-    private static func isGlobalURI(_ id: String) -> Bool {
-        let lower = id.lowercased()
-        return lower.hasPrefix("http://") || lower.hasPrefix("https://") || lower.hasPrefix("tag:") || lower.hasPrefix("urn:")
+    /// Whether a feed of `source`, read from `hosts`, may give `key` as an
+    /// article's key, which other feeds can then share:
+    ///
+    /// - an http(s) address on one of `hosts`: a feed names the pages of
+    ///   the host it is read from, and no other's. What the feed says its
+    ///   site is doesn't count, since the feed writes that itself;
+    /// - a `tag:` URI whose authority (RFC 4151) is one of `hosts`;
+    /// - a `urn:uuid:`, from a Sammy feed only. A URN names no host, so
+    ///   nothing says whose it is; a Sammy server's are its own item IDs
+    ///   (ADR 0023).
+    ///
+    /// Hosts are compared whole, without case or a leading `www.`: telling
+    /// that two hosts are one site needs a list of public suffixes.
+    static func mayName(_ key: String, from source: Source, on hosts: Set<String>) -> Bool {
+        let lower = key.lowercased()
+        if lower.hasPrefix("http://") || lower.hasPrefix("https://") {
+            return URL(string: key).flatMap(siteHost).map(hosts.contains) ?? false
+        }
+        if lower.hasPrefix("tag:") {
+            return hosts.contains(withoutWWW(String(lower.dropFirst("tag:".count).prefix { $0 != "," })))
+        }
+        if lower.hasPrefix("urn:uuid:") {
+            return source.kind == .sammyFeed
+        }
+        return false
+    }
+
+    /// The host of `url` as hosts are compared: lower case, without a
+    /// leading `www.`.
+    static func siteHost(_ url: URL) -> String? {
+        url.host().map { withoutWWW($0.lowercased()) }?.nilIfEmpty
+    }
+
+    private static func withoutWWW(_ host: String) -> String {
+        host.hasPrefix("www.") ? String(host.dropFirst("www.".count)) : host
     }
 
     /// An absolute http(s) URL for `string`, resolved against the feed.
