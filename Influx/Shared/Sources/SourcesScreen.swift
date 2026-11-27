@@ -439,40 +439,6 @@ private struct LabelRow: ViewModifier {
     }
 }
 
-#if os(macOS)
-/// The Mac sheet's Done: ink on paper.
-private struct InkButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.callout.weight(.semibold))
-            .foregroundStyle(Color.paint(Broadsheet.paper))
-            .padding(.horizontal, 18)
-            .padding(.vertical, 6)
-            .background(Capsule().fill(Color.paint(Broadsheet.ink)))
-            .opacity(configuration.isPressed ? 0.7 : 1)
-            .contentShape(Capsule())
-    }
-}
-#endif
-
-/// A quiet capsule button: a hairline outline, or a wash fill for the
-/// one that adds.
-private struct PillButtonStyle: ButtonStyle {
-    var filled = false
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.callout.weight(.medium))
-            .foregroundStyle(Color.paint(Broadsheet.ink))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 5)
-            .background(Capsule().fill(filled ? Color.paint(Broadsheet.wash) : .clear))
-            .overlay(Capsule().strokeBorder(Color.paint(Broadsheet.rule)))
-            .opacity(configuration.isPressed ? 0.6 : 1)
-            .contentShape(Capsule())
-    }
-}
-
 /// A row that starts something: a plus in a hairline circle and a title.
 private struct AddRowLabel: View {
     let title: String
@@ -525,7 +491,7 @@ extension Accounts.Account.Service {
     }
 }
 
-private struct AddFeedSheet: View {
+struct AddFeedSheet: View {
     let feeds: Feeds
     @Environment(\.dismiss) private var dismiss
     @State private var address = ""
@@ -533,43 +499,25 @@ private struct AddFeedSheet: View {
     @State private var isWorking = false
 
     var body: some View {
-        NavigationStack {
-            Form {
-                TextField("Feed or site address", text: $address)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                    .textContentType(.URL)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                    .accessibilityIdentifier("feed-address")
-                    .onSubmit(add)
-                if let error {
-                    Text(error)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("add-feed-error")
-                }
-            }
-            .navigationTitle("Add Feed")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    if isWorking {
-                        ProgressView()
-                    } else {
-                        Button("Add", action: add)
-                            .accessibilityIdentifier("add-feed-confirm")
-                            .disabled(address.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-                }
+        EntrySheet(title: "Add Feed", confirmTitle: "Add", confirmID: "add-feed-confirm", isWorking: isWorking,
+                   canConfirm: !address.trimmingCharacters(in: .whitespaces).isEmpty,
+                   cancel: { dismiss() }, confirm: add) {
+            TextField("Feed or site address", text: $address)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textContentType(.URL)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                #endif
+                .accessibilityIdentifier("feed-address")
+                .onSubmit(add)
+            if let error {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("add-feed-error")
             }
         }
-        #if os(macOS)
-        .frame(minWidth: 380, minHeight: 160)
-        #endif
     }
 
     private func add() {

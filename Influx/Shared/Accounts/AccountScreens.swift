@@ -239,51 +239,33 @@ struct AddMastodonSheet: View {
     @State private var signingIn: Task<Void, Never>?
 
     var body: some View {
-        NavigationStack {
-            Form {
-                TextField("Server, e.g. mastodon.social", text: $instance)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                    .textContentType(.URL)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                    .accessibilityIdentifier("mastodon-instance")
-                    .onSubmit(signIn)
-                if let error {
-                    Text(error)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("mastodon-error")
-                } else if isWorking, let step {
-                    Text(step.message)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("mastodon-step")
-                }
-            }
-            .navigationTitle("Add Mastodon Account")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        signingIn?.cancel()
-                        dismiss()
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    if isWorking {
-                        ProgressView()
-                    } else {
-                        Button("Sign In", action: signIn)
-                            .accessibilityIdentifier("mastodon-sign-in")
-                            .disabled(instance.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-                }
+        EntrySheet(title: "Add Mastodon Account", confirmTitle: "Sign In", confirmID: "mastodon-sign-in", isWorking: isWorking,
+                   canConfirm: !instance.trimmingCharacters(in: .whitespaces).isEmpty,
+                   cancel: {
+                       signingIn?.cancel()
+                       dismiss()
+                   }, confirm: signIn) {
+            TextField("Server, e.g. mastodon.social", text: $instance)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textContentType(.URL)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                #endif
+                .accessibilityIdentifier("mastodon-instance")
+                .onSubmit(signIn)
+            if let error {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("mastodon-error")
+            } else if isWorking, let step {
+                Text(step.message)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("mastodon-step")
             }
         }
-        #if os(macOS)
-        .frame(minWidth: 380, minHeight: 160)
-        #endif
         // Closing the sheet any other way also stops the sign-in.
         .onDisappear { signingIn?.cancel() }
     }
@@ -329,46 +311,28 @@ struct AddBlueskySheet: View {
     @State private var signingIn: Task<Void, Never>?
 
     var body: some View {
-        NavigationStack {
-            Form {
-                TextField("Handle, e.g. name.bsky.social", text: $handle)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                    .textContentType(.username)
-                    .keyboardType(.URL)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                    .accessibilityIdentifier("bluesky-handle")
-                    .onSubmit(signIn)
-                if let error {
-                    Text(error)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("bluesky-error")
-                }
-            }
-            .navigationTitle("Add Bluesky Account")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        signingIn?.cancel()
-                        dismiss()
-                    }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    if isWorking {
-                        ProgressView()
-                    } else {
-                        Button("Sign In", action: signIn)
-                            .accessibilityIdentifier("bluesky-sign-in")
-                            .disabled(handle.trimmingCharacters(in: .whitespaces).isEmpty)
-                    }
-                }
+        EntrySheet(title: "Add Bluesky Account", confirmTitle: "Sign In", confirmID: "bluesky-sign-in", isWorking: isWorking,
+                   canConfirm: !handle.trimmingCharacters(in: .whitespaces).isEmpty,
+                   cancel: {
+                       signingIn?.cancel()
+                       dismiss()
+                   }, confirm: signIn) {
+            TextField("Handle, e.g. name.bsky.social", text: $handle)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textContentType(.username)
+                .keyboardType(.URL)
+                .textInputAutocapitalization(.never)
+                #endif
+                .accessibilityIdentifier("bluesky-handle")
+                .onSubmit(signIn)
+            if let error {
+                Text(error)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("bluesky-error")
             }
         }
-        #if os(macOS)
-        .frame(minWidth: 380, minHeight: 160)
-        #endif
         .onDisappear { signingIn?.cancel() }
     }
 
@@ -454,7 +418,7 @@ struct AddSammySheet: View {
     private var address: some View {
         Form {
             Section {
-                TextField("Server, e.g. \(SammyConnectFlow.defaultServer)", text: $server)
+                serverField
                     .autocorrectionDisabled()
                     #if os(iOS)
                     .textContentType(.URL)
@@ -482,6 +446,22 @@ struct AddSammySheet: View {
                 }
             }
         }
+        #if os(macOS)
+        // Grouped, as the Views sheets are: the Mac's plain form runs its
+        // fields to the sheet's edge with no margin (#309).
+        .formStyle(.grouped)
+        #endif
+    }
+
+    /// The phone shows the field's title in the empty field. The Mac's
+    /// grouped form shows it as a label beside the field, so it is short
+    /// there and the example is the field's own prompt.
+    private var serverField: some View {
+        #if os(macOS)
+        TextField("Server", text: $server, prompt: Text(SammyConnectFlow.defaultServer))
+        #else
+        TextField("Server, e.g. \(SammyConnectFlow.defaultServer)", text: $server)
+        #endif
     }
 
     private func picker(_ offer: SammyConnectFlow.Offer) -> some View {
@@ -507,6 +487,9 @@ struct AddSammySheet: View {
                 }
             }
         }
+        #if os(macOS)
+        .formStyle(.grouped)
+        #endif
     }
 
     private var empty: some View {

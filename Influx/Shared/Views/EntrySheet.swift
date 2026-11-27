@@ -1,0 +1,165 @@
+import SwiftUI
+
+/// A small sheet that asks for one thing, such as a feed's address or an
+/// account's server: a title, the field and a quiet line under it, then
+/// Cancel beside the button that goes on.
+///
+/// On the phone it is a form under a navigation bar. On the Mac the title
+/// and the buttons are laid out here, on paper like Sources: the system's
+/// own sheet ran the field to the sheet's edge with no margin (#309).
+struct EntrySheet<Content: View>: View {
+    let title: String
+    /// The button that goes on: "Add", "Sign In".
+    let confirmTitle: String
+    let confirmID: String
+    /// Whether the sheet is busy, which shows a spinner for the button.
+    var isWorking = false
+    var canConfirm = true
+    let cancel: () -> Void
+    let confirm: () -> Void
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        #if os(macOS)
+        MacSheet(title: title, cancel: cancel) {
+            VStack(alignment: .leading, spacing: 8) {
+                content
+            }
+            .textFieldStyle(.roundedBorder)
+            .controlSize(.large)
+            .padding(.horizontal, MacSheetMetrics.margin)
+            .padding(.bottom, 18)
+        } confirm: {
+            if isWorking {
+                ProgressView()
+                    .controlSize(.small)
+                    .padding(.horizontal, 12)
+            } else {
+                Button(confirmTitle, action: confirm)
+                    .buttonStyle(InkButtonStyle())
+                    .keyboardShortcut(.defaultAction)
+                    .accessibilityIdentifier(confirmID)
+                    .disabled(!canConfirm)
+            }
+        }
+        .frame(width: 440)
+        .fixedSize(horizontal: false, vertical: true)
+        #else
+        NavigationStack {
+            Form {
+                content
+            }
+            .navigationTitle(title)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel", action: cancel)
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    if isWorking {
+                        ProgressView()
+                    } else {
+                        Button(confirmTitle, action: confirm)
+                            .accessibilityIdentifier(confirmID)
+                            .disabled(!canConfirm)
+                    }
+                }
+            }
+        }
+        #endif
+    }
+}
+
+#if os(macOS)
+enum MacSheetMetrics {
+    /// The space between a sheet's edge and what is in it.
+    static let margin: CGFloat = 20
+}
+
+/// A Mac sheet on paper: a serif title, what the caller puts under it, and
+/// a footer with Cancel and the caller's own button. The sheet's own
+/// toolbar draws white whatever is behind it and leaves its content
+/// without margins, so nothing here uses it.
+struct MacSheet<Content: View, Confirm: View>: View {
+    let title: String
+    var cancelID: String?
+    let cancel: () -> Void
+    @ViewBuilder let content: Content
+    @ViewBuilder let confirm: Confirm
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text(title)
+                .font(.system(size: titleSize, weight: .medium, design: .serif))
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, MacSheetMetrics.margin)
+                .padding(.top, MacSheetMetrics.margin)
+                .padding(.bottom, 12)
+            content
+            Rectangle()
+                .fill(Color.paint(Broadsheet.rule))
+                .frame(height: 1)
+            HStack(spacing: 10) {
+                Spacer()
+                Button("Cancel", action: cancel)
+                    .buttonStyle(PillButtonStyle(verticalPadding: 6))
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier(cancelID ?? "sheet-cancel")
+                confirm
+            }
+            .padding(.horizontal, MacSheetMetrics.margin)
+            .padding(.vertical, 12)
+        }
+        .background(Color.paint(Broadsheet.paper))
+        .tint(Color.paint(Broadsheet.ink))
+        .presentationBackground(Color.paint(Broadsheet.paper))
+    }
+
+    // Sized for the design, and scaled with the reader's text size.
+    @ScaledMetric(relativeTo: .title2) private var titleSize: CGFloat = 20
+}
+
+/// The Mac sheets' main button: ink on paper.
+struct InkButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        InkLabel(configuration: configuration)
+    }
+
+    /// A view of its own, to know whether the button is enabled.
+    private struct InkLabel: View {
+        let configuration: Configuration
+        @Environment(\.isEnabled) private var isEnabled
+
+        var body: some View {
+            configuration.label
+                .font(.callout.weight(.semibold))
+                .foregroundStyle(Color.paint(Broadsheet.paper))
+                .padding(.horizontal, 18)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(Color.paint(Broadsheet.ink)))
+                .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.35)
+                .contentShape(Capsule())
+        }
+    }
+}
+#endif
+
+/// A quiet capsule button: a hairline outline, or a wash fill for the
+/// one that adds.
+struct PillButtonStyle: ButtonStyle {
+    var filled = false
+    var verticalPadding: CGFloat = 5
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.callout.weight(.medium))
+            .foregroundStyle(Color.paint(Broadsheet.ink))
+            .padding(.horizontal, 12)
+            .padding(.vertical, verticalPadding)
+            // Circular ends: drawn in-process on the Mac, the default
+            // capsule's outline showed a short straight tick at each side.
+            .background(Capsule(style: .circular).fill(filled ? Color.paint(Broadsheet.wash) : .clear))
+            .overlay(Capsule(style: .circular).strokeBorder(Color.paint(Broadsheet.rule)))
+            .opacity(configuration.isPressed ? 0.6 : 1)
+            .contentShape(Capsule(style: .circular))
+    }
+}

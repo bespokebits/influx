@@ -172,6 +172,20 @@ final class TimelineTests: XCTestCase {
         XCTAssertTrue(results.firstMatch.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["find-count"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["find-count"].label.hasSuffix("matches") || app.staticTexts["find-count"].label == "1 match")
+        // The Search key puts the keyboard away and leaves the matches,
+        // and the field, where they were.
+        XCTAssertTrue(Self.waitForKeyboardFocus(field, toBe: true))
+        field.typeText("\n")
+        XCTAssertTrue(Self.waitForKeyboardFocus(field, toBe: false))
+        XCTAssertTrue(field.exists)
+        XCTAssertTrue(results.firstMatch.exists)
+        // So does scrolling the matches.
+        field.tap()
+        XCTAssertTrue(Self.waitForKeyboardFocus(field, toBe: true))
+        app.scrollViews["find-results"].swipeDown()
+        XCTAssertTrue(Self.waitForKeyboardFocus(field, toBe: false))
+        XCTAssertTrue(field.exists)
+        XCTAssertTrue(results.firstMatch.exists)
         // The list opens at the newest match, at the bottom, like the
         // timeline; older ones are laid out above the screen.
         let onScreen = (0..<results.count).reversed().map { results.element(boundBy: $0) }.first { $0.isHittable }
@@ -180,6 +194,12 @@ final class TimelineTests: XCTestCase {
 
         XCTAssertFalse(field.exists)
         let back = app.buttons["find-back"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        // Find covers the way back while it is open, and gives it back.
+        app.buttons["find-button"].tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        XCTAssertFalse(back.exists)
+        app.buttons["find-cancel"].tap()
         XCTAssertTrue(back.waitForExistence(timeout: 5))
         back.tap()
         expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: back)
@@ -193,6 +213,26 @@ final class TimelineTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["find-no-results"].waitForExistence(timeout: 5))
         app.buttons["find-cancel"].tap()
         XCTAssertTrue(app.buttons["find-button"].waitForExistence(timeout: 5))
+
+        // With nothing typed, a tap on the timeline behind closes Find.
+        app.buttons["find-button"].tap()
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3)).tap()
+        XCTAssertTrue(app.buttons["find-button"].waitForExistence(timeout: 5))
+        XCTAssertFalse(field.exists)
+    }
+
+    /// Waits up to five seconds for a text field to have the keyboard, or
+    /// to have lost it, and says whether it did. A field has the keyboard
+    /// whether or not the simulator shows one on screen.
+    @MainActor
+    private static func waitForKeyboardFocus(_ element: XCUIElement, toBe wanted: Bool) -> Bool {
+        let deadline = Date().addingTimeInterval(5)
+        func hasFocus() -> Bool { (element.value(forKey: "hasKeyboardFocus") as? Bool) ?? false }
+        while hasFocus() != wanted, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        return hasFocus() == wanted
     }
 
     /// The row count in the hitch counter's "… · N rows · …" line.

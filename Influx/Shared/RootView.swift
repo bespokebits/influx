@@ -56,35 +56,56 @@ struct RootView: View {
 
     private var timeline: some View {
         // Leaving a view saves its place; the next one opens at its own.
-        TimelineScreen(app: app, viewID: app.views.selectedID, jumps: jumps, items: items)
+        timelineScreen
             .id(app.views.selectedID)
             .ignoresSafeArea()
             .focusedSceneValue(\.timelineJumps, jumps)
             .focusedSceneValue(\.timelineItems, items)
             .focusedSceneValue(\.timelineFind, find)
+            #if os(macOS)
             // Typing in Find stands a list of matches in for the timeline,
             // which stays underneath, where it was.
             .overlay {
                 if find.showsResults {
                     FindResults(find: find)
-                        #if os(iOS)
-                        .safeAreaPadding(.top, 56)
-                        #endif
                 }
             }
+            #endif
             .overlay(alignment: .top) {
+                #if os(iOS)
+                // Not under Find, which covers it: nobody could see it
+                // there, but VoiceOver could still press it.
+                if !find.isPresented {
+                    ReturnFromResultButton(jumps: jumps)
+                        .padding(.top, 52)
+                }
+                #else
                 ReturnFromResultButton(jumps: jumps)
-                    #if os(iOS)
-                    .padding(.top, 52)
-                    #else
                     .padding(.top, 8)
-                    #endif
+                #endif
             }
             .animation(.default, value: jumps.offersReturn)
             #if os(iOS)
-            .overlay(alignment: .top) {
+            // Find covers the timeline, which stays underneath, where it
+            // was: the field on a band of paper, then the matches. Until
+            // something is typed the timeline shows through a veil of
+            // paper, and a tap on it closes Find.
+            .overlay {
                 if find.isPresented {
-                    findBar
+                    VStack(spacing: 0) {
+                        findBar
+                        if find.showsResults {
+                            FindResults(find: find)
+                                .background(Color.paint(Broadsheet.paper).ignoresSafeArea(edges: .bottom))
+                        } else {
+                            Color.paint(Broadsheet.paper)
+                                .opacity(0.72)
+                                .ignoresSafeArea(edges: .bottom)
+                                .contentShape(Rectangle())
+                                .onTapGesture { find.cancel() }
+                                .accessibilityHidden(true)
+                        }
+                    }
                 }
             }
             .overlay(alignment: .topTrailing) {
@@ -217,6 +238,16 @@ struct RootView: View {
             }
     }
 
+    private var timelineScreen: TimelineScreen {
+        #if os(iOS)
+        // Under Find's bar and its matches or veil, the timeline can't be
+        // reached by VoiceOver either.
+        TimelineScreen(app: app, viewID: app.views.selectedID, jumps: jumps, items: items, isCovered: find.isPresented)
+        #else
+        TimelineScreen(app: app, viewID: app.views.selectedID, jumps: jumps, items: items)
+        #endif
+    }
+
     #if os(iOS)
     /// The sync, view, find and sources buttons at the top right.
     private var buttons: some View {
@@ -239,19 +270,26 @@ struct RootView: View {
         .padding(.trailing, 16)
     }
 
-    /// The search field that comes down over the top of the timeline.
+    /// The search field that comes down over the top of the timeline, on a
+    /// band of paper with a hairline under it. Glass over the rows left
+    /// the field's words and Cancel lying on the timeline's own text.
     private var findBar: some View {
-        HStack(spacing: 12) {
-            HStack(spacing: 6) {
+        HStack(spacing: 14) {
+            HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                TextField("Find in Timeline", text: $find.query)
+                    .foregroundStyle(Color.paint(Broadsheet.ink2))
+                    .accessibilityHidden(true)
+                TextField("Find in Timeline", text: $find.query,
+                          prompt: Text("Find in Timeline").foregroundStyle(Color.paint(Broadsheet.ink2)))
                     .focused($findFocused)
                     .submitLabel(.search)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .accessibilityIdentifier("find-field")
                     .onAppear { findFocused = true }
+                    // The Search key puts the keyboard away and leaves the
+                    // matches up.
+                    .onSubmit { findFocused = false }
                     .onKeyPress(.escape) {
                         find.cancel()
                         return .handled
@@ -259,11 +297,23 @@ struct RootView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
-            .glassEffect(in: .capsule)
+            .background(Capsule().fill(Color.paint(Broadsheet.wash)))
+            .overlay(Capsule().strokeBorder(Color.paint(Broadsheet.rule)))
             Button("Cancel") { find.cancel() }
+                .font(.body.weight(.medium))
                 .accessibilityIdentifier("find-cancel")
         }
+        .foregroundStyle(Color.paint(Broadsheet.ink))
+        .tint(Color.paint(Broadsheet.ink))
         .padding(.horizontal, 16)
+        .padding(.top, 6)
+        .padding(.bottom, 10)
+        .background(Color.paint(Broadsheet.paper).ignoresSafeArea(edges: .top))
+        .overlay(alignment: .bottom) {
+            Rectangle()
+                .fill(Color.paint(Broadsheet.rule))
+                .frame(height: 1)
+        }
         .transition(.move(edge: .top).combined(with: .opacity))
     }
     #endif

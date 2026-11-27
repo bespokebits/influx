@@ -141,6 +141,9 @@ struct FindResults: View {
                     }
                 }
                 .defaultScrollAnchor(.bottom)
+                // Scrolling the matches puts the phone's keyboard away, so
+                // they have the whole screen.
+                .scrollDismissesKeyboard(.immediately)
                 .accessibilityIdentifier("find-results")
                 // Under the newest match, where the list opens, so it's
                 // always in view.

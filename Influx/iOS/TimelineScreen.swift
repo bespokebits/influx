@@ -10,12 +10,25 @@ struct TimelineScreen: UIViewControllerRepresentable {
     let jumps: TimelineJumps
     /// The window's way to this timeline for the Item menu.
     let items: TimelineItems
+    /// Whether something covers the whole timeline, as Find does. Its rows
+    /// are then hidden from VoiceOver, which could otherwise reach and
+    /// act on rows nobody can see.
+    var isCovered = false
 
     func makeUIViewController(context: Context) -> TimelineViewController {
         TimelineViewController(app: app, viewID: viewID, jumps: jumps, items: items)
     }
 
-    func updateUIViewController(_ controller: TimelineViewController, context: Context) {}
+    func updateUIViewController(_ controller: TimelineViewController, context: Context) {
+        apply(to: controller)
+    }
+
+    /// Brings a timeline in line with what this screen says of it.
+    func apply(to controller: TimelineViewController) {
+        if controller.view.accessibilityElementsHidden != isCovered {
+            controller.view.accessibilityElementsHidden = isCovered
+        }
+    }
 
     static func dismantleUIViewController(_ controller: TimelineViewController, coordinator: ()) {
         controller.tearDown()
