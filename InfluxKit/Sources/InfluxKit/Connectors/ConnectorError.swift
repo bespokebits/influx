@@ -39,15 +39,33 @@ public enum ConnectorError: Error, Sendable, Hashable {
         }
     }
 
-    /// `Retry-After` as seconds or an HTTP date.
+    /// The longest a server is taken at its word about when to ask again.
+    /// It can state any wait, even one that isn't a number or a date the
+    /// store can't keep; a day is long enough for a real limit, and a
+    /// server that still means it says so again then.
+    static let longestRetryAfter: TimeInterval = 24 * 60 * 60
+
+    /// `Retry-After` as seconds or an HTTP date, at most
+    /// `longestRetryAfter` from `now`.
     static func retryAfter(_ response: HTTPURLResponse, now: Date) -> Date? {
         guard let value = response.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespaces) else {
             return nil
         }
         if let seconds = TimeInterval(value) {
-            return now.addingTimeInterval(max(0, seconds))
+            return seconds.isNaN ? nil : now.addingTimeInterval(min(max(0, seconds), longestRetryAfter))
         }
-        return HTTPDate.parse(value)
+        return HTTPDate.parse(value).map { bounded($0, now: now) }
+    }
+
+    /// A date a server gave for when to ask again, held to at most
+    /// `longestRetryAfter` after `now`. A date already past stays as it
+    /// is: it means no wait. One that isn't a number means the same.
+    static func bounded(_ until: Date, now: Date) -> Date {
+        // Seconds are compared, not dates: see `StorableDate`.
+        let wait = until.timeIntervalSince(now)
+        if wait.isNaN { return now }
+        if wait > longestRetryAfter { return now.addingTimeInterval(longestRetryAfter) }
+        return StorableDate.clamped(until)
     }
 }
 

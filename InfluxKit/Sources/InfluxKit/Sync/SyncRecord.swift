@@ -234,8 +234,20 @@ enum SyncCoding {
         return try encoder.encode(Versioned(payload: payload, version: type.payloadVersion))
     }
 
+    /// A payload's fields, or nil when it can't be read. A payload with a
+    /// date the store can't keep counts as unreadable: taking it would
+    /// write a row that no later read gets past.
     static func decode<Payload: Decodable>(_ type: Payload.Type, from data: Data) -> Payload? {
-        try? JSONDecoder().decode(type, from: data)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            // As `encode` writes a date: seconds from the reference date.
+            let date = Date(timeIntervalSinceReferenceDate: try decoder.singleValueContainer().decode(Double.self))
+            guard StorableDate.contains(date) else {
+                throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "A date the store can't keep"))
+            }
+            return date
+        }
+        return try? decoder.decode(type, from: data)
     }
 
     /// The version a payload says it is: 1 when it doesn't say, as records

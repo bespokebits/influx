@@ -184,7 +184,7 @@ public struct MastodonClient: Sendable {
         // Mastodon dates its rate-limit reset in its own header rather than
         // `Retry-After`.
         if response.statusCode == 429, let reset = Self.rateLimit(response)?.resetsAt {
-            throw .rateLimited(retryAfter: reset)
+            throw .rateLimited(retryAfter: ConnectorError.bounded(reset, now: Date()))
         }
         do {
             try ConnectorError.check(response, now: Date())

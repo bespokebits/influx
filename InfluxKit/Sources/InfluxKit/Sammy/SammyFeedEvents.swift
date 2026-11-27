@@ -40,10 +40,13 @@ public enum SammyFeedEvents {
     /// How long to wait before connecting again after `attempt` ends in a
     /// row without a `ready`: a second, doubling, at most two minutes,
     /// jittered by `jitter`, but never less than the server's `retry` or
-    /// its `Retry-After`.
+    /// its `Retry-After`. The wait is always a real number of seconds, at
+    /// most `ConnectorError.longestRetryAfter`, whatever the server asked.
     public static func reconnectDelay(attempt: Int, jitter: Double = 1, retry: TimeInterval? = nil, retryAfter: TimeInterval? = nil) -> TimeInterval {
         let backoff = min(pow(2, TimeInterval(min(max(attempt, 0), 16))), 120) * jitter
-        return max(backoff, min(retry ?? 0, longestRetry), retryAfter ?? 0)
+        let asked = retryAfter.flatMap { $0.isNaN ? nil : $0 } ?? 0
+        let delay = max(backoff, min(retry ?? 0, longestRetry), asked)
+        return delay.isNaN ? 120 : min(max(delay, 0), ConnectorError.longestRetryAfter)
     }
 }
 

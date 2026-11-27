@@ -371,8 +371,10 @@ struct OpenGraph: Hashable {
                   url.scheme == "https" || url.scheme == "http" else { return nil }
             return url.absoluteString
         }
+        // A page can state any size. Past the bound a feed's stated size
+        // is held to, the stated size is ignored and the image is measured.
         func positive(_ string: String?) -> Int? {
-            string.flatMap { Int($0) }.flatMap { $0 > 0 ? $0 : nil }
+            FeedParser.statedSide(string)
         }
         let imageKey = meta["og:image:secure_url"] != nil ? "og:image:secure_url" : "og:image"
         return OpenGraph(

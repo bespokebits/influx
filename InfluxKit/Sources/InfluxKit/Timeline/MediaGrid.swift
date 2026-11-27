@@ -72,8 +72,11 @@ public enum MediaGrid {
         let cap = largestDecode(pixelWidth: pixelWidth, pixelHeight: pixelHeight, maxPixels: maxPixels)
         guard frame.width > 0, frame.height > 0, scale > 0 else { return cap }
         let fill = max(frame.width * scale / CGFloat(pixelWidth), frame.height * scale / CGFloat(pixelHeight))
-        let wanted = Int((CGFloat(longest) * fill).rounded(.up))
-        let bucketed = (wanted + 63) / 64 * 64
+        // Compared before it is converted: a stored image can state any
+        // size, and a value past what an integer holds can't be converted.
+        let wanted = (CGFloat(longest) * fill).rounded(.up)
+        guard wanted < CGFloat(cap) else { return cap }
+        let bucketed = (Int(wanted) + 63) / 64 * 64
         return min(max(bucketed, 64), cap)
     }
 

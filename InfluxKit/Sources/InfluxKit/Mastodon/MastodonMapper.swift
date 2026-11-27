@@ -3,8 +3,24 @@ import Foundation
 /// Turns Mastodon statuses into items for the store.
 public enum MastodonMapper {
     /// The ID Influx gives a signed-in Mastodon account: `@user@instance`.
+    /// The instance is always the one the reader signed in on. The account
+    /// comes from that instance's own answer, so an `acct` that names
+    /// another instance is not believed: it would give this sign-in the ID,
+    /// and so the stored credentials and sources, of an account elsewhere.
     public static func accountID(for account: Mastodon.Account, on instance: URL) -> String {
-        "@" + fullAcct(account.acct, instanceHost: instance.host() ?? "")
+        // The name before any `@`; the instance is added whatever the name
+        // holds, so no answer can leave it out.
+        let user = account.acct.split(separator: "@", omittingEmptySubsequences: true).first.map(String.init)
+            ?? account.username.replacingOccurrences(of: "@", with: "")
+        return "@\(user)@\(instance.host() ?? "")"
+    }
+
+    /// `address` when it is a web address, the only kind a tap may open. A
+    /// server can put any scheme in a card's or a quoted post's address.
+    static func webAddress(_ address: String?) -> String? {
+        guard let address, let url = URL(string: address), let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http", url.host() != nil else { return nil }
+        return address
     }
 
     public static func homeSource(accountID: String, colorIndex: Int) -> Source {
@@ -122,7 +138,7 @@ public enum MastodonMapper {
         guard !isHidden(quoted) else { return nil }
         let body = MastodonHTML.text(quoted.content)
         return Item.Quote(
-            mergeKey: mergeKey(uri: quoted.uri), url: quoted.url ?? quoted.uri,
+            mergeKey: mergeKey(uri: quoted.uri), url: webAddress(quoted.url) ?? webAddress(quoted.uri),
             authorName: displayName(quoted.account),
             authorHandle: "@" + fullAcct(quoted.account.acct, instanceHost: instanceHost),
             body: quoted.spoilerText.isEmpty ? body : quoted.spoilerText,
@@ -167,7 +183,7 @@ public enum MastodonMapper {
     /// Mastodon shows a link card only on statuses without media, and so
     /// does Influx. A card image the instance sent no size for is dropped.
     private static func linkCard(_ post: Mastodon.Status) -> Item.LinkCard? {
-        guard post.mediaAttachments.isEmpty, let card = post.card, !card.title.isEmpty else { return nil }
+        guard post.mediaAttachments.isEmpty, let card = post.card, !card.title.isEmpty, webAddress(card.url) != nil else { return nil }
         let provider = card.providerName?.trimmingCharacters(in: .whitespaces) ?? ""
         let site = provider.isEmpty ? (URL(string: card.url)?.host() ?? card.url) : provider
         let image = card.image.flatMap { url in

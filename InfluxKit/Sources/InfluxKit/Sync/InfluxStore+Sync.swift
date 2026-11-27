@@ -751,7 +751,10 @@ enum SyncMerge {
     /// it becomes the move after the one that arrived, and goes up again.
     /// If it isn't, the move made here stays on this device.
     private static func mergePlace(_ record: SyncRecord, local: SyncRecordState?, _ db: Database) throws -> Outcome {
-        guard let payload = SyncCoding.decode(ReadingPlacePayload.self, from: record.payload), payload.viewID == record.key else {
+        // A move count no reader could have made is not taken: it would
+        // stand over every place made after it.
+        guard let payload = SyncCoding.decode(ReadingPlacePayload.self, from: record.payload), payload.viewID == record.key,
+              (0...ReadingPlace.largestMove).contains(payload.move ?? 0) else {
             return .unreadable
         }
         let theirs = ReadingPlace(viewID: payload.viewID, mergeKey: payload.mergeKey, sortDate: payload.sortDate,
@@ -775,7 +778,7 @@ enum SyncMerge {
             guard !isOurs, base.map({ theirs.supersedes($0) }) ?? true else { return .keptLocal }
             guard try furtherAlong(ours, than: theirs, db) else { return try take() }
             if ours.move <= theirs.move {
-                ours.move = theirs.move + 1
+                ours.move = ReadingPlace.move(after: theirs.move)
                 try ours.upsert(db)
             }
             return .keptLocal

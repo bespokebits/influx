@@ -244,7 +244,7 @@ public final class PlaceTracker {
         // put away mid-scroll, until the app comes back (influx-dev #125).
         let stamp = min(readerMovedAt == .distantPast ? now : readerMovedAt, now)
         let moving = ReadingPlace(viewID: viewID, mergeKey: row.mergeKey, sortDate: row.sortDate, updatedAt: stamp,
-                                  move: (known?.move ?? 0) + 1)
+                                  move: ReadingPlace.move(after: known?.move))
         saving = (moving, known)
         place = moving
         seen = moving.identity

@@ -1245,7 +1245,7 @@ public final class InfluxStore: Sendable {
                 return .unchanged(current)
             }
             var place = ReadingPlace(viewID: viewID, mergeKey: row.mergeKey, sortDate: row.sortDate, updatedAt: now,
-                                     move: (current?.move ?? 0) + 1, device: try SyncLog.device(db))
+                                     move: ReadingPlace.move(after: current?.move), device: try SyncLog.device(db))
             let why = reason.map { " (\($0))" } ?? ""
             var basis = "the first place"
             if let current {

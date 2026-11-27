@@ -592,13 +592,14 @@ enum DPoPRequest {
     }
 
     /// When a rate limit lifts: the `ratelimit-reset` header (Unix seconds),
-    /// or `Retry-After` (seconds from now).
+    /// or `Retry-After` (seconds from now), at most
+    /// `ConnectorError.longestRetryAfter` from `now`.
     static func rateLimitReset(_ response: HTTPURLResponse, now: Date = Date()) -> Date? {
         if let reset = response.header("ratelimit-reset").flatMap(TimeInterval.init) {
-            return Date(timeIntervalSince1970: reset)
+            return ConnectorError.bounded(Date(timeIntervalSince1970: reset), now: now)
         }
         if let after = response.header("Retry-After").flatMap(TimeInterval.init) {
-            return now.addingTimeInterval(after)
+            return ConnectorError.bounded(now.addingTimeInterval(after), now: now)
         }
         return nil
     }

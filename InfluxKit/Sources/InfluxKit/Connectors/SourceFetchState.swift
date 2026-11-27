@@ -99,7 +99,9 @@ public struct SourceFetchState: Codable, Sendable, Hashable, FetchableRecord, Pe
             problem = .signedOut
         case .rateLimited(let until):
             problem = .rateLimited
-            retryAfter = until ?? now.addingTimeInterval(Self.defaultRateLimitPause)
+            // Whatever the connector took from the server, the date kept is
+            // one the store can read back.
+            retryAfter = until.map { ConnectorError.bounded($0, now: now) } ?? now.addingTimeInterval(Self.defaultRateLimitPause)
         case .notFound:
             problem = .notFound
         case .badResponse(let reason):

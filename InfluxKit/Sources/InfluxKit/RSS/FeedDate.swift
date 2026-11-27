@@ -164,7 +164,10 @@ enum FeedDate {
               (0...59).contains(minute), second >= 0, second < 61 else { return nil }
         let days = daysFromCivil(year: year, month: month, day: day)
         let seconds = Double(days * 86_400 + hour * 3600 + minute * 60 - offset) + second
-        return Date(timeIntervalSince1970: seconds)
+        // The offset can carry the last hours of 9999 into the year 10000,
+        // which the store can't keep.
+        let date = Date(timeIntervalSince1970: seconds)
+        return StorableDate.contains(date) ? date : nil
     }
 }
 

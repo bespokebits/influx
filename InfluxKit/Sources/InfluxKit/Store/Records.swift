@@ -410,9 +410,10 @@ public struct Item: Codable, Sendable, Hashable, Identifiable, FetchableRecord, 
         self.title = title
         self.body = body
         self.url = url
-        self.publishedAt = publishedAt
+        // A server or a feed can state any date; the store can't keep them all.
+        self.publishedAt = StorableDate.clamped(publishedAt)
         self.fetchedAt = fetchedAt
-        self.sortDate = sortDate ?? publishedAt
+        self.sortDate = StorableDate.clamped(sortDate ?? publishedAt)
         self.boostedBy = boostedBy
         self.boostedByID = boostedByID
         self.boostedByAvatar = boostedByAvatar
@@ -501,6 +502,19 @@ public struct ReadingPlace: Codable, Sendable, Hashable, FetchableRecord, Persis
     /// random name each install makes for itself. Nil on places from
     /// before it was kept.
     public var device: String?
+
+    /// The most moves a place may have behind it, here or from another
+    /// device. No reader makes this many. A count above it is not taken
+    /// from another device, and none is made here, so every place a device
+    /// sends is one the others take.
+    static let largestMove = 1 << 40
+
+    /// The move after `move`, at most `largestMove`. At that count places
+    /// tie, and the one further along stands, as for any two places with
+    /// the same count.
+    static func move(after move: Int?) -> Int {
+        min(move ?? 0, largestMove - 1) + 1
+    }
 
     public init(viewID: String, mergeKey: String, sortDate: Date, updatedAt: Date, move: Int = 0, device: String? = nil) {
         self.viewID = viewID
