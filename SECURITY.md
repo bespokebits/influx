@@ -12,11 +12,15 @@ with it. You'll get an acknowledgement within a few days.
 ## Scope
 
 - The iOS and macOS apps and the `InfluxKit` package.
-- The sign-in service in `server/oauth-worker` (flux.bespokebits.dev).
+- The sign-in service in `server/oauth-worker` (influx.bespokebits.dev and
+  flux.bespokebits.dev).
 
 ## Secrets
 
 No secrets live in this repository. Sign-in credentials are kept in the
-keychain. CI uses only the default read-only `GITHUB_TOKEN`. Deploy and
-release credentials live in protected GitHub environments that only `main`
-can use, and are provisioned outside the repository.
+keychain. A pull request's code runs in CI with a read-only `GITHUB_TOKEN`
+and no secrets. The few workflows that hold more (the review status, the
+publication check, the deploy) run only the default branch's own code and
+read a pull request as data. Deploy credentials live in a protected GitHub
+environment that only `main` can use. Release credentials are kept outside
+the repository and outside CI.

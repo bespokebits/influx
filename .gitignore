@@ -16,6 +16,10 @@ Influx/iOS/Info.plist
 Influx/macOS/Info.plist
 # Local worktrees.
 .claude/worktrees/
+# Agent harness folders, wherever a session makes one (scripts/check-template.sh
+# refuses them if they are ever added).
+.claude/
+.codex/
 
 # Local environment
 .env

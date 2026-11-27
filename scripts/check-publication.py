@@ -48,7 +48,10 @@ What it scans:
                        tree; reports each finding once per path. It reads
                        history and rewrites nothing.
 
-Binary files are scanned for personal terms only. Exit status: 0 clean,
+A personal term in a file's path is cut out of the path wherever it is
+shown. A file is binary when its start, NUL bytes aside, is not UTF-8 (so
+UTF-16 text, and text with a stray NUL, are scanned as text); binary files
+are scanned for personal terms only. Exit status: 0 clean,
 1 findings, 2 usage or setup error. Standard library only.
 """
 from __future__ import annotations
@@ -140,7 +143,10 @@ PATTERNS: list[tuple[str, re.Pattern[str]]] = [
             r"(?!(?:no-?reply|git)@)"
             r"(?![\w.+-]*\+[\w.-]*@users\.noreply\.github\.com)"
             r"[A-Za-z0-9._%+-]+@"
-            r"(?!(?:[\w-]+\.)*(?:example\.[a-z]+|example|invalid|test|localhost)\b)"
+            # ...when the whole domain ends there: a name that only starts
+            # like a reserved one (test-corp, example-hosting) is a real one.
+            # A full stop that ends a sentence is not part of the domain.
+            r"(?!(?:[\w-]+\.)*(?:example(?:\.[a-z]+)*|invalid|test|localhost)(?![\w-]|\.[\w-]))"
             r"(?!users\.noreply\.github\.com\b)"
             r"(?!\d+x\.)"
             r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b",
@@ -213,6 +219,12 @@ class Terms:
     def search(self, text: str) -> list[str]:
         return [label for label, regex in self.regexes if regex.search(text)]
 
+    def mask(self, text: str) -> str:
+        """`text` with every personal term cut out, for output."""
+        for _label, regex in self.regexes:
+            text = regex.sub("[…]", text)
+        return text
+
 
 def _tilde(path: Path) -> str:
     home = str(Path.home())
@@ -271,6 +283,8 @@ class Scanner:
         return hit
 
     def line(self, text: str, where: str, path: str | None, layer1: bool = True) -> None:
+        # JSON may write a slash as "\/", and a path is no less a path for it.
+        text = text.replace("\\/", "/")
         if layer1:
             for name, regex in PATTERNS:
                 for match in regex.finditer(text):
@@ -286,14 +300,44 @@ class Scanner:
 
     def blob(self, data: bytes, path: str, where: str | None = None) -> None:
         """A file's content, and its path."""
-        where = where or path
+        # Output names the file, and a personal term can be in its path: the
+        # path is shown with the term cut out, here and on each finding inside.
+        where = self.terms.mask(where or path)
         self.line(path, f"{where} (path)", path)
-        if b"\0" in data[:8192]:
+        text = decoded(data)
+        if text is None:
             # Binary: personal terms only, as raw bytes.
             for label in self.terms.search(data.decode("latin-1")):
                 self.findings.append(Finding(f"{where} (binary)", 2, label))
             return
-        self.text(data.decode("utf-8", errors="replace"), where, path)
+        self.text(text, where, path)
+
+
+def decoded(data: bytes) -> str | None:
+    """A file's text, or None when it is binary.
+
+    A NUL byte alone does not make a file binary: UTF-16 text is half NULs,
+    and one stray NUL in a text file would otherwise switch layer 1 off for
+    the whole file. A file is binary when its start, NULs aside, is not UTF-8.
+    """
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        return data.decode("utf-16", errors="replace")
+    sample = data[:8192]
+    if b"\0" not in sample:
+        return data.decode("utf-8", errors="replace")
+    # UTF-16 with no byte-order mark: every other byte of plain text is NUL.
+    for nuls, others, codec in ((sample[1::2], sample[0::2], "utf-16-le"), (sample[0::2], sample[1::2], "utf-16-be")):
+        if nuls.count(0) * 10 >= len(nuls) * 6 and others.count(0) * 10 <= len(others):
+            return data.decode(codec, errors="replace")
+    stripped = sample.replace(b"\0", b"")
+    try:
+        stripped.decode("utf-8")
+    except UnicodeDecodeError as error:
+        # The sample can end part way through a character; anything else
+        # that is not UTF-8 is binary.
+        if len(data) <= len(sample) or error.start < len(stripped) - 3:
+            return None
+    return data.replace(b"\0", b"").decode("utf-8", errors="replace")
 
 
 def git(root: Path, *args: str, input: bytes | None = None) -> bytes:
@@ -396,7 +440,8 @@ def scan_history(scanner: Scanner, root: Path) -> None:
                 key = (path, finding.layer, finding.pattern)
                 if key not in seen:
                     seen.add(key)
-                    scanner.findings.append(Finding(f"{path} (history)", finding.layer, finding.pattern))
+                    # The path is shown with any personal term cut out, as everywhere.
+                    scanner.findings.append(Finding(f"{scanner.terms.mask(path)} (history)", finding.layer, finding.pattern))
     # Every path any commit added, under every name: a blob is listed above
     # under one path only, so an old name of a renamed file is read here.
     names = git(root, "log", "--all", "--no-renames", "--format=", "--name-only", "-z").decode(
@@ -409,7 +454,7 @@ def scan_history(scanner: Scanner, root: Path) -> None:
             key = (path, finding.layer, finding.pattern)
             if key not in seen:
                 seen.add(key)
-                scanner.findings.append(Finding(f"{path} (history path)", finding.layer, finding.pattern))
+                scanner.findings.append(Finding(f"{scanner.terms.mask(path)} (history path)", finding.layer, finding.pattern))
     # Commit messages and identities, once per pattern.
     out = git(root, "log", "--all", "--format=%H%x00%an <%ae>%x00%cn <%ce>%x00%B%x00").decode(
         "utf-8", errors="replace"

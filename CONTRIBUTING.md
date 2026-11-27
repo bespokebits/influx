@@ -43,8 +43,9 @@ it can't import UIKit, AppKit or SwiftUI.
 
 - Link the issue (`Fixes #N` or `Refs #N`) and say how you tested the change,
   including the device or simulator.
-- Keep each PR to one change. Every PR gets an automated review, plus a
-  secret scan and a security scan.
+- Keep each PR to one change. This repository is a published copy, so a
+  maintainer brings an accepted change into the main line, where it gets an
+  automated review and a secret scan before it merges.
 - Never commit secrets, `.env` files, signing material or personal details.
   `scripts/verify.sh rules` checks for the common forms (private host names
   and addresses, home-directory paths, email addresses).

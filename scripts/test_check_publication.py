@@ -59,7 +59,13 @@ class PatternTests(unittest.TestCase):
                 "vault" + " > Some Item",
                 "private" + " > Signing Key",
             ],
-            "email-address": ["alex" + AT + "gmail" + DOT + "com", "a.b+c" + AT + "corp" + DOT + "io"],
+            "email-address": [
+                "alex" + AT + "gmail" + DOT + "com", "a.b+c" + AT + "corp" + DOT + "io",
+                # A real domain that only starts like a reserved one.
+                "jane" + AT + "test-corp" + DOT + "com",
+                "jane" + AT + "example-hosting" + DOT + "net",
+                "jane" + AT + "dev" + DOT + "test" + DOT + "realcorp" + DOT + "com",
+            ],
             "sammy-host": ["https://staging" + DOT + "heysammy" + DOT + "app/v1"],
             "device-identifier": ["0000" + "8130-001A2B3C4D5E6F70"],
             "ask-code": ["per " + "K" + "339"],
@@ -84,6 +90,10 @@ class PatternTests(unittest.TestCase):
             "8.8.8.8",
             "alex" + AT + "example" + DOT + "com",
             "me" + AT + "example" + DOT + "social",
+            "me" + AT + "mail" + DOT + "example" + DOT + "co" + DOT + "uk",
+            "me" + AT + "host" + DOT + "test",
+            "me" + AT + "host" + DOT + "invalid.",
+            "Write to alex" + AT + "example" + DOT + "com.",
             "12+bot" + AT + "users.noreply.github" + DOT + "com",
             "noreply" + AT + "github" + DOT + "com",
             "git" + AT + "github" + DOT + "com:org/repo",
@@ -294,11 +304,44 @@ class RepoTests(unittest.TestCase):
 
     def test_binary_and_path(self) -> None:
         (self.root / "img.bin").write_bytes(b"\x89PNG\0\0" + TERM.encode() + b"\0")
-        (self.root / (TERM + "-notes.md")).write_text("ok\n")
+        (self.root / (TERM + "-notes.md")).write_text("ok\nmail " + "a" + AT + "gmail" + DOT + "com\n")
         self.git("add", "-A")
         result = self.run_check()
         self.assertIn("img.bin (binary): layer 2 personal-term:env1", result.stdout)
         self.assertIn("(path): layer 2 personal-term:env1", result.stdout)
+        # The term is in the path, and output never shows a term: the path is
+        # shown with it cut out, on the path's finding and on one inside the file.
+        self.assertIn("[…]-notes.md (path): layer 2 personal-term:env1", result.stdout)
+        self.assertIn("[…]-notes.md:2: layer 1 email-address", result.stdout)
+        self.assertNotIn(TERM.lower(), (result.stdout + result.stderr).lower())
+
+    def test_text_is_scanned_whatever_its_encoding(self) -> None:
+        home = "/" + "Users/alex/code"
+        # One NUL does not make a text file binary, nor hide what it splits.
+        (self.root / "nul.txt").write_bytes(b"line one\0\n" + home.encode() + b"\n" + TERM[:2].encode() + b"\0" + TERM[2:].encode() + b"\n")
+        # UTF-16, with a byte-order mark and without one.
+        (self.root / "bom.txt").write_bytes(("ok\n" + home + "\n" + TERM + "\n").encode("utf-16"))
+        (self.root / "le.txt").write_bytes(("ok\n" + home + "\n" + TERM + "\n").encode("utf-16-le"))
+        (self.root / "be.txt").write_bytes(("ok\n" + home + "\n" + TERM + "\n").encode("utf-16-be"))
+        # JSON that writes its slashes escaped.
+        (self.root / "escaped.json").write_text('{"path": "' + home.replace("/", "\\/") + '"}\n')
+        self.git("add", "-A")
+        result = self.run_check()
+        self.assertEqual(result.returncode, 1)
+        for name in ("nul.txt", "bom.txt", "le.txt", "be.txt"):
+            with self.subTest(name=name):
+                self.assertIn(name + ":2: layer 1 home-directory-path", result.stdout)
+                self.assertIn(name + ":3: layer 2 personal-term:env1", result.stdout)
+        self.assertIn("escaped.json:1: layer 1 home-directory-path", result.stdout)
+
+    def test_a_compressed_file_stays_binary(self) -> None:
+        import zlib
+        # Compressed bytes have few NULs and are not UTF-8: layer 1 must not
+        # read patterns into them.
+        packed = zlib.compress(os.urandom(4096) + ("K" + "339 " + "/" + "Users/alex").encode() * 50)
+        (self.root / "blob.z").write_bytes(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + packed)
+        self.git("add", "-A")
+        self.assertEqual(self.run_check().returncode, 0)
 
     def test_hook_installer(self) -> None:
         scripts = self.root / "scripts"
@@ -348,8 +391,14 @@ class RepoTests(unittest.TestCase):
         self.commit("named")
         self.git("mv", TERM + ".md", "renamed.md")
         self.commit("renamed")
+        # And a finding inside a file whose name holds a term.
+        (self.root / (TERM + "-b.md")).write_text("mail " + "a" + AT + "gmail" + DOT + "com\n")
+        self.commit("another")
         result = self.run_check("--history")
-        self.assertIn(TERM + ".md (history path): layer 2 personal-term:env1", result.stdout)
+        # Found under its old name, which is shown with the term cut out.
+        self.assertIn("[…].md (history path): layer 2 personal-term:env1", result.stdout)
+        self.assertIn("[…]-b.md (history): layer 1 email-address", result.stdout)
+        self.assertNotIn(TERM.lower(), (result.stdout + result.stderr).lower())
 
 
 WORKFLOW = HERE.parent / ".github" / "workflows" / "publication.yml"

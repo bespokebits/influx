@@ -1,6 +1,6 @@
 # The OAuth Worker: flux.bespokebits.dev and influx.bespokebits.dev
 
-One Cloudflare Worker serving what Bluesky sign-in needs, all over HTTPS with no redirects. It is deployed with wrangler on the bespokebits.dev zone, as two custom domains, `flux.bespokebits.dev` (the one the app uses today) and `influx.bespokebits.dev` (the one it moves to with the new bundle IDs). Each host is its own OAuth client, with its own client metadata, callback and assertion `iss`, and both use the same signing key and JWKS.
+One Cloudflare Worker serving what Bluesky sign-in needs, all over HTTPS with no redirects. It is deployed with wrangler on the bespokebits.dev zone, as two custom domains, `influx.bespokebits.dev` (the one the app uses) and `flux.bespokebits.dev` (the one builds from before the new bundle IDs still use). Each host is its own OAuth client, with its own client metadata, callback and assertion `iss`, and both use the same signing key and JWKS.
 
 The hosts are `HOSTS` in `src/index.ts` and the `routes` in `wrangler.toml`; keep the two lists the same. Every request reaches the Worker first (`run_worker_first`), and a request for any other host, workers.dev and preview URLs included, gets 421 `{"error": "unknown_host"}` before any file is served.
 
