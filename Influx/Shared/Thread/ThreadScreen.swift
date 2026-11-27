@@ -452,7 +452,8 @@ struct RemoteImage: View {
     }
 }
 
-/// An image opened from the timeline: all of it, as large as fits.
+/// An image opened from the timeline or a thread: all of it, as large as
+/// fits, with pinch-to-zoom on iOS.
 struct ImageViewer: View {
     let media: Item.Media
     var close: () -> Void
@@ -460,18 +461,23 @@ struct ImageViewer: View {
     var body: some View {
         ZStack(alignment: .topTrailing) {
             Color.black.ignoresSafeArea()
+            #if os(iOS)
+            ZoomableImageView(media: media, close: close)
+                .ignoresSafeArea()
+            #else
             // Decoded at its own size (within the decode budget), so text in
             // a screenshot stays sharp at full screen.
             RemoteImage(media: media, maxHeight: .infinity, contentMode: .fit,
                         pixels: MediaGrid.largestDecode(pixelWidth: media.width, pixelHeight: media.height))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            #endif
             Button("Done", action: close)
                 .buttonStyle(.glass)
                 .padding(16)
                 .accessibilityIdentifier("image-done")
         }
-        .onTapGesture(perform: close)
         #if os(macOS)
+        .onTapGesture(perform: close)
         .frame(minWidth: 480, idealWidth: Self.idealSize(media).width, minHeight: 360, idealHeight: Self.idealSize(media).height)
         #endif
     }
