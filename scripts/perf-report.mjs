@@ -26,7 +26,16 @@
 // images took to arrive each way; they inform, and never change a verdict.
 // Exits 1 when a build misses the bar, 0 otherwise, and 2 on
 // a usage or network error. `--json` prints the Worker's answer as it came.
-// INFLUX_PERF_URL points it at another Worker. It needs no credentials.
+// INFLUX_PERF_URL points it at another Worker.
+//
+// Credentials: reading the reports needs the Worker's read key (ADR 0034),
+// INFLUX_PERF_READ_KEY, from the environment or from the file named by
+// INFLUX_PERF_ENV (default ~/.config/influx/perf.env, mode 600, never
+// committed). Nothing here prints the key.
+
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
 
 const URL_DEFAULT = "https://influx.bespokebits.dev/perf/reports";
 const HITCH_BAR_MS_PER_S = 5;
@@ -47,11 +56,17 @@ if (rest.length > 1 || (rest[0] !== undefined && !/^\d{1,2}$/.test(rest[0]))) fa
 const days = rest[0] === undefined ? 30 : Number(rest[0]);
 if (days < 1 || days > 90) fail("days must be 1 to 90");
 
+const keyFile = process.env.INFLUX_PERF_ENV ?? join(homedir(), ".config/influx/perf.env");
+if (!process.env.INFLUX_PERF_READ_KEY && existsSync(keyFile)) process.loadEnvFile(keyFile);
+const readKey = process.env.INFLUX_PERF_READ_KEY ?? "";
+if (!readKey) fail(`no read key: set INFLUX_PERF_READ_KEY, or put it in ${keyFile} (see the header of this script)`);
 const url = new URL(process.env.INFLUX_PERF_URL ?? URL_DEFAULT);
 url.searchParams.set("days", String(days));
 let answer;
 try {
-  const response = await fetch(url, { headers: { Accept: "application/json" } });
+  const response = await fetch(url, { headers: { Accept: "application/json", Authorization: `Bearer ${readKey}` } });
+  if (response.status === 401) fail(`${url.origin} did not accept the read key`);
+  if (response.status === 503) fail(`${url.origin} has no read key configured`);
   if (!response.ok) fail(`${url.origin} answered HTTP ${response.status}`);
   answer = await response.json();
 } catch (error) {

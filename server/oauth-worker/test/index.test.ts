@@ -3,7 +3,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import worker, { clientId, clientMetadata, DailyCount, HOSTS, isPlainHttpsOrigin, PLATFORM_HEADER, SMOKE_AGENT, UNATTESTED_HEADER, unattestedSource, type Env } from "../src/index.ts";
 import { attestedSource } from "../src/callers.ts";
-import { memoryState, memoryStorage } from "./helpers.ts";
+import { limiterKey } from "../src/http.ts";
+import { memoryState, memoryStorage, READ, READ_KEY } from "./helpers.ts";
 
 const FLUX = "https://flux.bespokebits.dev";
 const INFLUX = "https://influx.bespokebits.dev";
@@ -17,6 +18,7 @@ async function makeEnv(overrides: Partial<Env> = {}): Promise<{ env: Env; public
     DAILY_LIMIT: "2000",
     // Phase 1 of ADR 0033, where attestation is optional; only this exact value is.
     REQUIRE_ATTESTATION: "false",
+    READ_KEY,
     RATE_LIMITER: { limit: async () => ({ success: true }) },
     DAILY_COUNT: countNamespace(),
     ASSETS: { fetch: async () => new Response("asset") },
@@ -180,7 +182,7 @@ test("the daily count starts again each day and forgets old days", async () => {
 test("usage reports today's count without counting", async () => {
   const { env } = await makeEnv();
   await worker.fetch(post({ aud: "https://bsky.social" }), env);
-  const read = () => worker.fetch(new Request("https://flux.bespokebits.dev/oauth/usage"), env);
+  const read = () => worker.fetch(new Request("https://flux.bespokebits.dev/oauth/usage", READ), env);
   for (let i = 0; i < 2; i++) {
     const response = await read();
     assert.equal(response.status, 200);
@@ -194,11 +196,60 @@ test("usage reports today's count without counting", async () => {
     });
   }
   // It works before the key is configured, and only answers GET.
-  assert.equal((await worker.fetch(new Request("https://flux.bespokebits.dev/oauth/usage"), { ...env, SIGNING_KID: "" })).status, 200);
+  assert.equal((await worker.fetch(new Request("https://flux.bespokebits.dev/oauth/usage", READ), { ...env, SIGNING_KID: "" })).status, 200);
   assert.equal((await worker.fetch(new Request("https://flux.bespokebits.dev/oauth/usage", { method: "POST" }), env)).status, 405);
   // Each read lists the day's counts, so it shares the per-address limit.
   const limited = { ...env, RATE_LIMITER: { limit: async () => ({ success: false }) } };
-  assert.equal((await worker.fetch(new Request("https://flux.bespokebits.dev/oauth/usage"), limited)).status, 429);
+  assert.equal((await worker.fetch(new Request("https://flux.bespokebits.dev/oauth/usage", READ), limited)).status, 429);
+});
+
+test("without the read key, usage gives the count and the limit and nothing else", async () => {
+  const { env } = await makeEnv();
+  await worker.fetch(post({ aud: "https://bsky.social" }), env);
+  const today = new Date().toISOString().slice(0, 10);
+  const open = { day: today, count: 1, limit: 2000 };
+  const usage = (headers: Record<string, string> = {}, with_: Env = env) =>
+    worker.fetch(new Request(`${FLUX}/oauth/usage`, { headers }), with_).then((response) => response.json());
+  assert.deepEqual(await usage(), open);
+  // A wrong key, a key in another form and an empty one read no more.
+  for (const sent of ["Bearer not-the-key", `Basic ${READ_KEY}`, READ_KEY, "Bearer ", `Bearer ${READ_KEY}x`, `Bearer ${READ_KEY.slice(0, -1)}`]) {
+    assert.deepEqual(await usage({ Authorization: sent }), open, sent);
+  }
+  assert.deepEqual(await usage(READ.headers), { ...open, attested: 0, unattested: 1, events: { "unattested: other": 1 } });
+  // With no key configured nobody reads the detail, whatever they send.
+  for (const unset of [undefined, "", "off"]) {
+    const closed = { ...env, READ_KEY: unset };
+    assert.deepEqual(await usage({ Authorization: `Bearer ${unset ?? ""}` }, closed), open, String(unset));
+    assert.deepEqual(await usage(READ.headers, closed), open, String(unset));
+  }
+});
+
+test("an IPv6 address is counted by its /64, an IPv4 address as itself", () => {
+  assert.equal(limiterKey("203.0.113.7"), "203.0.113.7");
+  assert.equal(limiterKey(null), "unknown");
+  // Every address of one /64 has one key.
+  const key = "2001:db8:12:3400::/64";
+  for (const address of ["2001:db8:12:3400::1", "2001:db8:12:3400:ffff:ffff:ffff:ffff", "2001:0DB8:0012:3400:0:0:0:1", "2001:db8:12:3400:1::"]) {
+    assert.equal(limiterKey(address), key, address);
+  }
+  // The next /64 has another.
+  assert.equal(limiterKey("2001:db8:12:3401::1"), "2001:db8:12:3401::/64");
+  assert.equal(limiterKey("::1"), "0:0:0:0::/64");
+  assert.equal(limiterKey("2001:db8::"), "2001:db8:0:0::/64");
+  // An IPv4 address inside an IPv6 one is that IPv4 address.
+  assert.equal(limiterKey("::ffff:203.0.113.7"), "203.0.113.7");
+  // Anything that isn't an address is counted as it came.
+  for (const odd of ["2001:db8::1::2", "1:2:3:4:5:6:7", "1:2:3:4:5:6:7:8:9", "gggg::1", ":"]) assert.equal(limiterKey(odd), odd, odd);
+});
+
+test("the per-address limit counts a /64 as one caller", async () => {
+  const seen: string[] = [];
+  const { env } = await makeEnv({ RATE_LIMITER: { limit: async ({ key }) => (seen.push(key), { success: true }) } });
+  for (const address of ["2001:db8:12:3400::1", "2001:db8:12:3400::2", "203.0.113.7"]) {
+    await worker.fetch(new Request(`${FLUX}/oauth/assertion`, { method: "POST", headers: { "CF-Connecting-IP": address }, body: JSON.stringify({ aud: "https://bsky.social" }) }), env);
+    await worker.fetch(new Request(`${FLUX}/oauth/usage`, { headers: { "CF-Connecting-IP": address } }), env);
+  }
+  assert.deepEqual(seen, ["2001:db8:12:3400::/64", "2001:db8:12:3400::/64", "2001:db8:12:3400::/64", "2001:db8:12:3400::/64", "203.0.113.7", "203.0.113.7"]);
 });
 
 test("a body with no stated length is dropped as soon as it passes the limit", async () => {
@@ -409,7 +460,7 @@ test("an unattested request is still counted when attestation is required", asyn
   const response = await worker.fetch(request, required);
   assert.equal(response.status, 401);
   assert.deepEqual(await response.json(), { error: "attestation_required" });
-  const usage = (await (await worker.fetch(new Request(`${FLUX}/oauth/usage`), required)).json()) as { count: number; events: Record<string, number> };
+  const usage = (await (await worker.fetch(new Request(`${FLUX}/oauth/usage`, READ), required)).json()) as { count: number; events: Record<string, number> };
   assert.equal(usage.count, 0);
   assert.deepEqual(usage.events, { "unattested: deploy check": 1 });
 });

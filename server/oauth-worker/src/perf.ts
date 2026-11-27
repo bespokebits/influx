@@ -7,7 +7,7 @@
 
 import { PREVIEW_APP } from "./attest.ts";
 import { attestationRequired, attestedCaller, note, rateLimited, type Options } from "./callers.ts";
-import { bodyBytes, error, json, jsonObject } from "./http.ts";
+import { bodyBytes, error, hasReadKey, json, jsonObject } from "./http.ts";
 import type { Env } from "./index.ts";
 import { PERF_RETENTION_DAYS } from "./objects.ts";
 
@@ -301,13 +301,16 @@ export async function report(request: Request, env: Env, options: Options): Prom
 
 /**
  * GET /perf/reports?days=N: the last N days' reports (1 to 90, default
- * 30), newest first, and a summary per platform and build. Reports hold
- * nothing about who sent them, so reading them needs nothing, and counts
- * nothing.
+ * 30), newest first, and a summary per platform and build, for a holder of
+ * the read key. A report names nobody, but with few testers its hardware
+ * model, OS build and times amount to a record of one person's use, so only
+ * the maintainers read them. Reading counts nothing.
  */
 export async function reports(request: Request, env: Env): Promise<Response> {
   if (request.method !== "GET") return error(405, "method_not_allowed", { Allow: "GET" });
   if (await rateLimited(request, env)) return error(429, "rate_limited", { "Retry-After": "60" });
+  if (!env.READ_KEY || env.READ_KEY === "off") return error(503, "not_configured");
+  if (!(await hasReadKey(request, env.READ_KEY))) return error(401, "read_key_required", { "WWW-Authenticate": "Bearer" });
   const asked = new URL(request.url).searchParams.get("days");
   const days = asked === null ? DEFAULT_DAYS : /^\d{1,2}$/.test(asked) ? Number(asked) : 0;
   if (days < 1 || days > PERF_RETENTION_DAYS) return error(400, "invalid_days");

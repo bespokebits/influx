@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { createWorker, type Env } from "../src/index.ts";
 import { KEY_DAILY_LIMIT, PERF_DAILY_LIMIT, PERF_RETENTION_DAYS } from "../src/objects.ts";
 import { median, mergeBuckets, percentile, summarize, type PerfReport } from "../src/perf.ts";
-import { attestEnv, b64, ecKeys, enc, makeAssertion, makeAttestation, makePki, PREVIEW, RELEASE, TEAM, type Keys, type Launch } from "./helpers.ts";
+import { attestEnv, b64, ecKeys, enc, makeAssertion, makeAttestation, makePki, PREVIEW, RELEASE, TEAM, READ, type Keys, type Launch } from "./helpers.ts";
 
 const ORIGIN = "https://influx.bespokebits.dev";
 const pki = await makePki();
@@ -81,7 +81,7 @@ async function reportRequest(env: Env, key: Key | undefined, counter: number, bo
 }
 
 async function read(env: Env, query = ""): Promise<Response> {
-  return worker.fetch(new Request(`${ORIGIN}/perf/reports${query}`), env);
+  return worker.fetch(new Request(`${ORIGIN}/perf/reports${query}`, READ), env);
 }
 
 async function expectError(response: Response, status: number, code: string, label?: string) {
@@ -150,7 +150,7 @@ test("each report's outcome is counted in the day's events", async () => {
   assert.equal((await worker.fetch(await reportRequest(env, key, 3, {}, { bundleVersion: "0.0.9" }), env)).status, 403);
   const unknown = { ...key, keyId: b64(new Uint8Array(32).fill(9)) };
   assert.equal((await worker.fetch(await reportRequest(env, unknown, 1), env)).status, 401);
-  const usage = (await (await worker.fetch(new Request(`${ORIGIN}/oauth/usage`), env)).json()) as { events: Record<string, number> };
+  const usage = (await (await worker.fetch(new Request(`${ORIGIN}/oauth/usage`, READ), env)).json()) as { events: Record<string, number> };
   const reports = Object.fromEntries(Object.entries(usage.events).filter(([name]) => name.startsWith("report: ")));
   assert.deepEqual(reports, {
     "report: stored": 1,
@@ -275,6 +275,24 @@ test("a key that has had its day's allowance sends no report, and is told only t
   record.set("key", { ...(record.get("key") as object), day: day(), used: KEY_DAILY_LIMIT });
   await expectError(await worker.fetch(await reportRequest(env, key, 1), env), 429, "rate_limited");
   assert.equal(stored(perf).length, 0);
+});
+
+test("only a holder of the read key reads the reports back", async () => {
+  const { env } = await attestEnv();
+  const key = await registered(env);
+  assert.equal((await worker.fetch(await reportRequest(env, key, 1), env)).status, 204);
+  const without = await worker.fetch(new Request(`${ORIGIN}/perf/reports`), env);
+  assert.equal(without.headers.get("WWW-Authenticate"), "Bearer");
+  await expectError(without, 401, "read_key_required");
+  await expectError(await worker.fetch(new Request(`${ORIGIN}/perf/reports`, { headers: { Authorization: "Bearer not-the-key" } }), env), 401, "read_key_required");
+  assert.equal((await read(env)).status, 200);
+  // With no key configured nobody reads them, and sending still works.
+  for (const unset of [undefined, "", "off"]) {
+    const closed = { ...env, READ_KEY: unset };
+    await expectError(await read(closed), 503, "not_configured", String(unset));
+    await expectError(await worker.fetch(new Request(`${ORIGIN}/perf/reports`, { headers: { Authorization: `Bearer ${unset ?? ""}` } }), closed), 503, "not_configured", String(unset));
+  }
+  assert.equal((await worker.fetch(await reportRequest({ ...env, READ_KEY: undefined }, key, 2, { report: another() }), { ...env, READ_KEY: undefined })).status, 204);
 });
 
 test("a report sent again, as after a lost answer, is stored once", async () => {

@@ -28,6 +28,7 @@ import {
   makeReceipt,
   makeReceiptPki,
   memoryState,
+  READ,
   RELEASE,
   sha256,
   TEAM,
@@ -463,7 +464,7 @@ test("until attestation is required, a build it doesn't accept is never shut out
   (keys.storage(key.keyId).map.get("key") as { appId: string }).appId = "com.example.dropped";
   const response = await worker.fetch(await attestedRequest(open, { ...key, appId: `${TEAM}.com.example.dropped` }, 1), open);
   assert.equal(response.status, 200);
-  const usage = (await (await worker.fetch(new Request(`${ORIGIN}/oauth/usage`), open)).json()) as { attested: number; unattested: number };
+  const usage = (await (await worker.fetch(new Request(`${ORIGIN}/oauth/usage`, READ), open)).json()) as { attested: number; unattested: number };
   assert.deepEqual([usage.attested, usage.unattested], [0, 1]);
 });
 
@@ -750,7 +751,7 @@ test("an assertion for an app no longer accepted answers app_not_accepted, but o
   // A forged assertion for the same key is just invalid.
   await expectError(await worker.fetch(await attestedRequest(env, { ...signedFor, leaf: await ecKeys("P-256") }, 2), env), 401, "attestation_required");
   // The genuine one is counted by where it came from, like an unattested request.
-  const { events } = (await (await worker.fetch(new Request(`${ORIGIN}/oauth/usage`), env)).json()) as { events: Record<string, number> };
+  const { events } = (await (await worker.fetch(new Request(`${ORIGIN}/oauth/usage`, READ), env)).json()) as { events: Record<string, number> };
   assert.equal(events["unattested: other"], 1);
 });
 
@@ -802,7 +803,7 @@ test("usage counts attested and unattested assertions for the day", async () => 
   await worker.fetch(await attestedRequest(env, key, 1), env);
   // Refused requests count as neither.
   await worker.fetch(await attestedRequest(env, key, 1), env);
-  const usage = await (await worker.fetch(new Request(`${ORIGIN}/oauth/usage`), env)).json();
+  const usage = await (await worker.fetch(new Request(`${ORIGIN}/oauth/usage`, READ), env)).json();
   assert.deepEqual(usage, {
     day: new Date().toISOString().slice(0, 10),
     count: 3,
@@ -851,7 +852,7 @@ test("registration reads Apple's fraud metric when the Worker has a key, and nev
     return { keyId, sent: statement?.get("receipt") as Uint8Array };
   };
   const usageEvents = async (env: Env) =>
-    ((await (await metricWorker.fetch(new Request(`${ORIGIN}/oauth/usage`), env)).json()) as { events: Record<string, number> }).events;
+    ((await (await metricWorker.fetch(new Request(`${ORIGIN}/oauth/usage`, READ), env)).json()) as { events: Record<string, number> }).events;
   const key = JSON.stringify({ keyId: "ABCDE12345", teamId: TEAM, p8 });
 
   // Apple answers with a RECEIPT carrying the metric, which replaces the attestation's.
@@ -968,7 +969,7 @@ test("a key registered before the Worker had an App Attest key catches up on its
     const response = await metricWorker.fetch(registerRequest({ platform: "ios", appId: RELEASE, keyId: b64(made.keyId), attestation: b64(made.attestation), challenge }), quiet);
     assert.equal(response.status, 201);
     assert.equal(calls, before, value);
-    const { events } = (await (await metricWorker.fetch(new Request(`${ORIGIN}/oauth/usage`), quiet)).json()) as { events: Record<string, number> };
+    const { events } = (await (await metricWorker.fetch(new Request(`${ORIGIN}/oauth/usage`, READ), quiet)).json()) as { events: Record<string, number> };
     assert.deepEqual(Object.keys(events).filter((name) => name.startsWith("metric")), event ? [event] : [], value);
   }
 });
@@ -982,7 +983,7 @@ test("usage counts each registration refusal by platform and check, and an unkno
   await worker.fetch(registerRequest({ platform: "ios", appId: RELEASE, keyId: b64(made.keyId), attestation: b64(made.attestation), challenge }), env);
   await worker.fetch(registerRequest({ platform: "ios", appId: "com.example.other", keyId: b64(made.keyId), attestation: b64(made.attestation), challenge }), env);
   await worker.fetch(await attestedRequest(env, { keyId: b64(new Uint8Array(32)), leaf: made.leaf, appId: `${TEAM}.${RELEASE}` }, 1), env);
-  const { events } = (await (await worker.fetch(new Request(`${ORIGIN}/oauth/usage`), env)).json()) as { events: Record<string, number> };
+  const { events } = (await (await worker.fetch(new Request(`${ORIGIN}/oauth/usage`, READ), env)).json()) as { events: Record<string, number> };
   assert.deepEqual(events, {
     challenge: 2,
     "register mac: aclBlob: missing": 1,

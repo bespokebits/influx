@@ -8,7 +8,7 @@
 
 import { base64url, utf8 } from "./bytes.ts";
 import { attestationRequired, callerAttestation, challenge, note, rateLimited, register, type Options } from "./callers.ts";
-import { bodyBytes, error, json, jsonObject } from "./http.ts";
+import { bodyBytes, error, hasReadKey, json, jsonObject } from "./http.ts";
 import type { Kind, Namespace } from "./objects.ts";
 import { report, reports } from "./perf.ts";
 
@@ -32,6 +32,11 @@ export interface Env {
   MIN_BUNDLE_VERSION?: string;
   /** Secret: the DeviceCheck key for Apple's fraud metric, JSON {"keyId", "teamId", "p8"}; unset asks Apple nothing. */
   APP_ATTEST_KEY?: string;
+  /**
+   * Secret: the read key. Its holder may read the day's attestation events
+   * and the field performance reports; unset or "off", nobody may.
+   */
+  READ_KEY?: string;
   RATE_LIMITER: { limit(options: { key: string }): Promise<{ success: boolean }> };
   DAILY_COUNT: Namespace;
   CHALLENGES: Namespace;
@@ -130,10 +135,7 @@ async function aasa(request: Request, env: Env): Promise<Response> {
 }
 
 async function assertion(request: Request, env: Env, origin: string, options: Options): Promise<Response> {
-  const address = request.headers.get("CF-Connecting-IP") ?? "unknown";
-  if (!(await env.RATE_LIMITER.limit({ key: address })).success) {
-    return error(429, "rate_limited", { "Retry-After": "60" });
-  }
+  if (await rateLimited(request, env)) return error(429, "rate_limited", { "Retry-After": "60" });
   // The exact bytes, because an App Attest assertion signs them.
   const raw = await bodyBytes(request);
   const body = raw && jsonObject(raw);
@@ -219,11 +221,14 @@ const UNATTESTED_REASON =
   /^(?:unsupported|key-lost|register-paused|challenge-refused|register-refused|register-failed-other|(?:key|attest|assert|reassert)-failed-(?:dc\d|other))$/;
 
 /**
- * Today's count against the daily limit, for a volume alert, and how many
- * of those were attested, with the day's attestation events (challenges,
- * registrations, and refusals by the check that failed) to show whether
- * installs attest. It holds nothing secret, and reading it counts nothing.
- * Each read lists the day's counts, so it shares the per-address limit.
+ * Today's count against the daily limit, for a volume alert: anyone may read
+ * that much. With the read key it also says how many were attested, and
+ * gives the day's attestation events (challenges, registrations, and
+ * refusals by the check that failed), which show whether installs attest.
+ * Those stay behind the key: they name which check a refused request
+ * failed, which the fixed error codes keep from the caller, and with few
+ * installs they show when each one is in use. Reading counts nothing. Each
+ * read lists the day's counts, so it shares the per-address limit.
  */
 async function usage(request: Request, env: Env): Promise<Response> {
   if (request.method !== "GET") return error(405, "method_not_allowed", { Allow: "GET" });
@@ -237,7 +242,9 @@ async function usage(request: Request, env: Env): Promise<Response> {
     unattested: number;
     events: Record<string, number>;
   };
-  return json(200, { day, count, limit: limit > 0 ? limit : 0, attested, unattested, events }, { "Cache-Control": "no-store" });
+  const open = { day, count, limit: limit > 0 ? limit : 0 };
+  const detail = (await hasReadKey(request, env.READ_KEY)) ? { attested, unattested, events } : {};
+  return json(200, { ...open, ...detail }, { "Cache-Control": "no-store" });
 }
 
 /** Counts one more assertion today, of its kind; false once the day's limit is reached. */

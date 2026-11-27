@@ -6,7 +6,7 @@
 
 import { APPLE_ROOTS, ATTESTED_APPS, PREVIEW_APP, verifyAssertion, verifyAttestation, type Roots, type VerifiedAttestation } from "./attest.ts";
 import { base64url, fromBase64, refuse, Refusal, toBase64 } from "./bytes.ts";
-import { bodyBytes, error, json, jsonObject } from "./http.ts";
+import { bodyBytes, error, json, jsonObject, limiterKey } from "./http.ts";
 import type { Env } from "./index.ts";
 import { appAttestKey, exchangeReceipt, metricBand } from "./metric.ts";
 import { METRIC_RETRY_MS, REGISTRATION_CHECKS, type KeyRecord } from "./objects.ts";
@@ -79,8 +79,7 @@ const ATTESTED_APP_NAMES: Readonly<Record<string, string>> = {
 
 /** Whether the caller's address is over the shared per-minute limit. */
 export async function rateLimited(request: Request, env: Env): Promise<boolean> {
-  const address = request.headers.get("CF-Connecting-IP") ?? "unknown";
-  return !(await env.RATE_LIMITER.limit({ key: address })).success;
+  return !(await env.RATE_LIMITER.limit({ key: limiterKey(request.headers.get("CF-Connecting-IP")) })).success;
 }
 
 /** POST /oauth/challenge: a single-use challenge, good for five minutes. */

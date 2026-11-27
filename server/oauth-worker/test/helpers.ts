@@ -445,6 +445,10 @@ export async function makeAssertion(
 
 // The Worker's environment.
 
+/** The read key the tests' Workers have, and a request's headers that carry it. */
+export const READ_KEY = "a-read-key-for-the-tests-0123456789";
+export const READ = { headers: { Authorization: `Bearer ${READ_KEY}` } };
+
 /** Lets every other pending request run, as a real storage call can. */
 const yieldToOthers = () => new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -550,6 +554,7 @@ export async function attestEnv(overrides: Partial<Env> = {}) {
     // Tests start in phase 1 (ADR 0033), where attestation is optional; only
     // this exact value is.
     REQUIRE_ATTESTATION: "false",
+    READ_KEY,
     RATE_LIMITER: { limit: async () => ({ success: true }) },
     DAILY_COUNT: counts.binding,
     CHALLENGES: challenges.binding,
