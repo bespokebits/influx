@@ -19,6 +19,19 @@ name: publication
 # - The secret goes only to the scan step, and only for a pull request from
 #   this repository. A fork gets none (it could otherwise learn the terms by
 #   trial): it runs layer 1, and the log says so in one line.
+# - The secret is a secret of the `publication` environment, whose branch
+#   policy admits only the default branch. A repository secret can be read by
+#   a workflow that any pushed branch adds; this one can't, because every run
+#   that reaches the environment runs this file as it is on the default
+#   branch (pull_request_target, a push to main, or a manual run on main).
+#   What the environment does not stop: whoever can push a branch here can
+#   still open a pull request and learn from its result whether a word they
+#   already suspect is on the list. That is the check doing its job, telling
+#   an author before the merge that their change names something private,
+#   and it confirms a guess; it does not hand over the list. A fork gets no
+#   such answer.
+# - In the source repository, a run that should have the list and doesn't
+#   fails. Without that, an unset secret would quietly leave layer 1 alone.
 # - Least permissions: contents: read, and neither checkout keeps the token.
 # - The checker's own tests run the pull request's code, so they run in
 #   ci.yml (template-check), on pull_request, with no secrets.
@@ -43,6 +56,7 @@ jobs:
     name: publication
     runs-on: ${{ github.event.repository.private && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
     timeout-minutes: 10
+    environment: publication
     permissions:
       contents: read
     steps:
@@ -68,6 +82,8 @@ jobs:
           # Layer 2, one term per line, when the repository has the secret:
           # never for a fork's pull request. Output never prints a term.
           INFLUX_PUBLICATION_TERMS: ${{ (github.event_name != 'pull_request_target' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.INFLUX_PUBLICATION_TERMS || '' }}
+          # The source repository holds the list; a published copy doesn't.
+          PRIVATE: ${{ github.event.repository.private }}
           EVENT: ${{ github.event_name }}
           SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
@@ -77,6 +93,11 @@ jobs:
           AFTER: ${{ github.sha }}
         run: |
           set -euo pipefail
+          if [ "$PRIVATE" = true ] && [ -z "$INFLUX_PUBLICATION_TERMS" ] \
+              && { [ "$EVENT" != pull_request_target ] || [ "$SAME_REPO" = true ]; }; then
+            echo "::error::The publication environment has no INFLUX_PUBLICATION_TERMS, so the personal list can't be checked."
+            exit 1
+          fi
           # -I: no environment variables or working-directory imports.
           check=(python3 -I base/scripts/check-publication.py)
           if [ "$EVENT" = pull_request_target ]; then

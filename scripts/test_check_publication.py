@@ -501,7 +501,7 @@ class WorkflowScanTests(unittest.TestCase):
 
     def run_step(self, **env: str) -> subprocess.CompletedProcess[str]:
         full = {k: v for k, v in os.environ.items() if not k.startswith("INFLUX_PUBLICATION")}
-        full.update(HOME=str(self.work), EVENT="pull_request_target", SAME_REPO="true",
+        full.update(HOME=str(self.work), EVENT="pull_request_target", SAME_REPO="true", PRIVATE="true",
                     BASE_SHA=self.base_sha, PR_TITLE="A title", PR_BODY="- a body",
                     BEFORE="", AFTER="", INFLUX_PUBLICATION_TERMS=TERM)
         full.update(env)
@@ -533,6 +533,26 @@ class WorkflowScanTests(unittest.TestCase):
         self.assertIn("leak.md:2: layer 1 private-ipv4", result.stdout)
         notes = [l for l in result.stderr.splitlines() if "layer 1 only" in l or "personal list" in l]
         self.assertEqual(notes, ["check-publication: layer 1 only: a fork's pull request gets no secrets"])
+
+    def test_a_run_that_should_have_the_list_and_does_not_fails(self) -> None:
+        # In the source repository a missing list is an error, not layer 1 alone.
+        for event in ("pull_request_target", "push", "workflow_dispatch"):
+            with self.subTest(event=event):
+                result = self.run_step(EVENT=event, INFLUX_PUBLICATION_TERMS="")
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("has no INFLUX_PUBLICATION_TERMS", result.stdout)
+                self.assertNotIn("layer", result.stdout)
+        # A fork's pull request never has it, and is still scanned with layer 1.
+        fork = self.run_step(SAME_REPO="false", INFLUX_PUBLICATION_TERMS="")
+        self.assertIn("leak.md:2: layer 1 private-ipv4", fork.stdout)
+        # A published copy has no list to hold, and runs layer 1 as before.
+        copy = self.run_step(PRIVATE="false", INFLUX_PUBLICATION_TERMS="")
+        self.assertNotIn("has no INFLUX_PUBLICATION_TERMS", copy.stdout)
+        self.assertIn("leak.md:2: layer 1 private-ipv4", copy.stdout)
+
+    def test_the_secret_comes_from_an_environment(self) -> None:
+        text = WORKFLOW.read_text()
+        self.assertIn("    environment: publication\n", text.split("jobs:", 1)[1])
 
 
 if __name__ == "__main__":
