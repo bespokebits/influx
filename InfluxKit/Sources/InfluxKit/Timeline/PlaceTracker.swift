@@ -390,6 +390,8 @@ public final class PlaceTracker {
         if screen.go(toRow: index, to: .resolving) {
             if rows[index].mergeKey == pending.mergeKey {
                 note("follow: place \(pending.mergeKey) arrived, row \(index) of \(rows.count)")
+            } else if ReadingPosition.find(pending, in: rows)?.standing == .movedBack {
+                note("follow: place \(pending.mergeKey) moved back, row \(index) of \(rows.count) stands where it was")
             } else {
                 note("follow: place \(pending.mergeKey) not here yet, row \(index) of \(rows.count) stands in")
             }
@@ -431,9 +433,12 @@ public final class PlaceTracker {
 
     /// Whether the screen shows `place` where it should be now: its own
     /// row, at `index`, at the top of the screen, where nothing still to
-    /// arrive can come between them.
+    /// arrive can come between them. A place whose row moved back is shown
+    /// by the row where it was: its own row isn't on its way anywhere.
     private func shows(_ place: ReadingPlace, at index: Int, on screen: some PlaceScreen) -> Bool {
-        screen.rows[index].mergeKey == place.mergeKey && screen.shows(row: index)
+        guard screen.shows(row: index) else { return false }
+        if screen.rows[index].mergeKey == place.mergeKey { return true }
+        return ReadingPosition.find(place, in: screen.rows).map { $0.index == index && $0.standing == .movedBack } ?? false
     }
 
     /// Whichever of two places stands over the other, as the store would

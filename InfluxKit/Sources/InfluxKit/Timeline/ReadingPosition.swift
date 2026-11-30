@@ -33,6 +33,15 @@ public enum ReadingPosition {
         return marker.mergeKey.utf8.lexicographicallyPrecedes(row.mergeKey.utf8)
     }
 
+    /// Whether `row` comes before `other` in timeline order: by date, then
+    /// by merge key compared as UTF-8 bytes, as the store orders rows.
+    public static func comesBefore(_ row: TimelineRow, _ other: TimelineRow) -> Bool {
+        if row.sortDate != other.sortDate {
+            return row.sortDate < other.sortDate
+        }
+        return row.mergeKey.utf8.lexicographicallyPrecedes(other.mergeKey.utf8)
+    }
+
     /// The row a timeline opens with at the top of the screen: the reading
     /// place's, or else the first row after `marker`; nil for the newest
     /// rows, when there's neither or nothing after the marker.
@@ -45,12 +54,18 @@ public enum ReadingPosition {
 
     /// How a device's rows stand for a reading place.
     public enum Standing: Sendable, Hashable {
-        /// The place's own row is here.
+        /// The place's own row is here, where the place was set or later.
         case ownRow
+        /// The place's own row is here, but earlier than where the place
+        /// was set: sync moved it back since, or this device holds it
+        /// earlier than the device that set the place. The first row at or
+        /// after the place's date stands in, which is where the reader was.
+        case movedBack
         /// The row isn't here; the first row at or after its date stands in.
         case standIn
-        /// The row isn't here, and every row here is before its date: the
-        /// last row stands in, and the reader hasn't reached the place.
+        /// Every row here is before the place's date, and its own row isn't
+        /// here or is one of them: the last row stands in, and the reader
+        /// hasn't reached the place.
         case pastTheEnd
     }
 
@@ -58,9 +73,6 @@ public enum ReadingPosition {
     /// order, and how. Nil when there are no rows.
     public static func find(_ place: ReadingPlace, in rows: [TimelineRow]) -> (index: Int, standing: Standing)? {
         guard !rows.isEmpty else { return nil }
-        if let index = rows.firstIndex(where: { $0.mergeKey == place.mergeKey }) {
-            return (index, .ownRow)
-        }
         var low = 0
         var high = rows.count
         while low < high {
@@ -71,13 +83,24 @@ public enum ReadingPosition {
                 low = mid + 1
             }
         }
+        if let index = rows.firstIndex(where: { $0.mergeKey == place.mergeKey }) {
+            // A row that sits earlier than the place was set no longer says
+            // where the reader is. Sync moves a row when another device
+            // stored it first, by its own time, often half an hour or more
+            // back, among rows the reader has read (influx-dev #324). The
+            // place stays where it was: the rows after it are still the
+            // ones to read. When no row here reaches the place yet, it
+            // hasn't been reached, as for a row that isn't here.
+            guard rows[index].sortDate < place.sortDate else { return (index, .ownRow) }
+            if low < rows.count { return (low, .movedBack) }
+        }
         return low < rows.count ? (low, .standIn) : (rows.count - 1, .pastTheEnd)
     }
 
     /// The index of the row a reading place names in `rows`, which are in
-    /// timeline order: its own row, or, when this device doesn't have it,
-    /// the first row at or after its date, or the last row. Nil when there
-    /// are no rows.
+    /// timeline order: its own row, or, when this device doesn't have it or
+    /// has it earlier than where the place was set, the first row at or
+    /// after its date, or the last row. Nil when there are no rows.
     public static func row(at place: ReadingPlace, in rows: [TimelineRow]) -> Int? {
         find(place, in: rows)?.index
     }

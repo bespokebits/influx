@@ -119,3 +119,74 @@ private func row(_ key: String, at minutes: Double) -> TimelineRow {
         #expect(try await mac.storedPlace()?.mergeKey == simKey(32))
     }
 }
+
+/// Rows on the screen that sync moved stay where they are until they are
+/// off it (influx-dev #324).
+@Suite struct MovesOffScreen {
+    /// Eight rows a minute apart, with "c", "d" and "e" on the screen.
+    let rows = ["a", "b", "c", "d", "e", "f", "g", "h"].enumerated().map { row($1, at: Double($0)) }
+    var onScreen: [TimelineRow] { Array(rows[2..<5]) }
+
+    /// The store's rows once the rows in `moved` have gone to the minutes
+    /// given, in timeline order.
+    private func store(moving moved: [String: Double]) -> [TimelineRow] {
+        rows.map { shown in moved[shown.mergeKey].map { row(shown.mergeKey, at: $0) } ?? shown }
+            .sorted { ReadingPosition.comesBefore($0, $1) }
+    }
+
+    @Test func aRowOnTheScreenThatMovedStaysWhereItWas() {
+        let kept = HeldRow.keepingMovesOffScreen(store(moving: ["d": -30]), onScreen: onScreen)
+        #expect(kept.rows.map(\.mergeKey) == rows.map(\.mergeKey))
+        #expect(kept.rows == rows)
+        #expect(kept.kept == ["d"])
+    }
+
+    @Test func aRowOffTheScreenMovesAtOnce() {
+        let moved = store(moving: ["g": -30, "d": 90])
+        let kept = HeldRow.keepingMovesOffScreen(moved, onScreen: onScreen)
+        #expect(kept.rows.map(\.mergeKey) == ["g", "a", "b", "c", "d", "e", "f", "h"])
+        #expect(kept.kept == ["d"])
+    }
+
+    @Test func everyRowOnTheScreenThatMovedStays() {
+        // A refresh's late rows all on the screen, all moved up to their
+        // own times by the device that stored them first.
+        let moved = store(moving: ["c": -40, "d": -35, "e": -30])
+        let kept = HeldRow.keepingMovesOffScreen(moved, onScreen: onScreen)
+        #expect(kept.rows == rows)
+        #expect(Set(kept.kept) == ["c", "d", "e"])
+    }
+
+    @Test func aKeptRowGoesAmongRowsThatArrivedMeanwhile() {
+        var moved = store(moving: ["d": -30])
+        moved.append(row("d2", at: 3.5))
+        moved.sort { ReadingPosition.comesBefore($0, $1) }
+        let kept = HeldRow.keepingMovesOffScreen(moved, onScreen: onScreen)
+        #expect(kept.rows.map(\.mergeKey) == ["a", "b", "c", "d", "d2", "e", "f", "g", "h"])
+    }
+
+    @Test func aChangeInPlaceIsNotKept() {
+        var changed = rows
+        changed[3] = TimelineRow(
+            id: 2, kind: .post, mergeKey: "d", sourceID: "s", sourceTitle: "Source", colorIndex: 0,
+            authorName: "Ana Ruiz", authorHandle: "@ana", title: nil, body: "Edited", url: nil,
+            publishedAt: t0, sortDate: rows[3].sortDate, boostedBy: [], replyToHandle: nil,
+            linkCard: nil, media: [], quote: nil, isRead: false, viewer: nil, links: []
+        )
+        let kept = HeldRow.keepingMovesOffScreen(changed, onScreen: onScreen)
+        #expect(kept.rows == changed)
+        #expect(kept.kept.isEmpty)
+    }
+
+    @Test func aRowThatWentIsNotKept() {
+        let gone = rows.filter { $0.mergeKey != "d" }
+        let kept = HeldRow.keepingMovesOffScreen(gone, onScreen: onScreen)
+        #expect(kept.rows == gone)
+        #expect(kept.kept.isEmpty)
+    }
+
+    @Test func nothingOnTheScreenKeepsNothing() {
+        let moved = store(moving: ["d": -30])
+        #expect(HeldRow.keepingMovesOffScreen(moved, onScreen: []).rows == moved)
+    }
+}

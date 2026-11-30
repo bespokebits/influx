@@ -584,12 +584,14 @@ import Testing
 
 /// The row at the top of the reader's screen, mostly scrolled past, is one
 /// another device stored first and put far earlier. Sync moves it there.
-/// The screen stays on the rows that didn't move: it used to hold the row
-/// at the top wherever it went, which took the reader back to posts they
-/// had read hours before, and their next pause there became the place on
-/// every device (influx-dev #125).
+/// It used to go at once: holding it took the reader back to posts they
+/// had read hours before (influx-dev #125), and holding the rows that
+/// stayed instead jumped the screen when the whole screen moved, as a
+/// refresh's late rows do (influx-dev #324). Now it stays on the screen
+/// until the reader scrolls it off, and then moves with nothing on the
+/// screen moving.
 @MainActor
-@Test func aTopRowThatSyncMovesAwayLeavesTheReaderWhereTheyWere() async throws {
+@Test func aTopRowThatSyncMovesAwayStaysUntilTheReaderScrollsOn() async throws {
     let server = InMemorySyncServer()
     let mac = try InfluxStore.inMemory()
     try await SeedFeed.load(into: mac, count: 200)
@@ -617,15 +619,26 @@ import Testing
     let next = model.rows[index + 1].mergeKey
     surface.scroll(to: model.offsets[index] + model.geometries[index].height * 0.75)
     try await waitForPlace(next, in: phone)
-    let inset = model.offsets[index + 1] - surface.viewportTop
+    let top = surface.viewportTop
 
     try await SyncCoordinator(store: phone, server: server).sync()
-    try await waitFor { (model.index(of: "post:moved") ?? index) < 20 }
-    let nextIndex = try #require(model.index(of: next))
-    #expect(isNear(model.offsets[nextIndex] - surface.viewportTop, inset))
-    // Nothing was saved for it: the place is still the row they had reached.
+    let stored = try await phone.rows(inView: SavedView.allID)
+    try #require((stored.firstIndex { $0.mergeKey == "post:moved" } ?? index) < 20)
+    // The store has moved it; the screen hasn't.
     try await Task.sleep(for: .milliseconds(700))
+    #expect(model.index(of: "post:moved") == index)
+    #expect(isNear(surface.viewportTop, top))
+    // Nothing was saved for it: the place is still the row they had reached.
     #expect(try await phone.readingPlace(viewID: timeline.viewID)?.mergeKey == next)
+
+    // Scrolled off the screen, it moves, and the rows on the screen stay.
+    surface.scroll(to: top + surface.viewportHeight)
+    let reading = model.rows[model.row(at: surface.viewportTop)].mergeKey
+    let readingIndex = try #require(model.index(of: reading))
+    let inset = model.offsets[readingIndex] - surface.viewportTop
+    try await waitFor { (model.index(of: "post:moved") ?? index) < 20 }
+    let nowIndex = try #require(model.index(of: reading))
+    #expect(isNear(model.offsets[nowIndex] - surface.viewportTop, inset))
 }
 
 /// A timeline opens on its reading place, even with a marker elsewhere.

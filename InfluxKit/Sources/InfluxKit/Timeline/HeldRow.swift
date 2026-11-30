@@ -34,4 +34,53 @@ public enum HeldRow {
         let above = max(0, visible.lowerBound - reach)..<visible.lowerBound
         return above.last(where: stayed)
     }
+
+    /// The store's `rows` as the timeline shows them, with every row on the
+    /// screen that sync moved still where it was: the rows in `onScreen`,
+    /// as they were shown. `kept` names those rows. Everything else,
+    /// including a row on the screen whose content changed in place, is as
+    /// the store has it.
+    ///
+    /// A device that fetched a post late puts it below the reader's line
+    /// (ADR 0041). If another device stored the post first, by its own time,
+    /// that position wins once the two meet, and the row moves here, often
+    /// seconds after it came onto the screen (influx-dev #324). Moving a
+    /// row the reader is looking at takes it out from under them, and with
+    /// it whatever the screen was holding. So the move waits until the row
+    /// is off the screen, as a change of height on the screen does, and the
+    /// timeline asks again once the reader has scrolled.
+    public static func keepingMovesOffScreen(_ rows: [TimelineRow],
+                                             onScreen: [TimelineRow]) -> (rows: [TimelineRow], kept: [String]) {
+        guard !onScreen.isEmpty else { return (rows, []) }
+        var shown: [String: TimelineRow] = [:]
+        shown.reserveCapacity(onScreen.count)
+        for row in onScreen { shown[row.mergeKey] = row }
+        var kept: [TimelineRow] = []
+        var others: [TimelineRow] = []
+        others.reserveCapacity(rows.count)
+        for row in rows {
+            if let was = shown[row.mergeKey], was.sortDate != row.sortDate {
+                kept.append(was)
+            } else {
+                others.append(row)
+            }
+        }
+        guard !kept.isEmpty else { return (rows, []) }
+        for row in kept {
+            // After every row that comes before it, so the rows stay in
+            // timeline order.
+            var low = 0
+            var high = others.count
+            while low < high {
+                let mid = (low + high) / 2
+                if ReadingPosition.comesBefore(others[mid], row) {
+                    low = mid + 1
+                } else {
+                    high = mid
+                }
+            }
+            others.insert(row, at: low)
+        }
+        return (others, kept.map(\.mergeKey))
+    }
 }

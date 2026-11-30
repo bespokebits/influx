@@ -87,3 +87,60 @@ private func marker(_ key: String, at minutes: Double) -> LastReadMarker {
         #expect(!place("a", at: 1).isFurtherAlong(than: place("a", at: 1)))
     }
 }
+
+/// A place whose row sync moved back, since it was set, stays where it was
+/// (influx-dev #324).
+@Suite struct PlacesWhoseRowMovedBack {
+    /// "late" was put below the reader's line at minute 30, and has since
+    /// gone back to its own time, minute 0.5, where another device stored it
+    /// first.
+    let rows = [row("a", at: 0), row("late", at: 0.5), row("b", at: 10), row("c", at: 31), row("d", at: 40), row("e", at: 50)]
+
+    private func place(_ key: String, at minutes: Double) -> ReadingPlace {
+        ReadingPlace(viewID: ReadingPosition.allViewID, mergeKey: key, sortDate: t0.addingTimeInterval(minutes * 60), updatedAt: t0)
+    }
+
+    @Test func theRowNowWhereThePlaceWasStandsForIt() throws {
+        let found = try #require(ReadingPosition.find(place("late", at: 30), in: rows))
+        #expect(found.index == 3)
+        #expect(found.standing == .movedBack)
+        #expect(ReadingPosition.row(at: place("late", at: 30), in: rows) == 3)
+    }
+
+    @Test func aRowWhereThePlaceWasSetOrLaterStillStandsForIt() throws {
+        #expect(try #require(ReadingPosition.find(place("late", at: 0.5), in: rows)).standing == .ownRow)
+        // Set on a device that had it earlier: this one's later row is
+        // still the place's own.
+        let found = try #require(ReadingPosition.find(place("c", at: 20), in: rows))
+        #expect(found.index == 3)
+        #expect(found.standing == .ownRow)
+    }
+
+    /// Places sync and posts don't: a device that hasn't fetched up to the
+    /// place hasn't reached it, even with the place's own row further back.
+    @Test func aPlaceBeyondTheLastRowIsNotReachedThoughItsRowIsHere() throws {
+        let found = try #require(ReadingPosition.find(place("late", at: 60), in: rows))
+        #expect(found.index == 5)
+        #expect(found.standing == .pastTheEnd)
+    }
+
+    @Test func theTimelineOpensWhereThePlaceWasNotWhereItsRowWent() {
+        let read = marker("b", at: 10)
+        #expect(ReadingPosition.openingRow(in: rows, place: place("late", at: 30), marker: read) == 3)
+    }
+
+    @Test func theTrackerOpensThereAndCountsItShown() {
+        let tracker = PlaceTracker(viewID: ReadingPosition.allViewID)
+        tracker.begin(with: place("late", at: 30))
+        let screen = SimScreen(height: 2)
+        screen.rows = rows
+        tracker.open(on: screen, marker: marker("b", at: 10))
+        #expect(screen.top == 3)
+        #expect(tracker.unresolved == nil)
+        #expect(!tracker.waitsForPosts)
+        // Rows arriving later leave the screen where it is.
+        screen.replace(rows + [row("f", at: 60)])
+        tracker.rowsChanged(on: screen)
+        #expect(screen.topKey == "c")
+    }
+}

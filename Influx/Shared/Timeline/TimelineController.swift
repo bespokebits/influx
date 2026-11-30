@@ -9,7 +9,8 @@
 //   what the reader is looking at: they wait until scrolling stops, then go
 //   in with the top visible row held where it was on screen, in the same
 //   frame. A row that sync moved elsewhere isn't held: the next row that
-//   stayed is, so the screen never follows a row up the timeline.
+//   stayed is, so the screen never follows a row up the timeline. A row
+//   on screen that sync moved stays where it is until it's off screen.
 // - A row on screen never changes height. If its content changes
 //   in a way that would, such as a first boost adding a line, the change
 //   waits until the row is off screen.
@@ -767,8 +768,15 @@ final class TimelineController {
         }
         prepared = nil
         let fillsOpeningWindow = showsOpeningWindow
+        // The store's rows, before rows on screen that sync moved are kept
+        // where they are: what a retry starts from once the reader scrolls.
+        let storeRows = rows
+        let keepsMoves = keepMovesOffScreen(&rows)
         let diff = TimelineDiff(from: model.rows, to: rows)
-        guard !diff.isEmpty else { return }
+        guard !diff.isEmpty else {
+            if keepsMoves { heldBack = storeRows }
+            return
+        }
         let jobs = (diff.inserted + diff.changed).map { rows[$0] }
         let laidOut: [RowGeometry]
         if let ahead, jobs.count == rows.count {
@@ -781,15 +789,23 @@ final class TimelineController {
         }
         if !jobs.isEmpty { LaunchClock.mark("laid out") }
         guard environment == laidOutEnvironment, let surface else {
-            if latest == nil { latest = rows }
+            if latest == nil { latest = storeRows }
             return
         }
         var newGeometry: [String: RowGeometry] = [:]
         for (row, geometry) in zip(jobs, laidOut) { newGeometry[row.mergeKey] = geometry }
+        // The reader may have scrolled while rows were laid out. A row sync
+        // moved that has come on screen since waits for the retry, which
+        // keeps it where it is.
+        if didInitialScroll, movedRowCameOnScreen(rows) {
+            heldBack = storeRows
+            scheduleRetry()
+            return
+        }
         // Moving rows above the viewport mid-scroll would mean setting the
         // offset to hold the reader's place, which stops a fling.
         if surface.isScrolling, movesRowsAboveViewport(diff, newGeometry: newGeometry) {
-            heldBack = rows
+            heldBack = storeRows
             scheduleRetry()
             return
         }
@@ -864,7 +880,32 @@ final class TimelineController {
         updateUnread(now: true)
         prefetch()
         // Retried from `scrolled()` once the reader scrolls and pauses.
-        heldBack = didHoldBack ? rows : nil
+        heldBack = didHoldBack || keepsMoves ? storeRows : nil
+    }
+
+    /// Rows on screen that sync moved, kept where they are.
+    private var keptMoves: Set<String> = []
+
+    /// Keeps every row on the screen that sync moved where it is, until it
+    /// is off the screen (`HeldRow.keepingMovesOffScreen`): two devices
+    /// settling where a late post sits moved rows out from under the
+    /// reader, seconds after a refresh put them on the screen
+    /// (influx-dev #324). Returns whether it kept any; the move is tried
+    /// again once the reader has scrolled.
+    private func keepMovesOffScreen(_ rows: inout [TimelineRow]) -> Bool {
+        guard didInitialScroll, let surface, model.count > 0 else {
+            keptMoves = []
+            return false
+        }
+        let onScreen = model.rows(in: surface.viewportTop, height: surface.viewportHeight).map { model.rows[$0] }
+        let kept = HeldRow.keepingMovesOffScreen(rows, onScreen: onScreen)
+        let keys = Set(kept.kept)
+        if !keys.subtracting(keptMoves).isEmpty {
+            note("hold: \(keys.count) row(s) on screen moved by sync stay until off screen: \(kept.kept.prefix(3).joined(separator: ", "))")
+        }
+        keptMoves = keys
+        rows = kept.rows
+        return !keys.isEmpty
     }
 
     // MARK: - Position
@@ -1415,6 +1456,17 @@ final class TimelineController {
             self.heldBack = nil
             if self.latest == nil { self.latest = rows }
             await self.update()
+        }
+    }
+
+    /// Whether a row on screen now has a new place in `rows` that wasn't
+    /// kept when `rows` was worked out.
+    private func movedRowCameOnScreen(_ rows: [TimelineRow]) -> Bool {
+        let visible = visibleKeys()
+        guard !visible.isEmpty else { return false }
+        return rows.contains { row in
+            guard visible.contains(row.mergeKey), let index = model.index(of: row.mergeKey) else { return false }
+            return model.rows[index].sortDate != row.sortDate
         }
     }
 
