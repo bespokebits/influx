@@ -555,6 +555,31 @@ func aPassiveMoveBeforeTheSaveKeepsTheLastReaderPosition(find: Bool) async throw
 /// brought the shared place. Opening logic ran before the old rows expired.
 @MainActor
 @Suite struct TimelineRefillTests {
+    @Test(arguments: [false, true])
+    func anElasticPullWithoutReadingAnotherPostDoesNotPublishAPlace(empty: Bool) async throws {
+        let (timeline, surface, store) = try await openTimeline()
+        defer { timeline.stop() }
+        if empty {
+            try await store.save(sources: [], removing: SeedFeed.sources.map(\.id))
+            try await waitFor { timeline.model.count == 0 }
+        }
+        let edge = max(0, timeline.model.totalHeight - surface.viewportHeight)
+        surface.isReaderInput = true
+        surface.viewportTop = edge + 240
+        timeline.scrolled()
+        surface.isReaderInput = false
+        if empty {
+            surface.viewportTop = 0
+            timeline.scrolled()
+            try await SeedFeed.load(into: store, count: 200)
+            try await waitFor { timeline.model.count > 0 }
+        }
+        // The phone can lock while the collection is still stretched.
+        await timeline.saveForLeaving()
+        #expect(try await store.readingPlace(viewID: timeline.viewID) == nil)
+        #expect(try await store.lastReadMarker(viewID: timeline.viewID) == nil)
+    }
+
     @Test(arguments: [true, false])
     func aWheelNotchDuringARemoteFollowCanAdvanceButCannotRewindAnUnseenPlace(advances: Bool) async throws {
         let (timeline, surface, store) = try await openTimeline()

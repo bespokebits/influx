@@ -1479,11 +1479,12 @@ final class TimelineController {
     /// marker back.
     private func noteWhoMoved() {
         guard let surface else { return }
-        let previousTop = lastViewportTop
-        lastViewportTop = surface.viewportTop
+        let previousOffset = lastViewportTop
+        let offset = surface.viewportTop
+        lastViewportTop = offset
         guard !isPlacing else { return }
         if let target = animatingTo, !surface.isScrolling {
-            if abs(surface.viewportTop - target) < 1 {
+            if abs(offset - target) < 1 {
                 animatingTo = nil
                 tracker.noteSeen(on: Screen(timeline: self, surface: surface))
             }
@@ -1496,13 +1497,20 @@ final class TimelineController {
         // Any scroll that reaches the timeline under the "Syncing in
         // Progress" screen, by whatever input, isn't the reader's move: the
         // place on its way from another device still gets followed.
-        guard surface.isReaderInput, !SyncingGate.holdsTimeline,
-              previousTop != surface.viewportTop else { return }
-        rememberReaderTop(surface.viewportTop)
+        guard didInitialScroll, model.count > 0, surface.isReaderInput, !SyncingGate.holdsTimeline else { return }
+        // Pull-to-refresh and elastic edges can move the collection while
+        // the same posts remain visible. Only movement within the content
+        // can become a reading position or mark another post read.
+        let bottom = model.totalHeight - surface.viewportHeight
+        guard bottom > 0 else { return }
+        let top = min(bottom, max(0, offset))
+        let previousTop = previousOffset.map { min(bottom, max(0, $0)) }
+        guard previousTop != top else { return }
+        rememberReaderTop(top)
         tracker.readerScrolled(at: Date(), on: Screen(timeline: self, surface: surface))
         // Scrolling on from a Find result: here is where they are now.
         offersReturn = false
-        let readingOn = previousTop.map { surface.viewportTop > $0 } ?? false
+        let readingOn = previousTop.map { top > $0 } ?? false
         guard let row = rowScrolledPast(readingOn: readingOn) else { return }
         let scrolledPast = LastReadMarker(viewID: viewID, sortDate: row.sortDate, mergeKey: row.mergeKey, updatedAt: Date())
         if readingOn {
