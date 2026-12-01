@@ -242,7 +242,8 @@ struct RootView: View {
         #if os(iOS)
         // Under Find's bar and its matches or veil, the timeline can't be
         // reached by VoiceOver either.
-        TimelineScreen(app: app, viewID: app.views.selectedID, jumps: jumps, items: items, isCovered: find.isPresented)
+        TimelineScreen(app: app, viewID: app.views.selectedID, jumps: jumps, items: items,
+                       isCovered: find.isPresented, syncHoldsScrolling: app.syncingGate?.isShowing == true)
         #else
         TimelineScreen(app: app, viewID: app.views.selectedID, jumps: jumps, items: items)
         #endif

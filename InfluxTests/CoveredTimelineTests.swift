@@ -22,4 +22,27 @@ import UIKit
     TimelineScreen(app: app, viewID: "all", jumps: jumps, items: items).apply(to: controller)
     #expect(!controller.view.accessibilityElementsHidden)
 }
+
+@MainActor
+@Test func theSyncCoverStopsReaderScrollingUntilTheRestoredTimelineIsVisible() throws {
+    let app = AppModel.sample(count: 20)
+    let jumps = TimelineJumps()
+    let items = TimelineItems()
+    let controller = TimelineViewController(app: app, viewID: "all", jumps: jumps, items: items)
+    defer { controller.tearDown() }
+    let collection = try #require(controller.view.subviews.compactMap { $0 as? UICollectionView }.first)
+    let open = TimelineScreen(app: app, viewID: "all", jumps: jumps, items: items)
+    var covered = open
+    covered.syncHoldsScrolling = true
+    covered.apply(to: controller)
+    #expect(!collection.isScrollEnabled)
+    // A covered timeline must still be able to restore its place.
+    collection.contentSize = CGSize(width: 400, height: 8_000)
+    collection.setContentOffset(CGPoint(x: 0, y: 640), animated: false)
+    covered.apply(to: controller)
+    #expect(collection.contentOffset.y == 640)
+    open.apply(to: controller)
+    #expect(collection.isScrollEnabled)
+    #expect(collection.contentOffset.y == 640)
+}
 #endif

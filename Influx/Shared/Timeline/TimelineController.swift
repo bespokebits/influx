@@ -126,6 +126,17 @@ final class TimelineController {
                 guard timeline.isOpen, let stored else { continue }
                 guard timeline.didInitialScroll, !timeline.isUpdating,
                       timeline.tracker.hasPresented(stored) else { return false }
+                if timeline.tracker.unresolved?.identity == stored.identity {
+                    // A follow that started before the app went away may
+                    // have stopped between posts. Finish it under the cover.
+                    guard let surface = timeline.surface, !surface.isScrolling, !timeline.tracker.moved,
+                          let index = ReadingPosition.row(at: stored, in: timeline.model.rows) else { return false }
+                    let top = max(0, min(timeline.model.offsets[index], timeline.model.totalHeight - surface.viewportHeight))
+                    if abs(surface.viewportTop - top) > 1 {
+                        timeline.resolvePlace()
+                        guard abs(surface.viewportTop - top) <= 1 else { return false }
+                    }
+                }
             } catch {
                 return false
             }
@@ -1318,7 +1329,7 @@ final class TimelineController {
             placeDuringSnapshot = stored
             return
         }
-        guard didInitialScroll, let surface, model.count > 0 else {
+        guard didInitialScroll, let surface else {
             // Not open yet: open on it instead.
             tracker.arrivedBeforeOpening(stored)
             return

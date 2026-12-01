@@ -182,8 +182,8 @@ final class Sync {
     /// wake, when the network may take a moment to return.
     func cameBack(after away: Duration, waitingForNetwork: Bool = false, fromBackground: Bool = false) {
         if fromBackground {
-            // A phone can be suspended even during a quick switch to the Mac.
-            gate.show()
+            // The first fetch after unlocking can beat the radio back online.
+            gate.show(waitingForNetwork: true)
         } else {
             gate.cameBack(after: away, waitingForNetwork: waitingForNetwork)
         }

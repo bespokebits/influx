@@ -14,6 +14,7 @@ struct TimelineScreen: UIViewControllerRepresentable {
     /// are then hidden from VoiceOver, which could otherwise reach and
     /// act on rows nobody can see.
     var isCovered = false
+    var syncHoldsScrolling = false
 
     func makeUIViewController(context: Context) -> TimelineViewController {
         TimelineViewController(app: app, viewID: viewID, jumps: jumps, items: items)
@@ -25,6 +26,7 @@ struct TimelineScreen: UIViewControllerRepresentable {
 
     /// Brings a timeline in line with what this screen says of it.
     func apply(to controller: TimelineViewController) {
+        controller.holdScrollingForSync(syncHoldsScrolling)
         if controller.view.accessibilityElementsHidden != isCovered {
             controller.view.accessibilityElementsHidden = isCovered
         }

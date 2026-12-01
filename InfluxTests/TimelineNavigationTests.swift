@@ -551,6 +551,46 @@ func aPassiveMoveBeforeTheSaveKeepsTheLastReaderPosition(find: Bool) async throw
     #expect(try await store.lastReadMarker(viewID: timeline.viewID)?.mergeKey == model.rows[read - 1].mergeKey)
 }
 
+/// A library can age out between visits and refill after sync has already
+/// brought the shared place. Opening logic ran before the old rows expired.
+@MainActor
+@Suite struct TimelineRefillTests {
+    @Test func aReturnFinishesAnInterruptedFollowBeforeReportingThePlacePresented() async throws {
+        let (timeline, surface, store) = try await openTimeline()
+        defer { timeline.stop() }
+        let model = timeline.model
+        let middle = model.count / 2
+        surface.scroll(to: model.offsets[middle])
+        await timeline.saveForLeaving()
+        surface.animationsLand = false
+        let ahead = model.rows[middle + 1]
+        try await store.moveReadingPlace(viewID: timeline.viewID, to: (ahead.sortDate, ahead.mergeKey))
+        try await waitFor { surface.pendingAnimation != nil }
+        #expect(isNear(surface.viewportTop, model.offsets[middle]))
+        #expect(await TimelineController.placesPresented(in: store))
+        #expect(surface.pendingAnimation == nil)
+        #expect(isNear(surface.viewportTop, model.offsets[middle + 1]))
+    }
+
+    @Test func aPlaceArrivingWhileAnOpenTimelineIsEmptyIsShownWhenItRefills() async throws {
+        let (timeline, surface, store) = try await openTimeline()
+        defer { timeline.stop() }
+        let target = timeline.model.rows[timeline.model.count / 3]
+        try await store.save(sources: [], removing: SeedFeed.sources.map(\.id))
+        try #require(try await store.rows(inView: timeline.viewID).isEmpty)
+        try await waitFor { timeline.model.count == 0 }
+        try await store.moveReadingPlace(viewID: timeline.viewID, to: (target.sortDate, target.mergeKey))
+        try await waitFor { timeline.placeKey == target.mergeKey }
+        #expect(await !TimelineController.placesPresented(in: store))
+        try await SeedFeed.load(into: store, count: 200)
+        let restored = try await index(of: target.mergeKey, in: timeline)
+        // The first refilled snapshot must already show the place. A
+        // later idle scroll callback would move a screen the reader saw.
+        #expect(isNear(surface.viewportTop, timeline.model.offsets[restored]))
+        #expect(await TimelineController.placesPresented(in: store))
+    }
+}
+
 /// Resting a finger on the phone while the Mac sends an earlier place
 /// must not publish the phone's scroll offset as a new forward move.
 @MainActor

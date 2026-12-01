@@ -1,6 +1,7 @@
 // The "Syncing in Progress" screen: when it covers the timeline, when it
 // lifts, and which animation it shows (influx-dev #106).
 import Foundation
+import InfluxKit
 import Testing
 @testable import Influx
 
@@ -137,6 +138,16 @@ import Testing
         try await Task.sleep(for: .milliseconds(100))
         #expect(!gate.isShowing)
         #expect(gate.lifted == .synced)
+    }
+
+    @Test func returningFromBackgroundKeepsTheCoverThroughATransientOfflineResponse() throws {
+        let sync = Sync(store: try InfluxStore.inMemory(), containerID: "test")
+        sync.cameBack(after: .seconds(2), fromBackground: true)
+        sync.gate.syncFinished(.failed(SyncStatus.offlineMessage))
+        #expect(sync.gate.isShowing)
+        sync.gate.placesPresented = nil
+        sync.gate.fetched(began: .now)
+        #expect(sync.gate.lifted == .synced)
     }
 
     @Test func liftsAtOnceOfflineOnThisDevicesPlace() {

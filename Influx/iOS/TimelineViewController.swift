@@ -121,6 +121,15 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
         placeRefreshIndicator()
     }
 
+    /// An overlay intercepts new touches. Stop a fling that began before
+    /// the return as well, so it cannot carry the restored row away.
+    func holdScrollingForSync(_ held: Bool) {
+        loadViewIfNeeded()
+        guard collectionView.isScrollEnabled == held else { return }
+        if held { collectionView.stopScrollingAndZooming() }
+        collectionView.isScrollEnabled = !held
+    }
+
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         timeline.scrolled()
         showPullProgress()

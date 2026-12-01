@@ -338,6 +338,13 @@ public final class PlaceTracker {
             return .ignored
         }
         place = stored
+        if screen.rows.isEmpty, !moved {
+            // This timeline has opened before. It needs to follow when
+            // replacement rows arrive, even if a gesture is ending now.
+            unresolved = stored
+            waitsForPosts = true
+            return .stayed
+        }
         guard !screen.isScrolling, !moved else {
             note("no follow: place \(stored.mergeKey), scrolling \(screen.isScrolling), moved \(moved)")
             // A real move is weighed at the pause. A stationary touch
