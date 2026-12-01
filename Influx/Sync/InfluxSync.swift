@@ -27,7 +27,7 @@ public typealias NextBatch = @Sendable @convention(block) (Int) -> NSData?
 /// framework mustn't move its place in the server's changes past it.
 public typealias DidChange = @Sendable @convention(block) (NSData) -> Bool
 /// Hands the app the engine's state to keep, and asks for it at startup.
-public typealias SaveState = @Sendable @convention(block) (NSData) -> Void
+public typealias SaveState = @Sendable @convention(block) (NSData) -> Bool
 /// A direct read requested at this time reached iCloud and was committed.
 public typealias Fetched = @Sendable @convention(block) (Double) -> Void
 /// Tells the app a sync pass (one `influx_sync_now`, or the first one at
@@ -121,6 +121,7 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
     }
 
     private let zoneID: CKRecordZone.ID
+    private let tokenKey: String
     private let nextBatch: NextBatch
     private let didChange: DidChange
     private let saveState: SaveState
@@ -144,9 +145,9 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
         var next: [FetchCompletion] = []
     }
     private let directFetch = OSAllocatedUnfairLock(initialState: DirectFetch())
-    /// Fetches from the engine the app couldn't keep, delivered again at
-    /// the next sync: the engine has already moved past them.
-    private let undelivered = OSAllocatedUnfairLock<[Report]>(initialState: [])
+    /// Serializes the app's short database transactions with durable checkpoints.
+    private let deliveryQueue = DispatchQueue(label: "dev.bespokebits.influx.sync-delivery")
+    private var delivery = SyncDelivery<Report>()
     /// The version of each record last handed to CloudKit, so a save it
     /// confirms clears that version and no later one (the app keeps a
     /// record pending until the version it sent is confirmed).
@@ -156,6 +157,8 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
           nextBatch: @escaping NextBatch, didChange: @escaping DidChange, saveState: @escaping SaveState,
           finished: @escaping Finished, fetched: @escaping Fetched) {
         self.zoneID = CKRecordZone.ID(zoneName: zone, ownerName: CKCurrentUserDefaultName)
+        // Refetch once on upgrade to recover records skipped before all encrypted fields were available.
+        tokenKey = "FluxSyncZoneToken.v3.\(container).\(zone)"
         self.nextBatch = nextBatch
         self.didChange = didChange
         self.saveState = saveState
@@ -194,11 +197,11 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
     /// by side. Tells the app when all three are done, and the first thing
     /// that failed.
     func syncNow() {
-        queuePendingWork()
         guard let syncEngine else { return }
-        retryUndelivered()
-        let finished = finished
         let firstFailure = reportedFailures.withLock { $0.next }
+        _ = deliver(nil, fromEngine: false)
+        queuePendingWork()
+        let finished = finished
         let began = Date().timeIntervalSince1970
         Task {
             async let direct: String? = withCheckedContinuation { done in
@@ -230,11 +233,6 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
 
     // MARK: Fetching without waiting for a push
 
-    /// The zone's change token from the last direct fetch.
-    /// Renamed when a Influx needs every record fetched once more: v2, so a
-    /// device compares each position by when it was placed.
-    private static let tokenKey = "FluxSyncZoneToken.v2"
-
     /// Fetches the zone's changes since the last direct fetch, without the
     /// engine. `CKSyncEngine.fetchChanges()` only reaches the server when a
     /// push has told it something changed (or, now and then, at launch and
@@ -260,13 +258,16 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
     }
 
     private func startDirectFetch() {
-        let token = UserDefaults.standard.data(forKey: Self.tokenKey).flatMap {
+        let (generation, data) = deliveryQueue.sync {
+            (delivery.generation, UserDefaults.standard.data(forKey: tokenKey))
+        }
+        let token = data.flatMap {
             try? NSKeyedUnarchiver.unarchivedObject(ofClass: CKServerChangeToken.self, from: $0)
         }
-        fetchZone(since: token, retried: false)
+        fetchZone(since: token, generation: generation, retried: false)
     }
 
-    private func fetchZone(since token: CKServerChangeToken?, retried: Bool) {
+    private func fetchZone(since token: CKServerChangeToken?, generation: UInt64, retried: Bool) {
         let zoneID = zoneID
         let found = OSAllocatedUnfairLock(initialState: Report())
         // Kept archived: the token type isn't Sendable.
@@ -295,16 +296,18 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
                 tags[name] = nil
                 return true
             }
-            guard !own, let fetched = Self.fetched(record) else { return }
+            guard !own else { return }
+            guard let fetched = Self.fetched(record) else {
+                missed.withLock { $0 += 1 }
+                return
+            }
             found.withLock { $0.fetched.append(fetched) }
         }
         operation.recordWithIDWasDeletedBlock = { id, _ in
             found.withLock { $0.removed.append(id.recordName) }
         }
-        operation.recordZoneChangeTokensUpdatedBlock = { _, token, _ in
-            let data = token.flatMap { try? NSKeyedArchiver.archivedData(withRootObject: $0, requiringSecureCoding: true) }
-            if let data { latest.withLock { $0 = data } }
-        }
+        // A page token can arrive before the zone finishes. Only the
+        // completed zone can satisfy a reader's return to this timeline.
         operation.recordZoneFetchResultBlock = { _, result in
             if case .success(let done) = result,
                let data = try? NSKeyedArchiver.archivedData(withRootObject: done.serverChangeToken, requiringSecureCoding: true) {
@@ -322,24 +325,37 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
                 // The app has stored them when this returns, so the token
                 // only moves past records that are kept. If they weren't,
                 // the next fetch asks for them again.
-                let complete = self.deliver(report) && missed.withLock({ $0 }) == 0
-                if complete, let data = latest.withLock({ $0 }) {
-                    UserDefaults.standard.set(data, forKey: Self.tokenKey)
+                let complete = self.deliveryQueue.sync {
+                    guard self.delivery.generation == generation,
+                          self.apply(report, fromEngine: false),
+                          missed.withLock({ $0 }) == 0,
+                          let data = latest.withLock({ $0 }) else { return false }
+                    UserDefaults.standard.set(data, forKey: self.tokenKey)
+                    return true
                 }
+                if !report.isEmpty { self.queuePendingWork() }
                 self.finishDirectFetch(complete ? nil : "Some changes didn't arrive")
             case .failure(let error):
                 let code = (error as? CKError)?.code
                 let partial = (error as? CKError)?.partialErrorsByItemID?.values.compactMap { ($0 as? CKError)?.code } ?? []
                 if !retried, code == .changeTokenExpired || partial.contains(.changeTokenExpired) {
                     // Start over from the beginning of the zone.
-                    UserDefaults.standard.removeObject(forKey: Self.tokenKey)
-                    self.fetchZone(since: nil, retried: true)
+                    let current = self.deliveryQueue.sync {
+                        guard self.delivery.generation == generation else { return false }
+                        UserDefaults.standard.removeObject(forKey: self.tokenKey)
+                        return true
+                    }
+                    guard current else { return self.finishDirectFetch("The iCloud account or zone changed") }
+                    self.fetchZone(since: nil, generation: generation, retried: true)
                     return
                 }
                 if code == .zoneNotFound || partial.contains(.zoneNotFound) {
                     // No device has created the zone yet: nothing to fetch.
                     note("fetched directly: no zone yet")
-                    self.finishDirectFetch(nil)
+                    let current = self.deliveryQueue.sync {
+                        self.delivery.generation == generation && self.apply(nil, fromEngine: false)
+                    }
+                    self.finishDirectFetch(current ? nil : "The iCloud account or zone changed")
                 } else {
                     note("direct fetch failed: \(Self.describe(error))", error: true)
                     self.finishDirectFetch(Self.describe(error))
@@ -359,11 +375,6 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
         }
         for done in finished { done(failure) }
         if again { startDirectFetch() }
-    }
-
-    /// Forgets the direct fetch's place, as when the account changes.
-    private static func forgetFetchToken() {
-        UserDefaults.standard.removeObject(forKey: tokenKey)
     }
 
     /// Tells the engine which records have local changes, so it asks for
@@ -408,7 +419,10 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
         switch event {
         case .stateUpdate(let update):
             if let data = Self.serialized(update.stateSerialization) {
-                saveState(data)
+                let checkpoint = data as Data
+                deliveryQueue.sync {
+                    delivery.saveCheckpoint(checkpoint) { saveState($0 as NSData) }
+                }
             }
 
         case .sentRecordZoneChanges(let sent):
@@ -439,7 +453,7 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
                     noteFailure(Self.describe(failed.value))
                 }
             }
-            deliver(report)
+            deliver(report, fromEngine: true)
 
         case .fetchedRecordZoneChanges(let changes):
             note("fetched \(changes.modifications.count) records, \(changes.deletions.count) deletions")
@@ -456,19 +470,14 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
                 report.fetched.append(fetched)
             }
             report.removed = changes.deletions.map(\.recordID.recordName)
-            let fetched = report
-            if !deliver(fetched) {
-                note("app couldn't keep \(fetched.fetched.count) fetched records; retrying at the next sync", error: true)
-                undelivered.withLock { $0.append(fetched) }
-            }
+            deliver(report, fromEngine: true)
 
         case .fetchedDatabaseChanges(let changes):
             note("fetched database changes: zones \(changes.modifications.map(\.zoneID.zoneName)), deleted \(changes.deletions.map(\.zoneID.zoneName))")
             // The zone went: on this device's own doing or another's, sync
             // starts over, and the app uploads everything again.
             if changes.deletions.contains(where: { $0.zoneID == zoneID }) {
-                Self.forgetFetchToken()
-                deliver(Report(wasReset: true))
+                deliver(Report(wasReset: true), fromEngine: true)
             }
 
         case .accountChange(let change):
@@ -477,8 +486,7 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
             case .signIn, .switchAccounts, .signOut:
                 // Another iCloud account, or none: nothing kept about the
                 // old one applies.
-                Self.forgetFetchToken()
-                deliver(Report(wasReset: true))
+                deliver(Report(wasReset: true), fromEngine: true)
             @unknown default:
                 break
             }
@@ -548,26 +556,29 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
         return String(describing: error)
     }
 
-    /// Hands `report` to the app; returns whether the app kept it.
+    /// A pass can retry earlier writes even if iCloud sent nothing this time.
     @discardableResult
-    private func deliver(_ report: Report) -> Bool {
-        guard !report.isEmpty, let data = try? JSONEncoder().encode(report) else { return true }
-        let kept = didChange(data as NSData)
-        queuePendingWork()
+    private func deliver(_ report: Report?, fromEngine: Bool) -> Bool {
+        let kept = deliveryQueue.sync {
+            if report?.wasReset == true {
+                delivery.reset()
+                UserDefaults.standard.removeObject(forKey: tokenKey)
+                savedTags.withLock { $0.removeAll() }
+                sentVersions.withLock { $0.removeAll() }
+            }
+            return apply(report, fromEngine: fromEngine)
+        }
+        if !kept { noteFailure("Could not store iCloud changes") }
+        if let report, !report.isEmpty { queuePendingWork() }
         return kept
     }
 
-    /// Delivers the engine's fetches the app couldn't keep before. The
-    /// merges don't mind a record twice, so ones a later fetch also brought
-    /// do no harm.
-    private func retryUndelivered() {
-        let reports = undelivered.withLock { reports in
-            defer { reports = [] }
-            return reports
-        }
-        let failed = reports.filter { !deliver($0) }
-        guard !failed.isEmpty else { return }
-        undelivered.withLock { $0.insert(contentsOf: failed, at: 0) }
+    /// Called on the delivery queue so a direct token can commit in the same turn.
+    private func apply(_ report: Report?, fromEngine: Bool) -> Bool {
+        delivery.receive(report?.isEmpty == true ? nil : report, fromEngine: fromEngine, apply: { report in
+            guard let data = try? JSONEncoder().encode(report) else { return false }
+            return didChange(data as NSData)
+        }, save: { saveState($0 as NSData) })
     }
 
     // MARK: CKRecord and the app's JSON

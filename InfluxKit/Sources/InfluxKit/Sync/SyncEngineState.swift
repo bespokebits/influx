@@ -55,9 +55,18 @@ extension InfluxStore {
 
     /// Saves the sync engine's state, as the state for `container`.
     public func saveSyncEngineState(_ data: Data, for container: String) async throws {
+        try await writer.write { db in try Self.writeEngineState(data, for: container, db) }
+    }
+
+    fileprivate static func writeEngineState(_ data: Data, for container: String, _ db: Database) throws {
         let row = try SavedSyncEngineState(influxContainer: container, influxEngineState: data).encoded()
-        try await writer.write { db in
-            try db.execute(sql: "INSERT OR REPLACE INTO syncEngineState (id, data) VALUES (1, ?)", arguments: [row])
-        }
+        try db.execute(sql: "INSERT OR REPLACE INTO syncEngineState (id, data) VALUES (1, ?)", arguments: [row])
+    }
+}
+
+extension InfluxStore.BlockingSync {
+    /// Finish this checkpoint on the delegate's thread before the engine delivers the next event.
+    public func saveSyncEngineState(_ data: Data, for container: String) throws {
+        try writer.write { db in try InfluxStore.writeEngineState(data, for: container, db) }
     }
 }

@@ -938,6 +938,30 @@ private struct Pair {
         #expect(try store.blocking.pendingBatch(limit: 0).isEmpty)
     }
 
+    @Test func interruptedReportKeepsTheReadingPlacePendingUntilTheWholeReportCommits() async throws {
+        let store = try InfluxStore.inMemory()
+        try await store.moveReadingPlace(viewID: "all", to: (t0, "post:here"))
+        let outgoing = try #require(try store.blocking.pendingBatch(limit: 1).first?.record)
+        let ack = SavedSyncRecord(name: outgoing.record.name, version: outgoing.version, systemFields: Data([1]))
+        let unknown = UnknownSyncRecord(name: "Future.1", type: "Future", key: "1", payload: Data(), systemFields: Data())
+        try await store.writer.write { db in
+            try db.execute(sql: """
+                CREATE TEMP TRIGGER interruptReport BEFORE INSERT ON unreadSyncRecord
+                BEGIN SELECT RAISE(ABORT, 'interrupted report'); END
+                """)
+        }
+        func deliver() throws -> SyncMergeResult {
+            try store.blocking.applySyncReport(saved: [ack], deleted: [], missing: [], fetched: [],
+                                               unknown: [unknown], removed: [])
+        }
+        #expect(throws: DatabaseError.self) { try deliver() }
+        #expect(try store.blocking.pendingBatch(limit: 1).first?.record == outgoing)
+
+        try await store.writer.write { db in try db.execute(sql: "DROP TRIGGER interruptReport") }
+        #expect(try deliver().unread == 1)
+        #expect(try store.blocking.pendingBatch(limit: 1).isEmpty)
+    }
+
     @Test func theBlockingBatchHoldsWhatTheAsyncCallsSend() async throws {
         let store = try InfluxStore.inMemory()
         try await store.save(sources: [rss, mastodon])

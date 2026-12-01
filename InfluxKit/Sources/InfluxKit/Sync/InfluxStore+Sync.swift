@@ -1051,6 +1051,18 @@ extension InfluxStore {
             try writer.write { db in try SyncWork.merge(records, unknown: unknown, deletions: deletions, db, at: now) }
         }
 
+        /// CloudKit advances past a report only once every part is durable.
+        public func applySyncReport(saved: [SavedSyncRecord], deleted: [String], missing: [String],
+                                    fetched: [FetchedSyncRecord], unknown: [UnknownSyncRecord], removed: [String],
+                                    at now: Date = Date()) throws -> SyncMergeResult {
+            try writer.write { db in
+                try SyncWork.didSave(saved, db)
+                try SyncWork.didDelete(deleted, db)
+                try SyncWork.forgetSystemFields(missing, db)
+                return try SyncWork.merge(fetched, unknown: unknown, deletions: removed, db, at: now)
+            }
+        }
+
         public func resetSync(uploadingEverything: Bool, at now: Date = Date()) throws {
             try writer.write { db in try SyncWork.reset(uploadingEverything: uploadingEverything, db, at: now) }
         }

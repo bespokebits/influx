@@ -461,6 +461,7 @@ targets:
       - path: InfluxTests
     dependencies:
       - target: Influx-iOS
+      - target: InfluxSync-iOS
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
@@ -477,6 +478,7 @@ targets:
       - path: InfluxTests
     dependencies:
       - target: Influx-macOS
+      - target: InfluxSync-macOS
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES

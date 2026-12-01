@@ -1,5 +1,6 @@
 import Foundation
 import InfluxKit
+import os
 import Synchronization
 #if canImport(UIKit)
 import UIKit
@@ -18,6 +19,8 @@ import AppKit
 /// anything signed without the container's entitlement, run as before.
 @MainActor
 final class Sync {
+    private nonisolated static let log = Logger(subsystem: "dev.bespokebits.influx", category: "Sync")
+
     /// The container the build syncs with, or nil when it has none.
     static var containerID: String? {
         (Bundle.main.object(forInfoDictionaryKey: "InfluxCloudKitContainer") as? String)?.nilIfBlank
@@ -104,8 +107,13 @@ final class Sync {
             })
         }
         let saveState: InfluxSyncFramework.SaveState = { [store, containerID] data in
-            let data = data as Data
-            Task.detached { try? await store.saveSyncEngineState(data, for: containerID) }
+            do {
+                try store.blocking.saveSyncEngineState(data as Data, for: containerID)
+                return true
+            } catch {
+                Self.log.error("Could not save the iCloud checkpoint: \(error.localizedDescription, privacy: .private)")
+                return false
+            }
         }
         let finished: InfluxSyncFramework.Finished = { [weak self] failure, began in
             let failure = failure as String?
@@ -387,11 +395,9 @@ enum SyncBoundary {
             let reset = (try? store.blocking.resetSync(uploadingEverything: true)) != nil
             return Applied(kept: reset, sourcesChanged: false)
         }
-        try? store.blocking.didSaveSyncRecords(report.saved.map {
+        let saved = report.saved.map {
             SavedSyncRecord(name: $0.name, version: $0.version, systemFields: $0.systemFields)
-        })
-        try? store.blocking.didDeleteSyncRecords(named: report.deleted)
-        try? store.blocking.forgetSyncSystemFields(named: report.unknown)
+        }
         var fetched: [FetchedSyncRecord] = []
         // Types a newer Influx on another device added: the store keeps
         // them as they came, for the build that reads them.
@@ -410,7 +416,8 @@ enum SyncBoundary {
         }
         let merged: SyncMergeResult?
         do {
-            merged = try store.blocking.mergeSyncRecords(fetched, unknown: unknown, deletions: report.removed)
+            merged = try store.blocking.applySyncReport(saved: saved, deleted: report.deleted, missing: report.unknown,
+                                                        fetched: fetched, unknown: unknown, removed: report.removed)
         } catch {
             merged = nil
             defaults.set("\(Date().ISO8601Format()) merging \(fetched.count) failed: \(error)", forKey: "InfluxSyncLastMerge")
@@ -426,7 +433,7 @@ enum SyncBoundary {
         }
         return Applied(
             kept: merged != nil, sourcesChanged: merged?.changed.contains(.source) ?? false,
-            sent: report.saved.count + report.deleted.count,
+            sent: merged == nil ? 0 : report.saved.count + report.deleted.count,
             received: merged == nil ? 0 : fetched.count + report.removed.count
         )
     }
@@ -476,7 +483,7 @@ enum SyncBoundary {
 private enum InfluxSyncFramework {
     typealias NextBatch = @Sendable @convention(block) (Int) -> NSData?
     typealias DidChange = @Sendable @convention(block) (NSData) -> Bool
-    typealias SaveState = @Sendable @convention(block) (NSData) -> Void
+    typealias SaveState = @Sendable @convention(block) (NSData) -> Bool
     typealias Fetched = @Sendable @convention(block) (Double) -> Void
     typealias Finished = @Sendable @convention(block) (NSString?, Double) -> Void
     typealias Start = @convention(c) (
