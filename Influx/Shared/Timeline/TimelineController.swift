@@ -455,6 +455,15 @@ final class TimelineController {
         return { RowHit.accessibilityActions(for: row) }
     }
 
+    /// A wheel notch, scrolling key or accessibility action need not start
+    /// a live drag. Stop an in-flight follow before the platform handles
+    /// the event. Only a subsequent change of offset counts as reading.
+    func readerWillScroll() {
+        guard animatingTo != nil, !SyncingGate.holdsTimeline, let surface else { return }
+        tracker.interruptedFollow(on: Screen(timeline: self, surface: surface))
+        move(surface, to: surface.viewportTop, animated: false)
+    }
+
     func scrolled() {
         monitor?.noteScroll()
         prefetch()
@@ -1388,9 +1397,16 @@ final class TimelineController {
         }
 
         func isOnScreen(row index: Int) -> Bool {
+            isVisible(row: index, from: readAt ?? surface.viewportTop)
+        }
+
+        func isVisibleAfterMove(row index: Int) -> Bool {
+            isVisible(row: index, from: surface.viewportTop)
+        }
+
+        private func isVisible(row index: Int, from viewport: CGFloat) -> Bool {
             let model = timeline.model
             let top = model.offsets[index]
-            let viewport = readAt ?? surface.viewportTop
             return top + model.geometries[index].height > viewport && top < viewport + surface.viewportHeight
         }
 
@@ -1466,7 +1482,10 @@ final class TimelineController {
         lastViewportTop = surface.viewportTop
         guard !isPlacing else { return }
         if let target = animatingTo, !surface.isScrolling {
-            if abs(surface.viewportTop - target) < 1 { animatingTo = nil }
+            if abs(surface.viewportTop - target) < 1 {
+                animatingTo = nil
+                tracker.noteSeen(on: Screen(timeline: self, surface: surface))
+            }
             return
         }
         animatingTo = nil

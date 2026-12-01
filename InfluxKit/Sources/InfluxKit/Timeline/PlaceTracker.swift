@@ -38,6 +38,9 @@ public protocol PlaceScreen {
     func shows(row index: Int) -> Bool
     /// Whether any of the row at `index` is on the screen.
     func isOnScreen(row index: Int) -> Bool
+    /// The live viewport after a requested move, even when the save
+    /// measures the reader's earlier input position.
+    func isVisibleAfterMove(row index: Int) -> Bool
     /// Scrolls so that the row at `index` is at the top of the screen, or
     /// as near as the bottom of the timeline allows. Returns whether the
     /// screen had to move.
@@ -45,6 +48,10 @@ public protocol PlaceScreen {
     func go(toRow index: Int, to move: PlaceMove) -> Bool
     /// Scrolls to the newest rows, for a timeline with nowhere to open.
     func goToNewest()
+}
+
+extension PlaceScreen {
+    public func isVisibleAfterMove(row index: Int) -> Bool { isOnScreen(row: index) }
 }
 
 /// Why the place rules move the screen.
@@ -184,7 +191,7 @@ public final class PlaceTracker {
         }
         screen.go(toRow: index, to: .opening)
         guard let openingPlace else { return }
-        took(openingPlace, in: rows)
+        took(openingPlace, on: screen)
         if !shows(openingPlace, at: index, on: screen) {
             unresolved = openingPlace
             waitsForPosts = openingPlaceArrived
@@ -383,7 +390,7 @@ public final class PlaceTracker {
         if went {
             note("follow: place \(place.mergeKey), move \(place.move), row \(top) → \(index) of \(rows.count)")
         }
-        took(place, in: rows)
+        took(place, on: screen)
         // Settled only once the screen is seen with the row at its top. A
         // move can fall short of it: rows that arrive while it animates
         // hold whatever row is at the top by then, and a view can stop
@@ -420,7 +427,7 @@ public final class PlaceTracker {
                 note("follow: place \(pending.mergeKey) not here yet, row \(index) of \(rows.count) stands in")
             }
         }
-        took(pending, in: rows)
+        took(pending, on: screen)
         // Still among the newest rows, older ones can still arrive above
         // it; and a move the view didn't finish is tried again next time.
         if shows(pending, at: index, on: screen) { unresolved = nil }
@@ -431,27 +438,29 @@ public final class PlaceTracker {
         unresolved = nil
     }
 
-    /// The screen was taken to `place`. The reader has seen it if the row
-    /// that stands for it is here: its own row, or, on a device that
-    /// doesn't have the post, the first row after where it would be. A
-    /// place past the end of this device's rows hasn't been reached, so a
-    /// device with fewer posts can't take one with more back
-    /// (influx-dev #131). An animated move counts from its start: the
-    /// reader is shown the row a moment later.
-    private func took(_ place: ReadingPlace, in rows: [TimelineRow]) {
+    /// Requesting a scroll and seeing its destination can be separate
+    /// events: the reader may interrupt a follow before its row appears.
+    private func took(_ place: ReadingPlace, on screen: some PlaceScreen) {
         wentTo = place.identity
-        if let found = ReadingPosition.find(place, in: rows), found.standing != .pastTheEnd {
-            seen = place.identity
+        noteSeen(on: screen, afterMove: true)
+    }
+
+    /// Record what the reader could see before their input moves the
+    /// viewport. A follow interrupted out of sight can resume at the pause.
+    public func interruptedFollow(on screen: some PlaceScreen) {
+        noteSeen(on: screen)
+        if let place, unresolved?.identity == place.identity, seen != place.identity {
+            wentTo = nil
         }
     }
 
     /// Notes that the reader has seen the shared place, if the row that
     /// stands for it has come onto the screen some other way: the reader
     /// scrolled to it, or its post arrived where they already were.
-    private func noteSeen(on screen: some PlaceScreen) {
+    public func noteSeen(on screen: some PlaceScreen, afterMove: Bool = false) {
         guard let place, seen != place.identity,
               let found = ReadingPosition.find(place, in: screen.rows), found.standing != .pastTheEnd,
-              screen.isOnScreen(row: found.index) else { return }
+              (afterMove ? screen.isVisibleAfterMove(row: found.index) : screen.isOnScreen(row: found.index)) else { return }
         seen = place.identity
     }
 

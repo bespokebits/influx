@@ -555,6 +555,33 @@ func aPassiveMoveBeforeTheSaveKeepsTheLastReaderPosition(find: Bool) async throw
 /// brought the shared place. Opening logic ran before the old rows expired.
 @MainActor
 @Suite struct TimelineRefillTests {
+    @Test(arguments: [true, false])
+    func aWheelNotchDuringARemoteFollowCanAdvanceButCannotRewindAnUnseenPlace(advances: Bool) async throws {
+        let (timeline, surface, store) = try await openTimeline()
+        defer { timeline.stop() }
+        let model = timeline.model
+        let middle = model.count / 2
+        surface.scroll(to: model.offsets[middle])
+        await timeline.saveForLeaving()
+
+        surface.animationsLand = false
+        let incoming = model.rows[advances ? middle + 1 : middle - 1]
+        let destination = advances ? middle + 3 : middle - 12
+        try await store.moveReadingPlace(viewID: timeline.viewID, to: (incoming.sortDate, incoming.mergeKey))
+        try await waitFor { surface.pendingAnimation != nil }
+
+        // A mouse notch, keyboard or assistive scroll moves the screen
+        // without entering the platform's live drag state.
+        timeline.readerWillScroll()
+        surface.isReaderInput = true
+        surface.setViewportTop(model.offsets[destination], animated: false)
+        surface.isReaderInput = false
+        await timeline.saveForLeaving()
+        let shared = try await store.readingPlace(viewID: timeline.viewID)
+        #expect(shared?.mergeKey == (advances ? model.rows[destination].mergeKey : incoming.mergeKey))
+        if !advances { #expect(isNear(surface.viewportTop, model.offsets[middle - 1])) }
+    }
+
     @Test func aReturnFinishesAnInterruptedFollowBeforeReportingThePlacePresented() async throws {
         let (timeline, surface, store) = try await openTimeline()
         defer { timeline.stop() }

@@ -47,6 +47,7 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
 
         layout.model = timeline.model
         collectionView = TimelineCollectionView(frame: view.bounds, collectionViewLayout: layout)
+        collectionView.onReaderInput = { [weak self] in self?.timeline.readerWillScroll() }
         collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         collectionView.backgroundColor = Broadsheet.paper
         collectionView.accessibilityIdentifier = "timeline"
@@ -128,6 +129,10 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
         guard collectionView.isScrollEnabled == held else { return }
         if held { collectionView.stopScrollingAndZooming() }
         collectionView.isScrollEnabled = !held
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        timeline.readerWillScroll()
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
@@ -697,12 +702,14 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
 /// or a hardware keyboard scrolls it, since those scrolls are the reader's
 /// but involve no touch.
 final class TimelineCollectionView: UICollectionView {
+    var onReaderInput: (() -> Void)?
     private var readerInputUntil = ContinuousClock.now
 
     var handledReaderInputRecently: Bool { ContinuousClock.now < readerInputUntil }
 
     /// Long enough for the animated page scroll that follows.
     private func noteReaderInput() {
+        onReaderInput?()
         readerInputUntil = .now + .milliseconds(700)
     }
 

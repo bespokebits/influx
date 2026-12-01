@@ -53,6 +53,7 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
         collectionView.menuAt = { [weak self] point in self?.itemMenu(at: point) }
 
         scrollView.willScroll = { [weak self] in self?.app.syncReturns?.willScrollTimeline() }
+        scrollView.onReaderInput = { [weak self] in self?.timeline.readerWillScroll() }
         scrollView.documentView = collectionView
         scrollView.hasVerticalScroller = true
         scrollView.drawsBackground = true
@@ -530,6 +531,7 @@ final class TimelineScrollView: NSScrollView {
     static let wheelLineScroll: CGFloat = 40
 
     var willScroll: (() -> Void)?
+    var onReaderInput: (() -> Void)?
     private var discardsGesture = false
 
     override init(frame frameRect: NSRect) {
@@ -553,6 +555,7 @@ final class TimelineScrollView: NSScrollView {
     }
 
     func noteReaderInput() {
+        onReaderInput?()
         readerInputUntil = .now + .milliseconds(500)
     }
 
@@ -569,7 +572,7 @@ final class TimelineScrollView: NSScrollView {
         // A gesture that began on the stale place must not fling from
         // the restored place if its momentum outlasts the cover.
         guard !discardsGesture else { return }
-        noteReaderInput()
+        if event.scrollingDeltaY != 0 { noteReaderInput() }
         super.scrollWheel(with: event)
     }
 }
