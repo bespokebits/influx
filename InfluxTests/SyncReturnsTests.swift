@@ -93,7 +93,26 @@ import Testing
         h.isActive = false
         h.workspace.post(name: NSWorkspace.didWakeNotification, object: nil)
         #expect(h.returns.isEmpty)
+        h.isActive = true
+        h.app.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        #expect(h.returns.last?.away == SyncReturns.always)
+        #expect(h.returns.last?.waitingForNetwork == true)
         _ = watcher
+    }
+
+    @Test func wakingMidwayThroughAnInactiveWheelSessionWaitsBeforeTheNextScroll() {
+        let (watcher, h) = watching()
+        h.isActive = false
+        watcher.willScrollTimeline()
+        h.now += .seconds(2)
+        h.workspace.post(name: NSWorkspace.didWakeNotification, object: nil)
+        h.distributed.post(name: SyncReturns.screenUnlocked, object: nil)
+        watcher.willScrollTimeline()
+        watcher.willScrollTimeline()
+        #expect(h.returns.map(\.waitingForNetwork) == [false, true])
+        h.app.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        #expect(h.returns.last?.away == .zero)
+        #expect(h.returns.last?.waitingForNetwork == false)
     }
 
     @Test func reopeningTheWindowShowsTheScreenButLaunchingDoesntAgain() {

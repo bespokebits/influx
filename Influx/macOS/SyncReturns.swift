@@ -34,6 +34,7 @@ final class SyncReturns {
     private var observers: [(NotificationCenter, any NSObjectProtocol)] = []
     /// When Influx stopped being the active app, while it isn't.
     private var resignedAt: ContinuousClock.Instant?
+    private var wokeWhileInactive = false
     private var lastInactiveInput: ContinuousClock.Instant?
     private let inactiveInputGap: Duration
     private var windowsOpened = 0
@@ -78,7 +79,7 @@ final class SyncReturns {
     func windowOpened() {
         windowsOpened += 1
         guard windowsOpened > 1 else { return }
-        cameBack(Self.always, false)
+        returnToTimeline(after: Self.always)
     }
 
     /// AppKit can scroll a visible timeline while another app has focus.
@@ -90,7 +91,7 @@ final class SyncReturns {
         let gap = lastInactiveInput.map { instant - $0 }
         lastInactiveInput = instant
         guard gap.map({ $0 >= inactiveInputGap }) ?? true else { return }
-        cameBack(Self.always, false)
+        returnToTimeline(after: Self.always)
     }
 
     private func resigned() {
@@ -103,13 +104,21 @@ final class SyncReturns {
         let away = (lastInactiveInput ?? resignedAt).map { now() - $0 } ?? .zero
         resignedAt = nil
         lastInactiveInput = nil
-        cameBack(away, false)
+        returnToTimeline(after: away)
     }
 
     private func woke() {
-        // In the background, switching back to Influx will say.
-        guard isActive() else { return }
-        cameBack(Self.always, true)
+        // An inactive window can be read again without becoming key. A
+        // wake ends the old wheel session even after a very short sleep.
+        lastInactiveInput = nil
+        wokeWhileInactive = !isActive()
+        if !wokeWhileInactive { cameBack(Self.always, true) }
+    }
+
+    private func returnToTimeline(after away: Duration) {
+        let afterWake = wokeWhileInactive
+        wokeWhileInactive = false
+        cameBack(afterWake ? Self.always : away, afterWake)
     }
 
     private func watch(_ center: NotificationCenter, _ name: Notification.Name,
