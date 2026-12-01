@@ -58,6 +58,7 @@ ios_tests=("${xcodebuild_cmd[@]}" -project "$PWD/Influx.xcodeproj" -scheme Influ
 rules() {
   if [ -x scripts/check-template.sh ]; then scripts/check-template.sh; fi
   python3 scripts/test_check_publication.py
+  python3 scripts/test_sync_watch.py
   python3 scripts/test_device_install_queue.py
   python3 scripts/test_test_mac_install.py
   python3 scripts/check-publication.py
