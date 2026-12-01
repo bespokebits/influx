@@ -268,13 +268,14 @@ final class Sync {
     nonisolated static func outboxEmptied(in store: InfluxStore, within limit: Duration,
                                           poll: Duration = .milliseconds(100)) async -> Bool {
         let deadline = ContinuousClock.now + limit
-        while true {
+        while !Task.isCancelled {
             // A store that can't be read has nothing this can wait for.
             guard let pending = try? await store.pendingSyncChanges() else { return false }
             if pending.isEmpty { return true }
             guard ContinuousClock.now + poll < deadline else { return false }
             try? await Task.sleep(for: poll)
         }
+        return false
     }
 
     /// The sync button: syncs now, or starts sync again if it couldn't.

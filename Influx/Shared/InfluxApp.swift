@@ -5,6 +5,10 @@ import InfluxKit
 struct InfluxApp: App {
     @State private var app = AppModel.launch()
 
+    #if os(macOS)
+    @NSApplicationDelegateAdaptor(TerminationDelegate.self) private var termination
+    #endif
+
     static let windowID = "timeline"
 
     var body: some Scene {
@@ -15,6 +19,7 @@ struct InfluxApp: App {
             } else {
                 RootView(app: app) { app = AppModel.launch() }
                     #if os(macOS)
+                    .onAppear { termination.putAway = { [weak app] in await app?.putAway() } }
                     // A link opened while a window is open goes to it, not
                     // to a new window.
                     .handlesExternalEvents(preferring: ["*"], allowing: ["*"])

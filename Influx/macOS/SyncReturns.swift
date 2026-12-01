@@ -15,8 +15,7 @@ import AppKit
 ///
 /// It also says when the reader leaves: switching to another app, or the
 /// Mac going to sleep. The app then saves and sends the reading place at
-/// once, so a device opened next finds it (influx-dev #125). Quitting
-/// isn't watched: the app can't finish a send while it quits.
+/// once, so a device opened next finds it (influx-dev #125). TerminationDelegate handles an ordinary quit.
 ///
 /// AppKit's notifications, not the scene phase, which doesn't change for
 /// a wake, and changes for windows rather than the app.
