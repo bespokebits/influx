@@ -184,8 +184,6 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
         // The zone is created with the first batch; a zone already there is
         // left alone. Pending changes from the app go in now, so a device
         // that was off catches up on the first pass.
-        queuePendingWork()
-        // Every start fetches once, then sends.
         syncNow()
     }
 
@@ -200,7 +198,7 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
         guard let syncEngine else { return }
         let firstFailure = reportedFailures.withLock { $0.next }
         _ = deliver(nil, fromEngine: false)
-        queuePendingWork()
+        let requests = queuePendingWork()?.requests ?? [.fetch, .send]
         let finished = finished
         let began = Date().timeIntervalSince1970
         Task {
@@ -213,17 +211,17 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
                 }
             }
             var failure: String?
-            do {
-                try await syncEngine.fetchChanges()
-            } catch {
-                note("fetch failed: \(Self.describe(error))", error: true)
-                failure = Self.describe(error)
-            }
-            do {
-                try await syncEngine.sendChanges()
-            } catch {
-                note("send failed: \(Self.describe(error))", error: true)
-                failure = failure ?? Self.describe(error)
+            for request in requests {
+                do {
+                    switch request {
+                    case .fetch: try await syncEngine.fetchChanges()
+                    case .send: try await syncEngine.sendChanges()
+                    }
+                } catch {
+                    let reason = Self.describe(error)
+                    note("\(request.rawValue) failed: \(reason)", error: true)
+                    failure = failure ?? reason
+                }
             }
             let directFailure = await direct
             let reported = self.reportedFailures.withLock { $0.first(since: firstFailure) }
@@ -379,13 +377,13 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
 
     /// Tells the engine which records have local changes, so it asks for
     /// them in `nextRecordZoneChangeBatch`.
-    private func queuePendingWork() {
-        guard let syncEngine, let data = nextBatch(Self.batchLimit) else { return }
-        guard let batch = Self.decodeBatch(data) else { return }
+    @discardableResult
+    private func queuePendingWork() -> Batch? {
+        guard let syncEngine, let data = nextBatch(Self.batchLimit),
+              let batch = Self.decodeBatch(data) else { return nil }
         syncEngine.state.add(pendingDatabaseChanges: [.saveZone(CKRecordZone(zoneID: zoneID))])
-        syncEngine.state.add(pendingRecordZoneChanges:
-            batch.save.map { .saveRecord(CKRecord.ID(recordName: $0.name, zoneID: zoneID)) }
-            + batch.delete.map { .deleteRecord(CKRecord.ID(recordName: $0, zoneID: zoneID)) })
+        syncEngine.state.add(pendingRecordZoneChanges: batch.changes(in: zoneID))
+        return batch
     }
 
     private static let batchLimit = 400
@@ -398,7 +396,9 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
         guard let data = nextBatch(Self.batchLimit), let batch = Self.decodeBatch(data) else { return nil }
         let records = Dictionary(batch.save.map { ($0.name, $0) }) { _, latest in latest }
         let scope = context.options.scope
-        let pending = syncEngine.state.pendingRecordZoneChanges.filter { scope.contains($0) }
+        let pending = batch.eligibleChanges(in: zoneID, pending: syncEngine.state.pendingRecordZoneChanges)
+            .filter { scope.contains($0) }
+        guard !pending.isEmpty else { return nil }
         return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: pending) { id in
             guard let outgoing = records[id.recordName] else { return nil }
             self.sentVersions.withLock { $0[id.recordName] = outgoing.version }
@@ -641,9 +641,30 @@ private struct ReportedFailures {
 
 // MARK: The JSON across the boundary
 
-private struct Batch: Decodable {
-    var save: [OutgoingRecord] = []
-    var delete: [String] = []
+struct Batch: Decodable {
+    fileprivate var save: [OutgoingRecord] = []
+    fileprivate var delete: [String] = []
+
+    enum Request: String { case fetch, send }
+
+    /// The direct read still runs in parallel. A phone being put away has
+    /// limited time to send its place before the process is suspended.
+    var requests: [Request] {
+        save.contains { $0.type == "ReadingPlace" } ? [.send, .fetch] : [.fetch, .send]
+    }
+
+    func changes(in zone: CKRecordZone.ID) -> [CKSyncEngine.PendingRecordZoneChange] {
+        save.map { .saveRecord(CKRecord.ID(recordName: $0.name, zoneID: zone)) }
+            + delete.map { .deleteRecord(CKRecord.ID(recordName: $0, zoneID: zone)) }
+    }
+
+    /// A restored checkpoint can describe the opposite operation, or a
+    /// change the store already acknowledged. A deletion has no record
+    /// provider where the engine could check this again.
+    func eligibleChanges(in zone: CKRecordZone.ID, pending: [CKSyncEngine.PendingRecordZoneChange]) -> [CKSyncEngine.PendingRecordZoneChange] {
+        let pending = Set(pending)
+        return changes(in: zone).filter(pending.contains)
+    }
 }
 
 private struct OutgoingRecord: Decodable {
