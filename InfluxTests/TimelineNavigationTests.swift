@@ -528,6 +528,49 @@ import Testing
     await TimelineController.saveAllForLeaving()
     #expect(try await store.readingPlace(viewID: timeline.viewID) == nil)
     #expect(try await store.pendingSyncChanges().contains { $0.type == .readingPlace } == false)
+    #expect(try await store.lastReadMarker(viewID: timeline.viewID) == nil)
+}
+
+/// A layout callback or a Find result between the last drag and its
+/// delayed save must never become the place that the other device opens.
+@MainActor
+@Test(arguments: [false, true])
+func aPassiveMoveBeforeTheSaveKeepsTheLastReaderPosition(find: Bool) async throws {
+    let (timeline, surface, store) = try await openTimeline()
+    defer { timeline.stop() }
+    let model = timeline.model
+    let read = model.count / 4, other = model.count * 3 / 4
+    surface.scroll(to: model.offsets[read])
+    if find {
+        #expect(timeline.jump(toResult: model.rows[other].mergeKey))
+    } else {
+        surface.nudge(to: model.offsets[other])
+    }
+    await timeline.saveForLeaving()
+    #expect(try await store.readingPlace(viewID: timeline.viewID)?.mergeKey == model.rows[read].mergeKey)
+    #expect(try await store.lastReadMarker(viewID: timeline.viewID)?.mergeKey == model.rows[read - 1].mergeKey)
+}
+
+/// Resting a finger on the phone while the Mac sends an earlier place
+/// must not publish the phone's scroll offset as a new forward move.
+@MainActor
+@Test func aTouchWithoutScrollingFollowsOnRelease() async throws {
+    let (timeline, surface, store) = try await openTimeline()
+    defer { timeline.stop() }
+    let target = timeline.model.count / 3
+    let row = timeline.model.rows[target]
+    let before = surface.viewportTop
+    surface.isScrolling = true
+    try await store.moveReadingPlace(viewID: timeline.viewID, to: (row.sortDate, row.mergeKey))
+    try await waitFor { timeline.placeKey == row.mergeKey }
+    try await Task.sleep(for: .milliseconds(650))
+    #expect(surface.viewportTop == before)
+    #expect(try await store.readingPlace(viewID: timeline.viewID)?.move == 1)
+    #expect(await !TimelineController.placesPresented(in: store))
+    surface.isScrolling = false
+    try await waitFor { isNear(surface.viewportTop, timeline.model.offsets[target]) }
+    #expect(await TimelineController.placesPresented(in: store))
+    #expect(try await store.readingPlace(viewID: timeline.viewID)?.move == 1)
 }
 
 /// The reader reads on at the Mac. The phone hasn't synced, and still
@@ -1081,6 +1124,26 @@ private func index(of key: String, in timeline: TimelineController) async throws
     try await store.insert([latePost("late-1", in: store)], belowTheLine: true)
     let rows = try await store.rows(inView: SavedView.allID).map(\.mergeKey)
     #expect(rows.firstIndex(of: "late-1") == last + 1)
+}
+
+/// A view switch releases the platform controller. Finish the last move
+/// even when the old scroll view never reports the end of its drag.
+@MainActor
+@Test func aDismantledTimelineFinishesSavingItsLastDrag() async throws {
+    func closeDuringDrag() async throws -> (InfluxStore, String, Task<Void, Never>?) {
+        let (timeline, surface, store) = try await openTimeline()
+        let model = timeline.model
+        let last = model.count / 2
+        surface.scroll(to: model.offsets[model.count / 3])
+        timeline.scrollPaused()
+        surface.scroll(to: model.offsets[last])
+        surface.isScrolling = true
+        timeline.stop()
+        return (store, model.rows[last].mergeKey, timeline.closing)
+    }
+    let (store, last, closing) = try await closeDuringDrag()
+    await closing?.value
+    #expect(try await store.readingPlace(viewID: SavedView.allID)?.mergeKey == last)
 }
 
 private func isNear(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 1 }

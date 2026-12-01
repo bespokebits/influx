@@ -77,11 +77,11 @@ public enum ReadingPosition {
         var high = rows.count
         while low < high {
             let mid = (low + high) / 2
-            if rows[mid].sortDate >= place.sortDate {
-                high = mid
-            } else {
-                low = mid + 1
-            }
+            let row = rows[mid]
+            let precedes = row.sortDate == place.sortDate
+                ? row.mergeKey.utf8.lexicographicallyPrecedes(place.mergeKey.utf8)
+                : row.sortDate < place.sortDate
+            if precedes { low = mid + 1 } else { high = mid }
         }
         if let index = rows.firstIndex(where: { $0.mergeKey == place.mergeKey }) {
             // A row that sits earlier than the place was set no longer says

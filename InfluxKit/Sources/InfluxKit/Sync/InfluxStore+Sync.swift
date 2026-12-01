@@ -309,15 +309,17 @@ enum SyncLog {
             """)
     }
 
-    /// What waits to go up, oldest change first. A change to a record that
+    /// A handoff sends reading places first, even with a backlog of feed
+    /// changes. Within each group the oldest change goes first. A change to a record that
     /// iCloud has in a later version waits for this device to update, and
     /// isn't listed until then (`UnreadSyncRecord.isNewer`).
-    static func pending(_ db: Database) throws -> [PendingSyncChange] {
-        try SyncRecordState
+    static func pending(_ db: Database, limit: Int? = nil) throws -> [PendingSyncChange] {
+        var request = SyncRecordState
             .filter(Column("pending") != nil)
             .filter(sql: "recordName NOT IN (SELECT recordName FROM unreadSyncRecord WHERE isNewer)")
-            .order(Column("pending"))
-            .fetchAll(db)
+            .order((Column("type") == SyncRecordType.readingPlace.rawValue).desc, Column("pending"))
+        if let limit { request = request.limit(max(0, limit)) }
+        return try request.fetchAll(db)
             .map { PendingSyncChange(name: $0.recordName, type: $0.type, isDeletion: $0.goesAsDeletion) }
     }
 
@@ -795,7 +797,8 @@ enum SyncMerge {
         func here(_ place: ReadingPlace) throws -> ReadingPlace {
             var place = place
             if let date = try Date.fetchOne(db, sql: "SELECT sortDate FROM timelinePosition WHERE mergeKey = ?", arguments: [place.mergeKey]) {
-                place.sortDate = date
+                // The reader stays where a row used to be if sync moves it back.
+                place.sortDate = max(place.sortDate, date)
             }
             return place
         }
@@ -1025,7 +1028,7 @@ extension InfluxStore {
         /// transaction.
         public func pendingBatch(limit: Int) throws -> [(change: PendingSyncChange, record: OutgoingSyncRecord?)] {
             try writer.write { db in
-                try SyncLog.pending(db).prefix(limit).map { change in
+                try SyncLog.pending(db, limit: limit).map { change in
                     (change: change, record: change.isDeletion ? nil : try SyncWork.record(named: change.name, db))
                 }
             }

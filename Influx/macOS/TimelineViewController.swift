@@ -52,6 +52,7 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
         collectionView.addGestureRecognizer(NSClickGestureRecognizer(target: self, action: #selector(clicked(_:))))
         collectionView.menuAt = { [weak self] point in self?.itemMenu(at: point) }
 
+        scrollView.willScroll = { [weak self] in self?.app.syncReturns?.willScrollTimeline() }
         scrollView.documentView = collectionView
         scrollView.hasVerticalScroller = true
         scrollView.drawsBackground = true
@@ -528,10 +529,14 @@ final class TimelineScrollView: NSScrollView {
     /// scrolling-speed setting and wheel acceleration still apply on top.
     static let wheelLineScroll: CGFloat = 40
 
+    var willScroll: (() -> Void)?
+    private var discardsGesture = false
+
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         verticalLineScroll = Self.wheelLineScroll
         let scroller = TimelineScroller()
+        scroller.willScroll = { [weak self] in self?.willScroll?() }
         scroller.onReaderInput = { [weak self] in self?.noteReaderInput() }
         verticalScroller = scroller
     }
@@ -554,7 +559,16 @@ final class TimelineScrollView: NSScrollView {
     override func scrollWheel(with event: NSEvent) {
         // The "Syncing in Progress" screen covers the timeline: a scroll
         // now would start from a place another device may have moved on from.
-        guard !SyncingGate.holdsTimeline else { return }
+        let phased = !event.phase.isEmpty || !event.momentumPhase.isEmpty
+        if !phased || event.phase.contains(.began) { discardsGesture = false }
+        if event.momentumPhase.isEmpty, event.scrollingDeltaY != 0 { willScroll?() }
+        if SyncingGate.holdsTimeline {
+            discardsGesture = phased
+            return
+        }
+        // A gesture that began on the stale place must not fling from
+        // the restored place if its momentum outlasts the cover.
+        guard !discardsGesture else { return }
         noteReaderInput()
         super.scrollWheel(with: event)
     }
@@ -563,10 +577,12 @@ final class TimelineScrollView: NSScrollView {
 /// The timeline's scroller. A click in its track or a drag of its knob is
 /// the reader moving, for as long as the mouse is down and a moment after.
 final class TimelineScroller: NSScroller {
+    var willScroll: (() -> Void)?
     var onReaderInput: (() -> Void)?
     private(set) var isTracking = false
 
     override func mouseDown(with event: NSEvent) {
+        willScroll?()
         guard !SyncingGate.holdsTimeline else { return }
         isTracking = true
         onReaderInput?()

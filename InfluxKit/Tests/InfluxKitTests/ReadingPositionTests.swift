@@ -80,6 +80,52 @@ private func marker(_ key: String, at minutes: Double) -> LastReadMarker {
         #expect(ReadingPosition.find(place("e", at: 4), in: []) == nil)
     }
 
+    @Test func aMissingPostAmongEqualDatesUsesTheSameKeyOrderAsTheStore() throws {
+        let tied = [row("a", at: 1), row("c", at: 1), row("é", at: 1)]
+        let within = try #require(ReadingPosition.find(place("b", at: 1), in: tied))
+        #expect(within.index == 1)
+        #expect(within.standing == .standIn)
+        let beyond = try #require(ReadingPosition.find(place("雪", at: 1), in: tied))
+        #expect(beyond.index == 2)
+        #expect(beyond.standing == .pastTheEnd)
+    }
+
+    @Test func aConflictSettledBeforeOpeningWinsOverThePrefetchedPlace() {
+        let tracker = PlaceTracker(viewID: "all")
+        var prefetched = place("a", at: 0)
+        prefetched.move = 8
+        var settled = place("b", at: 1)
+        settled.move = 3
+        tracker.arrivedBeforeOpening(settled)
+        tracker.begin(with: prefetched)
+        let screen = SimScreen(height: 1)
+        screen.rows = rows
+        tracker.open(on: screen, marker: nil)
+        #expect(screen.topKey == "b")
+        #expect(tracker.hasPresented(settled))
+    }
+
+    @Test func aFailedWriteCannotGiveTheReaderKnowledgeOfAnUnseenPlace() {
+        let tracker = PlaceTracker(viewID: "all")
+        let screen = SimScreen(height: 1)
+        screen.rows = rows
+        let remote = place("b", at: 1)
+        screen.isScrolling = true
+        _ = tracker.arrived(remote, on: screen)
+        screen.top = 2
+        tracker.readerScrolled(at: t0, on: screen)
+        screen.isScrolling = false
+        guard case .save(let save) = tracker.save(from: screen, at: t0, because: "pause") else {
+            Issue.record("Reading on should produce a move")
+            return
+        }
+        tracker.saved(save, as: nil, on: screen)
+        screen.top = 0
+        tracker.readerScrolled(at: t0, on: screen)
+        #expect(tracker.save(from: screen, at: t0, because: "pause") == .stayedLocal)
+        #expect(screen.topKey == "b")
+    }
+
     @Test func furtherAlongGoesByDateThenKey() {
         #expect(place("b", at: 1).isFurtherAlong(than: place("a", at: 0)))
         #expect(!place("a", at: 0).isFurtherAlong(than: place("b", at: 1)))

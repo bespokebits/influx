@@ -148,6 +148,17 @@ private func row(_ key: String, at minutes: Double) -> TimelineRow {
         #expect(kept.kept == ["d"])
     }
 
+    @Test func movesIntoTheMiddleOfTheScreenWaitUntilTheReaderPasses() {
+        let changed = store(moving: ["a": 2.5, "h": 3.5])
+        let previous = Dictionary(uniqueKeysWithValues: rows.map { ($0.mergeKey, $0) })
+        let held = HeldRow.keepingMovesOffScreen(changed, onScreen: onScreen) { previous[$0] }
+        #expect(held.rows == rows)
+        #expect(Set(held.kept) == ["a", "h"])
+        let released = HeldRow.keepingMovesOffScreen(changed, onScreen: [rows[5], rows[6]]) { previous[$0] }
+        #expect(released.rows == changed)
+        #expect(released.kept.isEmpty)
+    }
+
     @Test func everyRowOnTheScreenThatMovedStays() {
         // A refresh's late rows all on the screen, all moved up to their
         // own times by the device that stored them first.

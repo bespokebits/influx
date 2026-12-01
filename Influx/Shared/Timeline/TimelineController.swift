@@ -117,6 +117,22 @@ final class TimelineController {
     /// The timelines on screen, so all of them can be saved when the app is
     /// put away.
     private static let started = NSHashTable<TimelineController>.weakObjects()
+    /// The catch-up has committed. Observation and layout run separately,
+    /// so a fixed delay cannot tell when the screen has caught up.
+    static func placesPresented(in store: InfluxStore) async -> Bool {
+        for timeline in started.allObjects where timeline.store === store {
+            do {
+                let stored = try await store.readingPlace(viewID: timeline.viewID)
+                guard timeline.isOpen, let stored else { continue }
+                guard timeline.didInitialScroll, !timeline.isUpdating,
+                      timeline.tracker.hasPresented(stored) else { return false }
+            } catch {
+                return false
+            }
+        }
+        return true
+    }
+
     /// The writes of the place and marker last saved, while they run, so
     /// leaving can wait for the store to have them.
     private var placeWrite: Task<Void, Never>?
@@ -150,6 +166,9 @@ final class TimelineController {
     /// be saved as the marker. The timeline's own moves (opening, following
     /// appends, holding the anchor) never change it; these tell them apart.
     private var pendingMarker: TimelineRow?
+    /// Capture where the reader moved. A system restore or a Find result
+    /// can change the actual offset before the 500 ms save runs.
+    private var lastReaderRow: (key: String, date: Date, inset: CGFloat)?
     /// Whether `pendingMarker` is a row the reader read past going down,
     /// rather than one scrolling up left above the screen. Only a read row
     /// holds against scrolling back up before the save.
@@ -158,6 +177,7 @@ final class TimelineController {
     /// (down) from going back (up).
     private var lastViewportTop: CGFloat?
     private var isPlacing = false
+    private var placeDuringSnapshot: ReadingPlace?
     /// The target of an animated move still under way.
     private var animatingTo: CGFloat?
     /// Ends `animatingTo` if the move never reports reaching its target, as
@@ -320,7 +340,6 @@ final class TimelineController {
 
     /// Call when the timeline leaves the screen for good.
     func stop() {
-        Self.started.remove(self)
         revealWait?.cancel()
         revealWait = nil
         observation?.cancel()
@@ -584,21 +603,22 @@ final class TimelineController {
     /// the ones before them: a late row could land above the place this
     /// timeline is saving, and never be seen when the view opens there.
     private func stopHoldingRows() {
-        let lastPlace = placeWrite, lastMarker = markerWrite
-        closing = Task { [weak self, onScreen] in
-            var place = lastPlace, marker = lastMarker
-            // A place write that ends can start the next: a move made while
-            // it ran is saved only when it has answered (`wrote`). So wait
-            // until the writes that ended are still the latest.
-            while true {
-                await place?.value
-                await marker?.value
-                guard let self, self.placeWrite != place || self.markerWrite != marker else { break }
-                place = self.placeWrite
-                marker = self.markerWrite
+        let lastPlace = placeWrite
+        // Dismantling the platform controller can release both the timeline
+        // and its weak surface before the first write finishes.
+        closing = Task { [self, surface] in
+            defer { withExtendedLifetime(surface) {} }
+            await lastPlace?.value
+            guard !isOpen else { return }
+            // The view can close mid-drag. Its final move must be written
+            // even if the disappearing surface still reports scrolling.
+            if tracker.moved { savePlace(because: "the timeline closed") }
+            await placeWrite?.value
+            await markerWrite?.value
+            if !isOpen {
+                onScreen.close()
+                Self.started.remove(self)
             }
-            // Started again meanwhile: what it shows now stands.
-            if self?.isOpen != true { onScreen.close() }
         }
     }
 
@@ -668,7 +688,7 @@ final class TimelineController {
         jumpOrigin = topVisibleRow()
         // The reader's own choice of where to be, saved as the place. Said
         // before the screen moves: what they had seen is what was on it.
-        readerMoved(surface)
+        readerMoved(surface, to: top)
         tracker.letGo()
         move(surface, to: top, animated: distance <= surface.viewportHeight * 2)
     }
@@ -898,7 +918,9 @@ final class TimelineController {
             return false
         }
         let onScreen = model.rows(in: surface.viewportTop, height: surface.viewportHeight).map { model.rows[$0] }
-        let kept = HeldRow.keepingMovesOffScreen(rows, onScreen: onScreen)
+        let kept = HeldRow.keepingMovesOffScreen(rows, onScreen: onScreen) { key in
+            self.model.index(of: key).map { self.model.rows[$0] }
+        }
         let keys = Set(kept.kept)
         if !keys.subtracting(keptMoves).isEmpty {
             note("hold: \(keys.count) row(s) on screen moved by sync stay until off screen: \(kept.kept.prefix(3).joined(separator: ", "))")
@@ -1021,14 +1043,14 @@ final class TimelineController {
                 guard top > surface.viewportTop + 1 else {
                     if AppSettings.driveWraps, surface.viewportTop > 1 {
                         self.note("drive: wrapped to the top")
-                        self.readerMoved(surface)
+                        self.readerMoved(surface, to: 0)
                         surface.setViewportTop(0, animated: false)
                     }
                     continue
                 }
                 self.note("drive: scrolled down \(Int(top - surface.viewportTop)) pt")
                 // Stands in for the reader, so it moves the place as theirs would.
-                self.readerMoved(surface)
+                self.readerMoved(surface, to: top)
                 surface.setViewportTop(top, animated: true)
             }
         }
@@ -1101,6 +1123,10 @@ final class TimelineController {
             while let self, !Task.isCancelled {
                 let due = self.lastScroll + .milliseconds(500)
                 if ContinuousClock.now >= due {
+                    if self.surface?.isScrolling == true {
+                        try? await Task.sleep(for: .milliseconds(100))
+                        continue
+                    }
                     self.markerSave = nil
                     self.scrollPaused()
                     return
@@ -1183,7 +1209,8 @@ final class TimelineController {
     /// every device takes should be traceable to something the reader did.
     private func savePlace(because reason: String = "the scroll paused") {
         guard didInitialScroll, let surface, model.count > 0 else { return }
-        switch tracker.save(from: Screen(timeline: self, surface: surface), at: Date(), because: reason) {
+        let screen = Screen(timeline: self, surface: surface, readAt: tracker.moved ? lastReaderTop() : nil)
+        switch tracker.save(from: screen, at: Date(), because: reason) {
         case .nothing:
             return
         case .stayedLocal:
@@ -1248,28 +1275,64 @@ final class TimelineController {
     /// Saves every timeline on screen, as `saveForLeaving` does.
     static func saveAllForLeaving() async {
         for timeline in started.allObjects {
-            await timeline.saveForLeaving()
+            if timeline.isOpen {
+                await timeline.saveForLeaving()
+            } else {
+                await timeline.closing?.value
+            }
         }
     }
 
     /// The reader is moving the place themselves; call it before the
     /// screen moves.
-    private func readerMoved(_ surface: any TimelineSurface) {
+    private func readerMoved(_ surface: any TimelineSurface, to top: CGFloat) {
+        rememberReaderTop(top)
         tracker.readerMoved(at: Date(), on: Screen(timeline: self, surface: surface))
+    }
+
+    private func rememberReaderTop(_ top: CGFloat) {
+        guard model.count > 0 else { return }
+        let index = model.row(at: top)
+        let row = model.rows[index]
+        lastReaderRow = (row.mergeKey, row.sortDate, max(0, top - model.offsets[index]))
+    }
+
+    private func lastReaderTop() -> CGFloat? {
+        guard let row = lastReaderRow else { return nil }
+        if let index = model.index(of: row.key), model.rows[index].sortDate == row.date {
+            return model.offsets[index] + min(row.inset, model.geometries[index].height)
+        }
+        // A removed or repositioned row uses the same fallback as a
+        // reading place arriving on a device with different posts.
+        let place = ReadingPlace(viewID: viewID, mergeKey: row.key, sortDate: row.date, updatedAt: .distantPast)
+        return ReadingPosition.row(at: place, in: model.rows).map { model.offsets[$0] }
     }
 
     /// Takes a reading place the store now holds: this timeline's own
     /// moves coming back, and the shared place when another device moved
     /// it, which the place rules follow or not.
     private func placeArrived(_ stored: ReadingPlace) {
+        if isPlacing {
+            // The old anchor will be restored after the snapshot. Follow
+            // the newest place after that restoration so it wins.
+            placeDuringSnapshot = stored
+            return
+        }
         guard didInitialScroll, let surface, model.count > 0 else {
             // Not open yet: open on it instead.
             tracker.arrivedBeforeOpening(stored)
             return
         }
-        if tracker.arrived(stored, on: Screen(timeline: self, surface: surface)) == .followed {
+        switch tracker.arrived(stored, on: Screen(timeline: self, surface: surface)) {
+        case .followed:
             updateUnread(now: true)
             probe(now: true)
+        case .stayed:
+            // A finger resting on the screen has no scroll callback to
+            // schedule the follow when it lifts.
+            if markerSave == nil { scheduleMarkerSave() }
+        case .ignored:
+            break
         }
     }
 
@@ -1277,6 +1340,10 @@ final class TimelineController {
     /// now that the rows have changed.
     private func resolvePlace() {
         guard let surface, didInitialScroll else { return }
+        if let stored = placeDuringSnapshot {
+            placeDuringSnapshot = nil
+            placeArrived(stored)
+        }
         tracker.rowsChanged(on: Screen(timeline: self, surface: surface))
     }
 
@@ -1285,6 +1352,7 @@ final class TimelineController {
     private struct Screen: @MainActor PlaceScreen {
         let timeline: TimelineController
         let surface: any TimelineSurface
+        var readAt: CGFloat? = nil
 
         var rows: [TimelineRow] { timeline.model.rows }
         var isScrolling: Bool { surface.isScrolling }
@@ -1292,8 +1360,9 @@ final class TimelineController {
 
         var rowToSave: Int {
             let model = timeline.model
-            var index = model.row(at: surface.viewportTop)
-            if index + 1 < model.count, model.offsets[index] + model.geometries[index].height / 2 < surface.viewportTop {
+            let top = readAt ?? surface.viewportTop
+            var index = model.row(at: top)
+            if index + 1 < model.count, model.offsets[index] + model.geometries[index].height / 2 < top {
                 index += 1
             }
             return index
@@ -1310,7 +1379,8 @@ final class TimelineController {
         func isOnScreen(row index: Int) -> Bool {
             let model = timeline.model
             let top = model.offsets[index]
-            return top + model.geometries[index].height > surface.viewportTop && top < surface.viewportTop + surface.viewportHeight
+            let viewport = readAt ?? surface.viewportTop
+            return top + model.geometries[index].height > viewport && top < viewport + surface.viewportHeight
         }
 
         func go(toRow index: Int, to move: PlaceMove) -> Bool {
@@ -1395,11 +1465,12 @@ final class TimelineController {
         // Any scroll that reaches the timeline under the "Syncing in
         // Progress" screen, by whatever input, isn't the reader's move: the
         // place on its way from another device still gets followed.
-        if surface.isReaderInput, !SyncingGate.holdsTimeline {
-            tracker.readerScrolled(at: Date(), on: Screen(timeline: self, surface: surface))
-            // Scrolling on from a Find result: here is where they are now.
-            offersReturn = false
-        }
+        guard surface.isReaderInput, !SyncingGate.holdsTimeline,
+              previousTop != surface.viewportTop else { return }
+        rememberReaderTop(surface.viewportTop)
+        tracker.readerScrolled(at: Date(), on: Screen(timeline: self, surface: surface))
+        // Scrolling on from a Find result: here is where they are now.
+        offersReturn = false
         let readingOn = previousTop.map { surface.viewportTop > $0 } ?? false
         guard let row = rowScrolledPast(readingOn: readingOn) else { return }
         let scrolledPast = LastReadMarker(viewID: viewID, sortDate: row.sortDate, mergeKey: row.mergeKey, updatedAt: Date())
@@ -1462,11 +1533,12 @@ final class TimelineController {
     /// Whether a row on screen now has a new place in `rows` that wasn't
     /// kept when `rows` was worked out.
     private func movedRowCameOnScreen(_ rows: [TimelineRow]) -> Bool {
-        let visible = visibleKeys()
-        guard !visible.isEmpty else { return false }
+        guard let surface else { return false }
+        let visible = model.rows(in: surface.viewportTop, height: surface.viewportHeight)
+        guard let first = visible.first, let last = visible.last else { return false }
         return rows.contains { row in
-            guard visible.contains(row.mergeKey), let index = model.index(of: row.mergeKey) else { return false }
-            return model.rows[index].sortDate != row.sortDate
+            guard let index = model.index(of: row.mergeKey), model.rows[index].sortDate != row.sortDate else { return false }
+            return visible.contains(index) || HeldRow.landsBetween(row, model.rows[first], model.rows[last])
         }
     }
 

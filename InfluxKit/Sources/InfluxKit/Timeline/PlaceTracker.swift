@@ -109,6 +109,12 @@ public final class PlaceTracker {
     /// store last delivered, or a move of its own that the store is
     /// writing.
     public private(set) var place: ReadingPlace?
+    /// The screen has been taken to this move or to the row that stands
+    /// for it here. A touch can defer that until the reader lets go.
+    public func hasPresented(_ stored: ReadingPlace) -> Bool {
+        place?.identity == stored.identity && wentTo == stored.identity
+    }
+
     /// The reading place the timeline opens on, when it has one.
     public private(set) var openingPlace: ReadingPlace?
     /// Whether the place the timeline opens on came from another device
@@ -129,7 +135,8 @@ public final class PlaceTracker {
     private var readerMovedAt = Date.distantPast
     /// A move the store is writing, and the place it replaces. The next
     /// save waits for the store's answer, so two can't land out of order.
-    private var saving: (place: ReadingPlace, replaced: ReadingPlace?)?
+    private var saving: (place: ReadingPlace, replaced: ReadingPlace?,
+                         seen: ReadingPlace.Identity?, wentTo: ReadingPlace.Identity?)?
 
     /// A place followed or opened on that the screen can't show at its top
     /// yet: its own row isn't here, so the timeline went to the row nearest
@@ -159,7 +166,9 @@ public final class PlaceTracker {
     /// Takes the place the store held when the timeline was read. One the
     /// store delivered since may have replaced it.
     public func begin(with stored: ReadingPlace?) {
-        let opened = Self.standing(stored, place)
+        // A conflict can settle on a move with a lower count when this
+        // device's unsent moves lost. The store has already decided.
+        let opened = place ?? stored
         openingPlace = opened
         place = opened
     }
@@ -221,14 +230,21 @@ public final class PlaceTracker {
     /// every device takes should be traceable to something the reader did.
     public func save(from screen: some PlaceScreen, at now: Date, because reason: String) -> PlaceSaveOutcome {
         let rows = screen.rows
-        guard moved, !rows.isEmpty, saving == nil else { return .nothing }
+        guard !rows.isEmpty, saving == nil else { return .nothing }
+        guard moved else {
+            // A touch held still can defer a remote move. Releasing it
+            // follows the place without inventing a local move.
+            goToPlaceOnce(on: screen)
+            return .nothing
+        }
         moved = false
         let index = screen.rowToSave
         let row = rows[index]
         let known = place
         if let known, known.mergeKey == row.mergeKey {
-            // Back on the place itself: nothing to save, and they see it.
-            seen = known.identity
+            // Its row may have moved back since the place was set. Only
+            // seeing where it stands now counts as reaching the place.
+            noteSeen(on: screen)
             return .nothing
         }
         // The place's row on the screen where they stopped counts too.
@@ -245,7 +261,7 @@ public final class PlaceTracker {
         let stamp = min(readerMovedAt == .distantPast ? now : readerMovedAt, now)
         let moving = ReadingPlace(viewID: viewID, mergeKey: row.mergeKey, sortDate: row.sortDate, updatedAt: stamp,
                                   move: ReadingPlace.move(after: known?.move))
-        saving = (moving, known)
+        saving = (moving, known, seen, wentTo)
         place = moving
         seen = moving.identity
         wentTo = moving.identity
@@ -280,8 +296,8 @@ public final class PlaceTracker {
             // even if the reader is still on this row.
             guard holds else { return false }
             place = sent.replaced
-            seen = sent.replaced?.identity
-            wentTo = sent.replaced?.identity
+            seen = sent.seen
+            wentTo = sent.wentTo
             moved = true
             return false
         }
@@ -302,6 +318,7 @@ public final class PlaceTracker {
     public func arrivedBeforeOpening(_ stored: ReadingPlace) {
         if let place, place.mergeKey == stored.mergeKey {
             take(stored)
+            openingPlace = stored
             return
         }
         openingPlace = stored
@@ -323,8 +340,8 @@ public final class PlaceTracker {
         place = stored
         guard !screen.isScrolling, !moved else {
             note("no follow: place \(stored.mergeKey), scrolling \(screen.isScrolling), moved \(moved)")
-            // Their pause saves where they are, or takes them to it.
-            moved = true
+            // A real move is weighed at the pause. A stationary touch
+            // only defers following until the reader lets go.
             return .stayed
         }
         go(to: stored, on: screen)

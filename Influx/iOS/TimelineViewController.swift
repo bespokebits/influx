@@ -179,7 +179,9 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
 
     /// A touch scroll, or a VoiceOver, Switch Control or keyboard scroll,
     /// which move the view without a touch.
-    var isReaderInput: Bool { isScrolling || collectionView.handledReaderInputRecently }
+    var isReaderInput: Bool {
+        collectionView.isDragging || collectionView.isDecelerating || collectionView.handledReaderInputRecently
+    }
 
     func setViewportTop(_ y: CGFloat, animated: Bool) {
         let insets = collectionView.adjustedContentInset

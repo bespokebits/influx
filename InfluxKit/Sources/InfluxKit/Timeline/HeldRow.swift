@@ -50,8 +50,9 @@ public enum HeldRow {
     /// is off the screen, as a change of height on the screen does, and the
     /// timeline asks again once the reader has scrolled.
     public static func keepingMovesOffScreen(_ rows: [TimelineRow],
-                                             onScreen: [TimelineRow]) -> (rows: [TimelineRow], kept: [String]) {
-        guard !onScreen.isEmpty else { return (rows, []) }
+                                             onScreen: [TimelineRow],
+                                             previous: (String) -> TimelineRow? = { _ in nil }) -> (rows: [TimelineRow], kept: [String]) {
+        guard let first = onScreen.first, let last = onScreen.last else { return (rows, []) }
         var shown: [String: TimelineRow] = [:]
         shown.reserveCapacity(onScreen.count)
         for row in onScreen { shown[row.mergeKey] = row }
@@ -59,7 +60,10 @@ public enum HeldRow {
         var others: [TimelineRow] = []
         others.reserveCapacity(rows.count)
         for row in rows {
-            if let was = shown[row.mergeKey], was.sortDate != row.sortDate {
+            // An offscreen row can also move *into* the middle of the
+            // viewport, displacing the posts below it. Hold its old slot.
+            let was = shown[row.mergeKey] ?? (landsBetween(row, first, last) ? previous(row.mergeKey) : nil)
+            if let was, was.sortDate != row.sortDate {
                 kept.append(was)
             } else {
                 others.append(row)
@@ -83,4 +87,9 @@ public enum HeldRow {
         }
         return (others, kept.map(\.mergeKey))
     }
+    /// Whether a row would split two posts that are on the screen.
+    public static func landsBetween(_ row: TimelineRow, _ first: TimelineRow, _ last: TimelineRow) -> Bool {
+        ReadingPosition.comesBefore(first, row) && ReadingPosition.comesBefore(row, last)
+    }
+
 }

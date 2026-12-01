@@ -57,6 +57,7 @@ final class Sync {
         self.store = store
         self.containerID = containerID
         status.onCaughtUp = { [weak gate] phase in gate?.syncFinished(phase) }
+        gate.placesPresented = { [store] in await TimelineController.placesPresented(in: store) }
         gate.show()
         gate.retry = { [weak self] in self?.syncNow() }
         gate.onLift = { [weak self] how in self?.note("the syncing screen lifted: \(how)") }
@@ -114,11 +115,14 @@ final class Sync {
                 self?.passFinished(failure: failure)
             }
         }
+        let fetched: InfluxSyncFramework.Fetched = { [weak gate] began in
+            Task { @MainActor in gate?.fetched(began: Date(timeIntervalSince1970: began)) }
+        }
         let containerID = containerID, zoneName = Self.zoneName
         // Off the main thread: starting queues the pending changes, which
         // reads them from the store and waits.
         let started = await Task.detached {
-            start(containerID as NSString, zoneName as NSString, state as NSData?, nextBatch, didChange, saveState, finished)
+            start(containerID as NSString, zoneName as NSString, state as NSData?, nextBatch, didChange, saveState, finished, fetched)
         }.value
         guard started else {
             // The button offers to try again.
@@ -168,8 +172,13 @@ final class Sync {
     /// "Syncing in Progress" screen when the app was away long enough for
     /// another device to have moved the place. `waitingForNetwork` after a
     /// wake, when the network may take a moment to return.
-    func cameBack(after away: Duration, waitingForNetwork: Bool = false) {
-        gate.cameBack(after: away, waitingForNetwork: waitingForNetwork)
+    func cameBack(after away: Duration, waitingForNetwork: Bool = false, fromBackground: Bool = false) {
+        if fromBackground {
+            // A phone can be suspended even during a quick switch to the Mac.
+            gate.show()
+        } else {
+            gate.cameBack(after: away, waitingForNetwork: waitingForNetwork)
+        }
         if away >= .seconds(1) {
             note("came back after \(away.components.seconds) s\(gate.isShowing ? ", behind the syncing screen" : "")")
         }
@@ -468,10 +477,11 @@ private enum InfluxSyncFramework {
     typealias NextBatch = @Sendable @convention(block) (Int) -> NSData?
     typealias DidChange = @Sendable @convention(block) (NSData) -> Bool
     typealias SaveState = @Sendable @convention(block) (NSData) -> Void
+    typealias Fetched = @Sendable @convention(block) (Double) -> Void
     typealias Finished = @Sendable @convention(block) (NSString?, Double) -> Void
     typealias Start = @convention(c) (
         NSString, NSString, NSData?,
-        @escaping NextBatch, @escaping DidChange, @escaping SaveState, @escaping Finished
+        @escaping NextBatch, @escaping DidChange, @escaping SaveState, @escaping Finished, @escaping Fetched
     ) -> Bool
     typealias Now = @convention(c) () -> Void
 

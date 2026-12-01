@@ -403,6 +403,21 @@ private struct Pair {
         return pair
     }
 
+    @Test func aMoveFromAnUncaughtUpScreenCannotRewindAPlaceWhoseRowMovedEarlier() async throws {
+        let pair = try await pairWithPosts()
+        let rows = try await pair.mac.rows()
+        // The shared place was set when row a sat after row c. Its post
+        // is back at its earlier position in this store.
+        try await pair.mac.moveReadingPlace(viewID: "all", to: (rows[2].sortDate.addingTimeInterval(1), rows[0].mergeKey))
+        try await pair.settle()
+        let move = try await pair.phone.moveReadingPlace(viewID: "all", to: (rows[1].sortDate, rows[1].mergeKey), knowing: .seen(nil))
+        guard case .stayedLocal = move else {
+            Issue.record("A move behind the shared reading position was accepted")
+            return
+        }
+        #expect(try await pair.phone.pendingSyncChanges().isEmpty)
+    }
+
     @Test func goingBackUpOnTheMacTakesThePhoneThere() async throws {
         let pair = try await pairWithPosts()
         let rows = try await pair.mac.rows()
@@ -911,6 +926,16 @@ private struct Pair {
         try await pair.syncMac()
         #expect(pair.server.records().filter { $0.type == .source }.count == 1)
         #expect(try await pair.mac.pendingSyncChanges().isEmpty)
+    }
+
+    @Test func aHandoffGetsIntoTheFirstBatchAheadOfOlderFeedChanges() async throws {
+        let store = try InfluxStore.inMemory()
+        try await store.save(sources: [rss, mastodon])
+        try await store.moveReadingPlace(viewID: "all", to: (t0, "post:a"))
+        let batch = try store.blocking.pendingBatch(limit: 1)
+        #expect(batch.map(\.change.type) == [.readingPlace])
+        #expect(batch.first?.record != nil)
+        #expect(try store.blocking.pendingBatch(limit: 0).isEmpty)
     }
 
     @Test func theBlockingBatchHoldsWhatTheAsyncCallsSend() async throws {

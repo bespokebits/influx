@@ -34,6 +34,8 @@ final class SyncReturns {
     private var observers: [(NotificationCenter, any NSObjectProtocol)] = []
     /// When Influx stopped being the active app, while it isn't.
     private var resignedAt: ContinuousClock.Instant?
+    private var lastInactiveInput: ContinuousClock.Instant?
+    private let inactiveInputGap: Duration
     private var windowsOpened = 0
 
     /// Longer than any wait for coming back, so the screen shows.
@@ -46,6 +48,7 @@ final class SyncReturns {
          distributedCenter: NotificationCenter = DistributedNotificationCenter.default(),
          isActive: @escaping () -> Bool = { NSApplication.shared.isActive },
          now: @escaping () -> ContinuousClock.Instant = { .now },
+         inactiveInputGap: Duration = .seconds(30),
          wentAway: @escaping () -> Void = {},
          cameBack: @escaping (_ away: Duration, _ waitingForNetwork: Bool) -> Void) {
         self.appCenter = appCenter
@@ -53,6 +56,7 @@ final class SyncReturns {
         self.distributedCenter = distributedCenter
         self.isActive = isActive
         self.now = now
+        self.inactiveInputGap = inactiveInputGap
         self.wentAway = wentAway
         self.cameBack = cameBack
     }
@@ -77,14 +81,28 @@ final class SyncReturns {
         cameBack(Self.always, false)
     }
 
+    /// AppKit can scroll a visible timeline while another app has focus.
+    /// Check before AppKit moves it. One continuous reading session needs
+    /// one catch-up, even if the wheel sends hundreds of events.
+    func willScrollTimeline() {
+        guard !isActive() else { return }
+        let instant = now()
+        let gap = lastInactiveInput.map { instant - $0 }
+        lastInactiveInput = instant
+        guard gap.map({ $0 >= inactiveInputGap }) ?? true else { return }
+        cameBack(Self.always, false)
+    }
+
     private func resigned() {
+        lastInactiveInput = nil
         resignedAt = now()
         wentAway()
     }
 
     private func becameActive() {
-        let away = resignedAt.map { now() - $0 } ?? .zero
+        let away = (lastInactiveInput ?? resignedAt).map { now() - $0 } ?? .zero
         resignedAt = nil
+        lastInactiveInput = nil
         cameBack(away, false)
     }
 

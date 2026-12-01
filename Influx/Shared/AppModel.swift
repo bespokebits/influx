@@ -117,7 +117,7 @@ final class AppModel {
     /// Coming back to the Mac app, which shows the "Syncing in Progress"
     /// screen: switching back after a while, waking, reopening the window.
     lazy var syncReturns: SyncReturns? = sync.map { sync in
-        SyncReturns(wentAway: { [weak self] in
+        SyncReturns(inactiveInputGap: sync.gate.away, wentAway: { [weak self] in
             Task { await self?.putAway() }
         }) { away, waitingForNetwork in sync.cameBack(after: away, waitingForNetwork: waitingForNetwork) }
     }

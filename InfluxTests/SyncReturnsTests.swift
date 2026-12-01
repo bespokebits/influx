@@ -41,6 +41,27 @@ import Testing
         _ = watcher
     }
 
+    @Test func readingAnInactiveWindowChecksBeforeScrollingAndAgainAfterAnIdleGap() {
+        let (watcher, h) = watching()
+        h.isActive = false
+        h.app.post(name: NSApplication.didResignActiveNotification, object: nil)
+        watcher.willScrollTimeline()
+        #expect(h.returns.map(\.away) == [SyncReturns.always])
+        for _ in 0..<15 {
+            h.now = h.now.advanced(by: .seconds(3))
+            watcher.willScrollTimeline()
+        }
+        #expect(h.returns.count == 1)
+        h.now = h.now.advanced(by: .seconds(30))
+        watcher.willScrollTimeline()
+        #expect(h.returns.count == 2)
+        h.now = h.now.advanced(by: .seconds(2))
+        h.isActive = true
+        h.app.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        watcher.willScrollTimeline()
+        #expect(h.returns.map(\.away) == [SyncReturns.always, SyncReturns.always, .seconds(2)])
+    }
+
     @Test func wakingInFrontShowsTheScreenAndWaitsForTheNetwork() {
         let (watcher, h) = watching()
         h.workspace.post(name: NSWorkspace.didWakeNotification, object: nil)
@@ -93,7 +114,7 @@ import Testing
 
     /// The gate takes "always" as long enough to show.
     @Test func alwaysIsLongerThanAnyWait() {
-        let gate = SyncingGate(settle: .zero, defaults: nil)
+        let gate = SyncingGate(defaults: nil)
         gate.cameBack(after: SyncReturns.always)
         #expect(gate.isShowing)
         gate.syncFinished(.synced)

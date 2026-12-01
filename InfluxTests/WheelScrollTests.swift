@@ -8,6 +8,44 @@ import Testing
 // Serialized so the timed runs never overlap.
 @MainActor @Suite(.serialized)
 struct WheelScrollTests {
+    @Test func inactiveWheelChecksSyncBeforeAppKitMovesTheDocument() throws {
+        let scroll = TimelineScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 600))
+        scroll.documentView = FlippedView(frame: NSRect(x: 0, y: 0, width: 400, height: 10_000))
+        let gate = SyncingGate(defaults: nil)
+        let prior = SyncingGate.app
+        SyncingGate.app = gate
+        defer { SyncingGate.app = prior }
+        let watcher = SyncReturns(isActive: { false }) { away, waiting in
+            gate.cameBack(after: away, waitingForNetwork: waiting)
+        }
+        scroll.willScroll = watcher.willScrollTimeline
+        let top = scroll.contentView.bounds.minY
+        scroll.scrollWheel(with: try wheel(lines: -3))
+        #expect(gate.isShowing)
+        #expect(scroll.contentView.bounds.minY == top)
+        #expect(!scroll.handledReaderInputRecently)
+        gate.syncFinished(.synced)
+        scroll.scrollWheel(with: try wheel(lines: -3))
+        #expect(scroll.handledReaderInputRecently)
+    }
+
+    @Test func aTrackpadGestureHeldBySyncNeedsANewGestureAfterTheCoverLifts() throws {
+        let scroll = TimelineScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 600))
+        let gate = SyncingGate(defaults: nil)
+        let prior = SyncingGate.app
+        SyncingGate.app = gate
+        defer { SyncingGate.app = prior }
+        gate.show()
+        scroll.scrollWheel(with: try pixels(-20, phase: .began))
+        gate.syncFinished(.synced)
+        let continuation = try pixels(-20, phase: .changed)
+        #expect(continuation.phase == .changed)
+        scroll.scrollWheel(with: continuation)
+        #expect(!scroll.handledReaderInputRecently)
+        scroll.scrollWheel(with: try pixels(-20, phase: .began))
+        #expect(scroll.handledReaderInputRecently)
+    }
+
     @Test func aWheelNotchMovesFurtherThanAppKitsDefault() async throws {
         let plain = try await moved(by: wheel(lines: -3), in: NSScrollView())
         let timeline = try await moved(by: wheel(lines: -3), in: TimelineScrollView())
@@ -93,9 +131,10 @@ struct WheelScrollTests {
         return wheel
     }
 
-    private func pixels(_ points: Int32) throws -> NSEvent {
+    private func pixels(_ points: Int32, phase: CGScrollPhase? = nil) throws -> NSEvent {
         let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1,
                                          wheel1: points, wheel2: 0, wheel3: 0))
+        if let phase { event.setIntegerValueField(.scrollWheelEventScrollPhase, value: Int64(phase.rawValue)) }
         let scroll = try #require(NSEvent(cgEvent: event))
         #expect(scroll.hasPreciseScrollingDeltas)
         return scroll

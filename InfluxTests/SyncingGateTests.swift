@@ -6,10 +6,10 @@ import Testing
 
 @MainActor
 @Suite(.serialized) struct SyncingGateTests {
-    private func gate(limit: Duration = .seconds(3), settle: Duration = .zero, away: Duration = .seconds(30),
+    private func gate(limit: Duration = .seconds(3), away: Duration = .seconds(30),
                       retryAfter: Duration = .milliseconds(500), placeLimit: Duration = .seconds(10),
                       defaults: UserDefaults? = nil) -> SyncingGate {
-        SyncingGate(limit: limit, settle: settle, away: away, retryAfter: retryAfter, placeLimit: placeLimit,
+        SyncingGate(limit: limit, away: away, retryAfter: retryAfter, placeLimit: placeLimit,
                     placePoll: .milliseconds(20), defaults: defaults)
     }
 
@@ -42,7 +42,7 @@ import Testing
         #expect(gate.isShowing)
         try await Task.sleep(for: .milliseconds(600))
         #expect(!gate.isShowing)
-        #expect(gate.lifted == .synced)
+        #expect(gate.lifted == .slow)
     }
 
     /// With nothing stuck, the screen lifts as soon as the sync lands.
@@ -109,18 +109,38 @@ import Testing
         #expect(gate.lifted == .synced)
     }
 
-    @Test func staysAMomentAfterTheSyncSoThePlaceReachesTheTimeline() async throws {
-        let gate = gate(settle: .milliseconds(200))
+    @Test func onlyAFreshFetchCanOpenWhileAnUploadIsStillPending() async throws {
+        let gate = gate()
+        var presented = false
+        gate.placesPresented = { presented }
+        gate.show()
+        gate.fetched(began: .distantPast)
+        #expect(gate.isShowing)
+        gate.fetched(began: .now)
+        gate.syncFinished(.failed("upload failed"))
+        #expect(gate.isShowing)
+        presented = true
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(gate.lifted == .synced)
+    }
+
+    @Test func waitsForTheTimelineToPresentTheCommittedPlace() async throws {
+        let gate = gate()
+        var presented = false
+        gate.placesPresented = { presented }
         gate.show()
         gate.syncFinished(.synced)
         #expect(gate.isShowing)
-        try await Task.sleep(for: .milliseconds(400))
+        try await Task.sleep(for: .milliseconds(350))
+        #expect(gate.isShowing)
+        presented = true
+        try await Task.sleep(for: .milliseconds(100))
         #expect(!gate.isShowing)
         #expect(gate.lifted == .synced)
     }
 
     @Test func liftsAtOnceOfflineOnThisDevicesPlace() {
-        let gate = gate(settle: .seconds(10))
+        let gate = gate()
         gate.show()
         gate.syncFinished(.failed(SyncStatus.offlineMessage))
         #expect(!gate.isShowing)
@@ -146,7 +166,11 @@ import Testing
     /// A sync that lands, or a limit that runs out, from an earlier showing
     /// doesn't lift the screen shown since.
     @Test func anEarlierShowingDoesntLiftALaterOne() async throws {
-        let gate = gate(limit: .milliseconds(300), settle: .milliseconds(150))
+        let gate = gate(limit: .milliseconds(300))
+        gate.placesPresented = {
+            try? await Task.sleep(for: .milliseconds(150))
+            return true
+        }
         gate.show()
         gate.syncFinished(.synced)
         try await Task.sleep(for: .milliseconds(50))
@@ -263,7 +287,7 @@ import Testing
         let defaults = try #require(UserDefaults(suiteName: "SyncingGateTests-\(UUID())"))
         defaults.set(SyncingScene.ribbon.rawValue, forKey: SyncingGate.lastSceneKey)
         var picked: SyncingScene?
-        let gate = SyncingGate(settle: .zero, defaults: defaults) { last in
+        let gate = SyncingGate(defaults: defaults) { last in
             picked = last
             return .masthead
         }

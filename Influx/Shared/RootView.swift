@@ -225,11 +225,11 @@ struct RootView: View {
                     // every source again.
                     app.sammyInbox.send()
                     #if os(iOS)
-                    // The phone stops syncing while away, so a long absence
-                    // waits for the place again before it can be scrolled.
+                    // A backgrounded phone may have missed another device's
+                    // move. A brief inactive interruption did not suspend it.
                     let away = wentAwayAt.map { ContinuousClock.now - $0 } ?? .zero
+                    app.sync?.cameBack(after: away, fromBackground: wentAwayAt != nil)
                     wentAwayAt = nil
-                    app.sync?.cameBack(after: away)
                     #endif
                     // The Mac's returns (switching back, waking, reopening
                     // the window) are watched by SyncReturns, from AppKit:

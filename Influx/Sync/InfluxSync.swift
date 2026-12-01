@@ -28,6 +28,8 @@ public typealias NextBatch = @Sendable @convention(block) (Int) -> NSData?
 public typealias DidChange = @Sendable @convention(block) (NSData) -> Bool
 /// Hands the app the engine's state to keep, and asks for it at startup.
 public typealias SaveState = @Sendable @convention(block) (NSData) -> Void
+/// A direct read requested at this time reached iCloud and was committed.
+public typealias Fetched = @Sendable @convention(block) (Double) -> Void
 /// Tells the app a sync pass (one `influx_sync_now`, or the first one at
 /// start) has finished: nil when it reached iCloud, or what went wrong,
 /// as the log shows it (`CKError <code> <name> …`); and when the pass
@@ -45,7 +47,7 @@ private let engine = OSAllocatedUnfairLock<Engine?>(initialState: nil)
 public func influx_sync_start(
     _ container: NSString, _ zone: NSString, _ state: NSData?,
     _ nextBatch: @escaping NextBatch, _ didChange: @escaping DidChange, _ saveState: @escaping SaveState,
-    _ finished: @escaping Finished
+    _ finished: @escaping Finished, _ fetched: @escaping Fetched
 ) -> Bool {
     // Bridged before the lock, since NSString and NSData aren't Sendable.
     let container = container as String, zone = zone as String, state = state as Data?
@@ -53,7 +55,7 @@ public func influx_sync_start(
         current?.stop()
         let started = Engine(
             container: container, zone: zone, state: state,
-            nextBatch: nextBatch, didChange: didChange, saveState: saveState, finished: finished
+            nextBatch: nextBatch, didChange: didChange, saveState: saveState, finished: finished, fetched: fetched
         )
         current = started
         return started != nil
@@ -123,6 +125,7 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
     private let didChange: DidChange
     private let saveState: SaveState
     private let finished: Finished
+    private let fetchedChanges: Fetched
     private var syncEngine: CKSyncEngine?
     private let database: CKDatabase
     /// The change tag of each record this device last saved, so a direct
@@ -133,9 +136,14 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
     /// or not, reports the first one since it began even when its fetch
     /// and send returned.
     private let reportedFailures = OSAllocatedUnfairLock(initialState: ReportedFailures())
-    /// Who waits on the direct fetch under way, or nil when none runs, so
-    /// overlapping requests share it.
-    private let directFetch = OSAllocatedUnfairLock<[@Sendable (String?) -> Void]?>(initialState: nil)
+    private typealias FetchCompletion = @Sendable (String?) -> Void
+    /// A return to the timeline needs a fetch started after the return.
+    /// Callers arriving during one fetch share the next trip to iCloud.
+    private struct DirectFetch {
+        var current: [FetchCompletion] = []
+        var next: [FetchCompletion] = []
+    }
+    private let directFetch = OSAllocatedUnfairLock(initialState: DirectFetch())
     /// Fetches from the engine the app couldn't keep, delivered again at
     /// the next sync: the engine has already moved past them.
     private let undelivered = OSAllocatedUnfairLock<[Report]>(initialState: [])
@@ -146,12 +154,13 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
 
     init?(container: String, zone: String, state: Data?,
           nextBatch: @escaping NextBatch, didChange: @escaping DidChange, saveState: @escaping SaveState,
-          finished: @escaping Finished) {
+          finished: @escaping Finished, fetched: @escaping Fetched) {
         self.zoneID = CKRecordZone.ID(zoneName: zone, ownerName: CKCurrentUserDefaultName)
         self.nextBatch = nextBatch
         self.didChange = didChange
         self.saveState = saveState
         self.finished = finished
+        self.fetchedChanges = fetched
         let cloud = CKContainer(identifier: container)
         let database = cloud.privateCloudDatabase
         self.database = database
@@ -193,7 +202,12 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
         let began = Date().timeIntervalSince1970
         Task {
             async let direct: String? = withCheckedContinuation { done in
-                self.fetchDirectly { done.resume(returning: $0) }
+                self.fetchDirectly { failure in
+                    // The direct fetch has committed every incoming row.
+                    // An unrelated upload must not hold the reader here.
+                    if failure == nil { self.fetchedChanges(began) }
+                    done.resume(returning: failure)
+                }
             }
             var failure: String?
             do {
@@ -234,15 +248,18 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
     /// don't mind seeing a record twice.
     /// `done` gets nil when the fetch reached the zone, or what failed.
     private func fetchDirectly(then done: @escaping @Sendable (String?) -> Void) {
-        let started = directFetch.withLock { waiting in
-            if waiting != nil {
-                waiting?.append(done)
+        let start = directFetch.withLock { fetch in
+            if !fetch.current.isEmpty {
+                fetch.next.append(done)
                 return false
             }
-            waiting = [done]
+            fetch.current = [done]
             return true
         }
-        guard started else { return }
+        if start { startDirectFetch() }
+    }
+
+    private func startDirectFetch() {
         let token = UserDefaults.standard.data(forKey: Self.tokenKey).flatMap {
             try? NSKeyedUnarchiver.unarchivedObject(ofClass: CKServerChangeToken.self, from: $0)
         }
@@ -334,11 +351,14 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
 
     /// Ends the direct fetch, telling everyone who waited on it.
     private func finishDirectFetch(_ failure: String?) {
-        let waiting = directFetch.withLock { waiting in
-            defer { waiting = nil }
-            return waiting ?? []
+        let (finished, again) = directFetch.withLock { fetch in
+            let finished = fetch.current
+            fetch.current = fetch.next
+            fetch.next = []
+            return (finished, !fetch.current.isEmpty)
         }
-        for done in waiting { done(failure) }
+        for done in finished { done(failure) }
+        if again { startDirectFetch() }
     }
 
     /// Forgets the direct fetch's place, as when the account changes.
