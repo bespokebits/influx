@@ -1331,7 +1331,7 @@ public final class InfluxStore: Sendable {
     public func moveReadingPlace(viewID: String, to row: (sortDate: Date, mergeKey: String), at now: Date = Date(),
                                  knowing knowledge: PlaceKnowledge = .current,
                                  because reason: String? = nil) async throws -> ReadingPlaceMove {
-        try await writer.write { db in
+        let write: @Sendable (Database) throws -> ReadingPlaceMove = { db in
             let current = try ReadingPlace.fetchOne(db, key: viewID)
             if let current, current.mergeKey == row.mergeKey {
                 return .unchanged(current)
@@ -1361,6 +1361,15 @@ public final class InfluxStore: Sendable {
                 was \(SyncJournal.describe(current))
                 """)
             return .moved(place)
+        }
+        do {
+            return try await writer.write(write)
+        } catch let error as DatabaseError where error.resultCode == .SQLITE_BUSY || error.resultCode == .SQLITE_LOCKED {
+            // There may be no next scroll after the phone locks. Retry
+            // once, outside the transaction, with exactly the knowledge
+            // the reader had. A remote move in between must still win.
+            try await Task.sleep(for: .milliseconds(200))
+            return try await writer.write(write)
         }
     }
 

@@ -1259,6 +1259,7 @@ final class TimelineController {
 
     /// Takes the store's answer to a save; nil when it couldn't write.
     private func wrote(_ save: PlaceSave, as outcome: ReadingPlaceMove?) {
+        if outcome == nil { note("the reading position could not be saved locally") }
         let screen = didInitialScroll && model.count > 0 ? surface.map { Screen(timeline: self, surface: $0) } : nil
         if tracker.saved(save, as: outcome, on: screen) {
             updateUnread(now: true)
