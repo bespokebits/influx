@@ -55,13 +55,13 @@ final class SyncStatus {
     /// When the shown sync began, so the dots circle at least one turn
     /// rather than flicker; nil when no shown sync is under way.
     @ObservationIgnored private var shownSince: ContinuousClock.Instant? = .now
-    /// The same moment by the wall clock, which passes are stamped with: a
+    /// The monotonic instant used to order passes across the framework: a
     /// pass that began before it is an older one that overlapped, and
     /// doesn't end the shown sync.
-    @ObservationIgnored private var shownAt: Date? = .distantPast
+    @ObservationIgnored private var shownAt: DispatchTime? = DispatchTime(uptimeNanoseconds: 0)
     /// When the newest pass reported so far began: passes can finish out
     /// of order, and an older one's word never replaces a newer one's.
-    @ObservationIgnored private var newestReported = Date.distantPast
+    @ObservationIgnored private var newestReported = DispatchTime(uptimeNanoseconds: 0)
     @ObservationIgnored private var settling: Task<Void, Never>?
     @ObservationIgnored private let minimumShown: Duration
 
@@ -79,12 +79,12 @@ final class SyncStatus {
         // The circling counts from the first request; only passes begun
         // since the latest one can end it.
         if shownSince == nil { shownSince = .now }
-        shownAt = .now
+        shownAt = .now()
     }
 
     /// A sync pass that `began` then finished: `failure` is nil when it
     /// reached iCloud, or the framework's description of what went wrong.
-    func finished(failure: String?, began: Date) {
+    func finished(failure: String?, began: DispatchTime, at now: Date = .now) {
         if let shownAt, began < shownAt {
             // An older pass that overlapped the shown one, which reports
             // for itself.
@@ -93,7 +93,7 @@ final class SyncStatus {
         guard began >= newestReported else { return }
         newestReported = began
         if let failure {
-            note(Problem(at: .now, message: Self.message(for: failure)))
+            note(Problem(at: now, message: Self.message(for: failure)))
             settling?.cancel()
             settling = nil
             shownSince = nil
@@ -101,7 +101,7 @@ final class SyncStatus {
             phase = .failed(Self.message(for: failure))
             return
         }
-        lastSynced = .now
+        lastSynced = now
         guard let since = shownSince else {
             // A background poll: it only clears a failure.
             if case .failed = phase { phase = .synced }

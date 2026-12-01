@@ -30,6 +30,15 @@ final class SyncingGate {
     }
 
     private(set) var isShowing = false
+    /// The iPhone covers its old rows on entering the background. A fetch
+    /// that finishes while it is away cannot reveal them on the next return.
+    private var awaitsReturn = false
+    var coversTimeline: Bool { isShowing || awaitsReturn }
+
+    func prepareForReturn() {
+        awaitsReturn = true
+    }
+
     /// The animation shown this time.
     private(set) var scene: SyncingScene = .inTray
     /// How it lifted last, or nil while showing or before it ever has.
@@ -42,7 +51,7 @@ final class SyncingGate {
     /// every way of moving the reader that the SwiftUI cover doesn't stop
     /// by itself: VoiceOver, keys, the Mac's wheel and scroller, the status
     /// bar and jumps from menus.
-    static var holdsTimeline: Bool { app?.isShowing == true }
+    static var holdsTimeline: Bool { app?.coversTimeline == true }
 
     /// The longest the screen waits for the sync.
     @ObservationIgnored let limit: Duration
@@ -76,7 +85,7 @@ final class SyncingGate {
     @ObservationIgnored private let pick: (SyncingScene?) -> SyncingScene
     @ObservationIgnored private let defaults: UserDefaults?
     @ObservationIgnored private var round = 0
-    @ObservationIgnored private var requestedAt = Date.distantPast
+    @ObservationIgnored private var requestedAt = DispatchTime(uptimeNanoseconds: 0)
     @ObservationIgnored private var receivedChanges = false
     @ObservationIgnored private var timer: Task<Void, Never>?
 
@@ -105,10 +114,10 @@ final class SyncingGate {
     /// rather than lifting, until `limit`.
     func show(waitingForNetwork: Bool = false) {
         round += 1
-        requestedAt = .now
+        requestedAt = .now()
         receivedChanges = false
         let mine = round
-        if !isShowing {
+        if !isShowing || awaitsReturn {
             let last = defaults?.string(forKey: Self.lastSceneKey).flatMap(SyncingScene.init(rawValue:))
             scene = pick(last)
             defaults?.set(scene.rawValue, forKey: Self.lastSceneKey)
@@ -118,6 +127,7 @@ final class SyncingGate {
         waitsForNetwork = waitingForNetwork || (isShowing && waitsForNetwork)
         lifted = nil
         isShowing = true
+        awaitsReturn = false
         timer?.cancel()
         placeWait?.cancel()
         placeWait = nil
@@ -141,7 +151,7 @@ final class SyncingGate {
 
     /// Only a read requested since this return can uncover the timeline.
     /// The sync button continues to report the outgoing part of the pass.
-    func fetched(began: Date) {
+    func fetched(began: DispatchTime) {
         guard began >= requestedAt else { return }
         syncFinished(.synced)
     }

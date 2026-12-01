@@ -29,13 +29,13 @@ public typealias DidChange = @Sendable @convention(block) (NSData) -> Bool
 /// Hands the app the engine's state to keep, and asks for it at startup.
 public typealias SaveState = @Sendable @convention(block) (NSData) -> Bool
 /// A direct read requested at this time reached iCloud and was committed.
-public typealias Fetched = @Sendable @convention(block) (Double) -> Void
+public typealias Fetched = @Sendable @convention(block) (UInt64) -> Void
 /// Tells the app a sync pass (one `influx_sync_now`, or the first one at
 /// start) has finished: nil when it reached iCloud, or what went wrong,
 /// as the log shows it (`CKError <code> <name> …`); and when the pass
-/// began, in seconds since 1970, so the app can tell an older pass that
+/// began, in monotonic uptime nanoseconds, so the app can tell an older pass that
 /// overlapped from the one it asked for.
-public typealias Finished = @Sendable @convention(block) (NSString?, Double) -> Void
+public typealias Finished = @Sendable @convention(block) (NSString?, UInt64) -> Void
 
 /// The engine running now, if any.
 private let engine = OSAllocatedUnfairLock<Engine?>(initialState: nil)
@@ -200,7 +200,7 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
         _ = deliver(nil, fromEngine: false)
         let requests = queuePendingWork()?.requests ?? [.fetch, .send]
         let finished = finished
-        let began = Date().timeIntervalSince1970
+        let began = DispatchTime.now().uptimeNanoseconds
         Task {
             async let direct: String? = withCheckedContinuation { done in
                 self.fetchDirectly { failure in

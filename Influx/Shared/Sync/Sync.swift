@@ -95,7 +95,7 @@ final class Sync {
         }
         guard let start = InfluxSyncFramework.start else {
             didStart = false
-            status.finished(failure: "iCloud sync couldn't load", began: .now)
+            status.finished(failure: "iCloud sync couldn't load", began: .now())
             return
         }
         let nextBatch: InfluxSyncFramework.NextBatch = { [store] limit in Sync.batch(from: store, limit: limit) }
@@ -117,14 +117,14 @@ final class Sync {
         }
         let finished: InfluxSyncFramework.Finished = { [weak self] failure, began in
             let failure = failure as String?
-            let began = Date(timeIntervalSince1970: began)
+            let began = DispatchTime(uptimeNanoseconds: began)
             Task { @MainActor in
                 self?.status.finished(failure: failure, began: began)
                 self?.passFinished(failure: failure)
             }
         }
         let fetched: InfluxSyncFramework.Fetched = { [weak gate] began in
-            Task { @MainActor in gate?.fetched(began: Date(timeIntervalSince1970: began)) }
+            Task { @MainActor in gate?.fetched(began: DispatchTime(uptimeNanoseconds: began)) }
         }
         let containerID = containerID, zoneName = Self.zoneName
         // Off the main thread: starting queues the pending changes, which
@@ -135,7 +135,7 @@ final class Sync {
         guard started else {
             // The button offers to try again.
             didStart = false
-            status.finished(failure: "iCloud sync couldn't start", began: .now)
+            status.finished(failure: "iCloud sync couldn't start", began: .now())
             note("iCloud sync couldn't start")
             return
         }
@@ -485,8 +485,8 @@ private enum InfluxSyncFramework {
     typealias NextBatch = @Sendable @convention(block) (Int) -> NSData?
     typealias DidChange = @Sendable @convention(block) (NSData) -> Bool
     typealias SaveState = @Sendable @convention(block) (NSData) -> Bool
-    typealias Fetched = @Sendable @convention(block) (Double) -> Void
-    typealias Finished = @Sendable @convention(block) (NSString?, Double) -> Void
+    typealias Fetched = @Sendable @convention(block) (UInt64) -> Void
+    typealias Finished = @Sendable @convention(block) (NSString?, UInt64) -> Void
     typealias Start = @convention(c) (
         NSString, NSString, NSData?,
         @escaping NextBatch, @escaping DidChange, @escaping SaveState, @escaping Finished, @escaping Fetched

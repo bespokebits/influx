@@ -110,14 +110,33 @@ import Testing
         #expect(gate.lifted == .synced)
     }
 
+    @Test func goingIntoTheBackgroundCoversTheOldRowsUntilAFreshReturnRead() async throws {
+        let gate = gate(limit: .milliseconds(35))
+        gate.show()
+        gate.prepareForReturn()
+        // An earlier pass can finish, and the phone can remain suspended
+        // longer than a normal catch-up, without uncovering the old rows.
+        gate.fetched(began: .now())
+        try await Task.sleep(for: .milliseconds(65))
+        #expect(!gate.isShowing)
+        #expect(gate.coversTimeline)
+
+        let beforeReturn = DispatchTime.now()
+        gate.show(waitingForNetwork: true)
+        gate.fetched(began: beforeReturn)
+        #expect(gate.coversTimeline)
+        gate.fetched(began: .now())
+        #expect(!gate.coversTimeline)
+    }
+
     @Test func onlyAFreshFetchCanOpenWhileAnUploadIsStillPending() async throws {
         let gate = gate()
         var presented = false
         gate.placesPresented = { presented }
         gate.show()
-        gate.fetched(began: .distantPast)
+        gate.fetched(began: DispatchTime(uptimeNanoseconds: 0))
         #expect(gate.isShowing)
-        gate.fetched(began: .now)
+        gate.fetched(began: .now())
         gate.syncFinished(.failed("upload failed"))
         #expect(gate.isShowing)
         presented = true
@@ -146,7 +165,7 @@ import Testing
         sync.gate.syncFinished(.failed(SyncStatus.offlineMessage))
         #expect(sync.gate.isShowing)
         sync.gate.placesPresented = nil
-        sync.gate.fetched(began: .now)
+        sync.gate.fetched(began: .now())
         #expect(sync.gate.lifted == .synced)
     }
 
@@ -313,13 +332,13 @@ import Testing
         let status = SyncStatus(minimumShown: .zero)
         var ended: [SyncStatus.Phase] = []
         status.onCaughtUp = { ended.append($0) }
-        status.finished(failure: nil, began: .now)
+        status.finished(failure: nil, began: .now())
         #expect(ended == [.synced])
         // A background poll while not catching up says nothing.
-        status.finished(failure: nil, began: .now)
+        status.finished(failure: nil, began: .now())
         #expect(ended == [.synced])
         status.began()
-        status.finished(failure: "CKError 3 networkUnavailable", began: .now)
+        status.finished(failure: "CKError 3 networkUnavailable", began: .now())
         #expect(ended == [.synced, .failed(SyncStatus.offlineMessage)])
     }
 

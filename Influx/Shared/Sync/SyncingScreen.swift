@@ -12,11 +12,11 @@ struct SyncingOverlay: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            if gate.isShowing {
+            if gate.coversTimeline {
                 SyncingScreen(scene: gate.scene)
-                    .transition(.opacity)
+                    .transition(.asymmetric(insertion: .identity, removal: .opacity))
             }
-            if let note, let text = Self.text(for: note) {
+            if !gate.coversTimeline, let note, let text = Self.text(for: note) {
                 Text(text)
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Color.paint(Broadsheet.ink))
@@ -30,10 +30,10 @@ struct SyncingOverlay: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(.easeOut(duration: 0.35), value: gate.isShowing)
+        .animation(.easeOut(duration: 0.35), value: gate.coversTimeline)
         .animation(.easeOut(duration: 0.25), value: note)
         // Only the screen itself takes touches; the note doesn't.
-        .allowsHitTesting(gate.isShowing)
+        .allowsHitTesting(gate.coversTimeline)
         .onChange(of: gate.lifted) { _, lifted in
             note = lifted
             guard let lifted else { return }

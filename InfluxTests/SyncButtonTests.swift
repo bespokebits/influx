@@ -9,18 +9,18 @@ import Testing
     @Test func startsAsStartingAndRestsOnceTheFirstSyncLands() async throws {
         let status = SyncStatus(minimumShown: .zero)
         #expect(status.phase == .starting)
-        status.finished(failure: nil, began: .now)
+        status.finished(failure: nil, began: .now())
         #expect(status.phase == .synced)
     }
 
     @Test func aShownSyncCirclesForAtLeastAMoment() async throws {
         let status = SyncStatus(minimumShown: .milliseconds(300))
-        status.finished(failure: nil, began: .now)
+        status.finished(failure: nil, began: .now())
         try await Task.sleep(for: .milliseconds(350))
         #expect(status.phase == .synced)
         status.began()
         #expect(status.phase == .syncing)
-        status.finished(failure: nil, began: .now)
+        status.finished(failure: nil, began: .now())
         #expect(status.phase == .syncing)
         try await Task.sleep(for: .milliseconds(400))
         #expect(status.phase == .synced)
@@ -30,22 +30,22 @@ import Testing
     /// the next one that works clears it.
     @Test func backgroundPollsOnlyShowAndClearFailures() async throws {
         let status = SyncStatus(minimumShown: .zero)
-        status.finished(failure: nil, began: .now)
-        status.finished(failure: nil, began: .now)
+        status.finished(failure: nil, began: .now())
+        status.finished(failure: nil, began: .now())
         #expect(status.phase == .synced)
-        status.finished(failure: "CKError 3 networkUnavailable Network Unavailable", began: .now)
+        status.finished(failure: "CKError 3 networkUnavailable Network Unavailable", began: .now())
         #expect(status.phase == .failed("You're offline"))
-        status.finished(failure: nil, began: .now)
+        status.finished(failure: nil, began: .now())
         #expect(status.phase == .synced)
     }
 
     @Test func aFailureWinsOverTheWaitToRest() async throws {
         let status = SyncStatus(minimumShown: .milliseconds(300))
-        status.finished(failure: nil, began: .now)
+        status.finished(failure: nil, began: .now())
         try await Task.sleep(for: .milliseconds(350))
         status.began()
-        status.finished(failure: nil, began: .now)
-        status.finished(failure: "CKError 9 notAuthenticated", began: .now)
+        status.finished(failure: nil, began: .now())
+        status.finished(failure: "CKError 9 notAuthenticated", began: .now())
         try await Task.sleep(for: .milliseconds(400))
         #expect(status.phase == .failed("Sign in to iCloud to sync"))
         // Tapping retries.
@@ -57,38 +57,50 @@ import Testing
     /// a newer failure.
     @Test func anOlderPassDoesntSpeakForANewerOne() async throws {
         let status = SyncStatus(minimumShown: .zero)
-        status.finished(failure: nil, began: .now)
-        let olderPoll = Date.now
+        status.finished(failure: nil, began: .now())
+        let olderPoll = DispatchTime.now()
         try await Task.sleep(for: .milliseconds(20))
         status.began()
         status.finished(failure: nil, began: olderPoll)
         #expect(status.phase == .syncing)
-        status.finished(failure: nil, began: .now)
+        status.finished(failure: nil, began: .now())
         #expect(status.phase == .synced)
 
         // Tapped twice: the pass from the first tap doesn't end the second.
         status.began()
-        let firstTap = Date.now
+        let firstTap = DispatchTime.now()
         try await Task.sleep(for: .milliseconds(20))
         status.began()
         status.finished(failure: nil, began: firstTap)
         #expect(status.phase == .syncing)
-        status.finished(failure: nil, began: .now)
+        status.finished(failure: nil, began: .now())
         #expect(status.phase == .synced)
 
-        let anotherOlderPoll = Date.now
+        let anotherOlderPoll = DispatchTime.now()
         try await Task.sleep(for: .milliseconds(20))
-        status.finished(failure: "CKError 4 networkFailure", began: .now)
+        status.finished(failure: "CKError 4 networkFailure", began: .now())
         status.finished(failure: nil, began: anotherOlderPoll)
         #expect(status.phase == .failed("You're offline"))
-        status.finished(failure: nil, began: .now)
+        status.finished(failure: nil, began: .now())
         #expect(status.phase == .synced)
 
         // A newer pass finished first: the older one's failure is stale.
-        let olderStill = Date.now
+        let olderStill = DispatchTime.now()
         try await Task.sleep(for: .milliseconds(20))
-        status.finished(failure: nil, began: .now)
+        status.finished(failure: nil, began: .now())
         status.finished(failure: "CKError 4 networkFailure", began: olderStill)
+        #expect(status.phase == .synced)
+    }
+
+    @Test func aWallClockCorrectionDoesNotChangeWhichHandoffFinishedLast() {
+        let status = SyncStatus(minimumShown: .zero)
+        let before = DispatchTime.now()
+        let after = before + .seconds(1)
+        let corrected = Date(timeIntervalSince1970: 1_000)
+        status.finished(failure: nil, began: before, at: corrected.addingTimeInterval(120))
+        status.finished(failure: nil, began: after, at: corrected)
+        status.finished(failure: "CKError 4 networkFailure", began: before, at: corrected)
+        #expect(status.lastSynced == corrected)
         #expect(status.phase == .synced)
     }
 
@@ -96,11 +108,11 @@ import Testing
     @Test func catchingUpLastsUntilTheSyncLands() async throws {
         let status = SyncStatus(minimumShown: .zero)
         #expect(status.isCatchingUp)
-        status.finished(failure: nil, began: .now)
+        status.finished(failure: nil, began: .now())
         #expect(!status.isCatchingUp)
         status.began()
         #expect(status.isCatchingUp)
-        status.finished(failure: "CKError 4 networkFailure", began: .now)
+        status.finished(failure: "CKError 4 networkFailure", began: .now())
         #expect(!status.isCatchingUp)
     }
 
@@ -109,12 +121,12 @@ import Testing
     @Test func eachCatchUpIsCountedOnce() async throws {
         let status = SyncStatus(minimumShown: .zero)
         #expect(status.catchUp == 0)
-        status.finished(failure: nil, began: .now)
+        status.finished(failure: nil, began: .now())
         #expect(status.catchUp == nil)
         status.began()
         status.began()
         #expect(status.catchUp == 1)
-        status.finished(failure: nil, began: .now)
+        status.finished(failure: nil, began: .now())
         status.began()
         #expect(status.catchUp == 2)
     }
@@ -124,15 +136,15 @@ import Testing
     @Test func thePanelKeepsTheLastSyncProblemsAndCounts() async throws {
         let status = SyncStatus(minimumShown: .zero)
         #expect(status.lastSynced == nil)
-        status.finished(failure: "CKError 4 networkFailure", began: .now)
+        status.finished(failure: "CKError 4 networkFailure", began: .now())
         #expect(status.lastSynced == nil)
-        status.finished(failure: "CKError 9 notAuthenticated", began: .now)
-        status.finished(failure: "CKError 3 networkUnavailable", began: .now)
+        status.finished(failure: "CKError 9 notAuthenticated", began: .now())
+        status.finished(failure: "CKError 3 networkUnavailable", began: .now())
         #expect(status.problems.map(\.message) == ["You're offline", "Sign in to iCloud to sync"])
-        status.finished(failure: nil, began: .now)
+        status.finished(failure: nil, began: .now())
         #expect(status.lastSynced != nil)
         #expect(status.problems.count == 2)
-        for i in 0..<20 { status.finished(failure: "iCloud trouble \(i)", began: .now) }
+        for i in 0..<20 { status.finished(failure: "iCloud trouble \(i)", began: .now()) }
         #expect(status.problems.count == SyncStatus.problemLimit)
         #expect(status.problems.first?.message == "iCloud trouble 19")
 

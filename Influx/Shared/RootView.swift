@@ -40,7 +40,7 @@ struct RootView: View {
             }
             // Under the "Syncing in Progress" screen the timeline can't be
             // reached by VoiceOver either, which could scroll it.
-            .accessibilityHidden(app.syncingGate?.isShowing == true)
+            .accessibilityHidden(app.syncingGate?.coversTimeline == true)
             .onChange(of: SignInWatch(accounts: app.accounts.accounts, states: app.feeds.states), initial: true) { _, watch in
                 SignInNotices.update(accounts: watch.accounts, states: watch.states)
             }
@@ -216,6 +216,7 @@ struct RootView: View {
                     wentAwayAt = .now
                     #if os(iOS)
                     // The Mac's leavings are watched by SyncReturns.
+                    app.sync?.gate.prepareForReturn()
                     app.putAwayInBackground()
                     #endif
                 }
@@ -243,7 +244,7 @@ struct RootView: View {
         // Under Find's bar and its matches or veil, the timeline can't be
         // reached by VoiceOver either.
         TimelineScreen(app: app, viewID: app.views.selectedID, jumps: jumps, items: items,
-                       isCovered: find.isPresented, syncHoldsScrolling: app.syncingGate?.isShowing == true)
+                       isCovered: find.isPresented, syncHoldsScrolling: app.syncingGate?.coversTimeline == true)
         #else
         TimelineScreen(app: app, viewID: app.views.selectedID, jumps: jumps, items: items)
         #endif
