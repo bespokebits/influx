@@ -11,8 +11,10 @@ The move finished on 2026-12-02 and TestFlight takes builds again. It kept
 the team ID (`KV99MN4F58`), so nothing in the project's signing changed:
 the membership was reassigned to the organization in place, with the same
 app IDs and iCloud container. Builds reach the devices through
-TestFlight again (AGENTS.md); the steps below are for trying a build on a
-device and for the next outage.
+TestFlight again (AGENTS.md), and sessions don't build locally while it
+takes builds. The steps below are only for the next outage, and even then
+they come after what a session can do itself (AGENTS.md, "Who does the
+work").
 
 ## Steps: a build on the devices while TestFlight is down
 
@@ -127,7 +129,9 @@ until Apple's services work again (see below).
 - Apple can't register a new device or make a new profile meanwhile.
 
 When you see these, stop re-running Xcode Cloud and upload jobs: each run
-costs a build number and shows nothing new. Switch to local builds.
+costs a build number and shows nothing new. Switch to local builds, once
+nothing a session can do itself reaches the devices (AGENTS.md, "Who does
+the work").
 
 ## What still works, and how to keep it working
 
@@ -223,8 +227,9 @@ installs over the local build on both devices: Xcode Cloud's next Influx
 build is numbered 20 or more, above every local `19.<minute>` build. Once it has
 reached the devices, set `INFLUX_RELEASE_BUILD_BASE` in `devices.conf` to
 the newest Influx TestFlight build before the next local Influx build, or
-the Mac installer skips it as older. Keep `local-device-build.sh`: it is
-also the quickest way to try a build on a device before it goes to testers.
+the Mac installer skips it as older. Keep `local-device-build.sh` for the
+next outage. While TestFlight takes builds, a change reaches the devices
+through TestFlight, never through a local build.
 
 After 2026-12-02 this needed no change in the project, because the team ID
 stayed. If a later move ever changes the team ID, change

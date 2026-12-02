@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Builds Influx Preview (ADR 0042) on this Mac from the checked-out commit and
 # uploads it to TestFlight, for internal testers. This is how a change gets
-# checked on devices; Influx itself is built by Xcode Cloud, only for a
-# public release (scripts/testflight.mjs).
+# checked on devices before it merges; Influx itself is built by Xcode Cloud
+# after every merge (scripts/testflight.mjs, AGENTS.md, ADR 0042).
 #
 #   scripts/preview-testflight.sh           build, upload and wait for both
 #                                           platforms
