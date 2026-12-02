@@ -112,8 +112,23 @@ enum RowLayout {
         type.avatarSide
     }
 
-    static func geometries(for rows: [TimelineRow], in environment: RowEnvironment) -> [RowGeometry] {
-        rows.map { geometry(for: $0, in: environment) }
+    static func geometries(for rows: [TimelineRow], in environment: RowEnvironment) async -> [RowGeometry] {
+        // A refresh often changes only one row. Larger batches share the
+        // text measurement across workers, preserving the store's row order.
+        let workers = min(4, (rows.count + 15) / 16)
+        guard workers > 1 else { return rows.map { geometry(for: $0, in: environment) } }
+        return await withTaskGroup(of: (Int, [RowGeometry]).self) { group in
+            for worker in 0..<workers {
+                let start = rows.count * worker / workers
+                let end = rows.count * (worker + 1) / workers
+                group.addTask {
+                    (worker, rows[start..<end].map { geometry(for: $0, in: environment) })
+                }
+            }
+            var batches = Array(repeating: [RowGeometry](), count: workers)
+            for await (worker, batch) in group { batches[worker] = batch }
+            return batches.flatMap { $0 }
+        }
     }
 
     static func geometry(for row: TimelineRow, in environment: RowEnvironment) -> RowGeometry {

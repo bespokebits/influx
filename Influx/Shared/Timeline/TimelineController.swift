@@ -748,7 +748,7 @@ final class TimelineController {
         // Nothing to lay out at launch, before the first rows: skip the hop
         // off main, since getting back means waiting for the main thread.
         let geometries = rows.isEmpty ? [] : await Task.detached(priority: .userInitiated) {
-            RowLayout.geometries(for: rows, in: environment)
+            await RowLayout.geometries(for: rows, in: environment)
         }.value
         if !rows.isEmpty { LaunchClock.mark("laid out") }
         guard environment == self.environment, let surface else {
@@ -824,7 +824,7 @@ final class TimelineController {
         } else {
             ahead = nil
             laidOut = await Task.detached(priority: .userInitiated) {
-                RowLayout.geometries(for: jobs, in: environment)
+                await RowLayout.geometries(for: jobs, in: environment)
             }.value
         }
         if !jobs.isEmpty { LaunchClock.mark("laid out") }

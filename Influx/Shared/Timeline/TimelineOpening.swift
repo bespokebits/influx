@@ -133,7 +133,7 @@ struct TimelineOpening: Sendable {
                                 screenHeight: CGFloat) async -> Prepared {
         let window = window(in: opening.rows, place: opening.place, marker: opening.marker)
         let rows = Array(opening.rows[window])
-        let geometries = RowLayout.geometries(for: rows, in: environment)
+        let geometries = await RowLayout.geometries(for: rows, in: environment)
         let start = openingRow(in: rows, place: opening.place, marker: opening.marker) ?? rows.count
         var first: [Int] = []
         var height: CGFloat = 0

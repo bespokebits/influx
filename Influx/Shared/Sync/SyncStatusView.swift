@@ -1,3 +1,4 @@
+import InfluxKit
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
