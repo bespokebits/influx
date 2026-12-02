@@ -98,6 +98,15 @@ struct PlacementLine {
     /// The last position given directly below each line, so the rows held
     /// there go a millisecond apart, in the order they are placed.
     private var lastBelow: [Date: Date] = [:]
+    /// For each feed in the page, the latest own time among the articles
+    /// it gave this device before the page: what a re-listed article is
+    /// told by (`isRelisted`).
+    private let newestArticles: [String: Date]
+
+    /// How much older than an article its feed already gave this device an
+    /// article must be to count as listed again, not late. Wide enough for
+    /// feeds that date an article by its day, or by when it was written.
+    static let relistedAfter: TimeInterval = 12 * 3_600
 
     init(_ db: Database, onScreen: [ScreenBottom], placing items: [Item], sourceKinds: [String: Source.Kind]) throws {
         var furthest: [String: Bound] = [:]
@@ -125,8 +134,24 @@ struct PlacementLine {
         guard !furthest.isEmpty else {
             views = []
             ownBookmarks = []
+            newestArticles = [:]
             return
         }
+        let feeds = Array(Set(items.map(\.sourceID).filter { sourceKinds[$0] == .rss }))
+        var newestArticles: [String: Date] = [:]
+        if !feeds.isEmpty {
+            // Each article's own time, never later than its fetch, as
+            // `Item.placement` has it, so a feed dated in the future
+            // doesn't make every later article look old.
+            for row in try Row.fetchAll(db, SQLRequest<Row>(literal: """
+                SELECT sourceID, MAX(MIN(publishedAt, fetchedAt)) AS newest FROM item
+                WHERE sourceID IN \(feeds) AND kind = \(Item.Kind.article.rawValue)
+                GROUP BY sourceID
+                """)) {
+                if let newest: Date = row["newest"] { newestArticles[row["sourceID"]] = newest }
+            }
+        }
+        self.newestArticles = newestArticles
         views = try SavedView.fetchAll(db).filter { furthest[$0.id] != nil }.map { ($0.id, Set($0.sourceIDs)) }
         if furthest[SavedView.bookmarksID] != nil {
             ownBookmarks = try Set(String.fetchAll(db, SQLRequest<String>(literal: """
@@ -139,20 +164,39 @@ struct PlacementLine {
 
     /// Where a new row would go, and the line it goes below when that is
     /// not its own time. `line` is the row's line whether or not it held
-    /// the row, for the row's history (`RowEvent`).
+    /// the row, for the row's history (`RowEvent`). `relisted` says the
+    /// line would have held the row, but it is an article its feed listed
+    /// again (`isRelisted`), so it went by its own time.
     struct Position {
         var date: Date
         var below: Date?
         var line: Bound?
+        var relisted = false
     }
 
     /// Where a new row shown from `item` goes: its own time, or directly
-    /// below its line when that is later.
+    /// below its line when that is later, unless its feed listed it again.
     mutating func position(of item: Item) -> Position {
         guard let bound = line(of: item) else { return Position(date: item.placement) }
         let line = bound.date
         let below = (lastBelow[line] ?? line).addingTimeInterval(0.001)
-        return item.placement < below ? Position(date: below, below: line, line: bound) : Position(date: item.placement, line: bound)
+        guard item.placement < below else { return Position(date: item.placement, line: bound) }
+        if isRelisted(item) { return Position(date: item.placement, line: bound, relisted: true) }
+        return Position(date: below, below: line, line: bound)
+    }
+
+    /// Whether `item` is an article its feed lists again, not one that is
+    /// late: well older than an article the same feed already gave this
+    /// device. The feed listed newer articles without it, so most likely
+    /// it had come and gone (a site that lists an article again when it
+    /// is edited) while this device wasn't fetching. The reader had it
+    /// when it was new, on this device or another, and is past it. Held
+    /// below the line, it came back as an unread row among the day's
+    /// (influx-dev#355). An article a feed lists for the first time this
+    /// late goes above the reader too: the cost of this rule.
+    private func isRelisted(_ item: Item) -> Bool {
+        guard item.kind == .article, sourceKinds[item.sourceID] == .rss, let newest = newestArticles[item.sourceID] else { return false }
+        return item.placement < newest.addingTimeInterval(-Self.relistedAfter)
     }
 
     /// Says that a row was placed at `position`, so the next row held

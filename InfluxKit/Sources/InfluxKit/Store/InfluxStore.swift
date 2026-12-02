@@ -241,7 +241,7 @@ public final class InfluxStore: Sendable {
                                  remoteID: item.remoteID, publishedAt: item.publishedAt, fetchedAt: item.fetchedAt, via: via)
             if db.changesCount > 0 {
                 if let position { line?.placed(at: position) }
-                event.how = synced != nil ? .iCloud : position?.below != nil ? .belowLine : .ownTime
+                event.how = synced != nil ? .iCloud : position?.below != nil ? .belowLine : position?.relisted == true ? .relisted : .ownTime
                 event.lineView = position?.line?.viewID
                 event.lineBound = position?.line?.kind.rawValue
                 event.lineDate = position?.line?.date

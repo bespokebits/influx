@@ -198,10 +198,11 @@ import Testing
     @Test func manyLateRowsNeverInterleaveAboveWhatTheReaderHasRead() async throws {
         let store = try await timeline()
         try await read(store, to: "b")
-        // 300 articles, every 5 minutes, from a day before the start to an
-        // hour after it; given newest first, as a feed gives them.
+        // 300 articles, 100 seconds apart, from 7 hours before the start to
+        // an hour after it; given newest first, as a feed gives them. None
+        // is far enough before x, the feed's newest, to be listed again.
         let articles = (0..<300).map { index in
-            item("feed", String(format: "n%03d", index), at: t0 + 3_600 - 300 * Double(299 - index), fetched: t0 + 4_000)
+            item("feed", String(format: "n%03d", index), at: t0 + 3_600 - 100 * Double(299 - index), fetched: t0 + 4_000)
         }
         try await refresh(store, "feed", articles.reversed(), at: t0 + 4_000)
 
@@ -213,7 +214,7 @@ import Testing
         #expect(unread.count == 301)
         // Dated at or before b: below it, oldest first, and above c.
         let late = articles.filter { $0.publishedAt <= t0 + 1_200 }.map(\.body)
-        #expect(late.count == 292)
+        #expect(late.count == 276)
         #expect(unread.prefix(late.count).map(\.body) == late)
         #expect(unread.prefix(late.count).allSatisfy { $0.sortDate > t0 + 1_200 && $0.sortDate < t0 + 1_201 })
         // Dated after b: by their own times, around c.
@@ -389,5 +390,81 @@ import Testing
         #expect(try await bodies(store) == ["x", "a", "y", "b", "c", "late"])
         all.close()
         side.close()
+    }
+
+    // MARK: What a feed lists again
+
+    /// A store where the feed has also given n, a day after x, and the
+    /// reader is at the bottom: n is the last row read and on screen.
+    private func caughtUp() async throws -> (InfluxStore, TimelineOnScreen) {
+        let store = try await timeline()
+        try await refresh(store, "feed", [item("feed", "n", at: t0 + 86_400, fetched: t0 + 86_460)], at: t0 + 86_460)
+        try await read(store, to: "n")
+        let n = try await row(store, "n")
+        let screen = store.timelineOnScreen(viewID: SavedView.allID)
+        screen.show(downTo: n.sortDate)
+        return (store, screen)
+    }
+
+    /// The report (#355): a site listed a day-old article again, and it
+    /// came back directly below the screen as an unread row, among the
+    /// day's, though the reader had read it the day before in the other
+    /// app. The feed had given newer articles without it, so it is not
+    /// news: it goes by its own time, where the reader passed it.
+    @Test func anArticleItsFeedListsAgainGoesByItsOwnTime() async throws {
+        let (store, screen) = try await caughtUp()
+        try await refresh(store, "feed", [item("feed", "r", at: t0 + 3_600, fetched: t0 + 90_000)], at: t0 + 90_000)
+        #expect(try await bodies(store) == ["x", "a", "b", "c", "r", "n"])
+        #expect(try await row(store, "r").sortDate == t0 + 3_600)
+        // At its publish date, where every device puts it: nothing to offer.
+        #expect(try await offeredPositions(store).isEmpty)
+        let event = try #require(try await store.rowHistory(mergeKey: "feed/r").events.first)
+        #expect(event.how == .relisted)
+        // The marker and the screen are both at n; the marker is read first.
+        #expect(event.lineBound == "marker")
+        #expect(event.isNotable)
+        #expect(event.line.contains("by relisted"))
+        screen.close()
+    }
+
+    /// An article only a little older than the feed's newest is late, not
+    /// listed again: a feed that dates articles when they were written, or
+    /// one that was slow. It still goes below the line, where it is seen.
+    @Test func anArticleALittleOlderThanItsFeedsNewestStillGoesBelowTheLine() async throws {
+        let (store, screen) = try await caughtUp()
+        let hour = t0 + 86_400 - 3_600
+        try await refresh(store, "feed", [item("feed", "s", at: hour, fetched: t0 + 90_000)], at: t0 + 90_000)
+        #expect(try await bodies(store) == ["x", "a", "b", "c", "n", "s"])
+        #expect(try await store.rowHistory(mergeKey: "feed/s").events.first?.how == .belowLine)
+        screen.close()
+    }
+
+    /// A feed that comes back after a day down gives articles newer than
+    /// any it gave before. The reader has read past them on another
+    /// feed's rows, but never had them: late, and held below the line.
+    @Test func aFeedBackAfterADayDownStillHoldsItsArticlesBelowTheLine() async throws {
+        let (store, screen) = try await caughtUp()
+        let bottom = t0 + 3 * 86_400 - 60
+        screen.show(downTo: bottom)
+        try await refresh(store, "feed", [
+            item("feed", "d1", at: t0 + 86_400 + 600, fetched: t0 + 3 * 86_400),
+            item("feed", "d2", at: t0 + 2 * 86_400, fetched: t0 + 3 * 86_400),
+        ], at: t0 + 3 * 86_400)
+        #expect(try await row(store, "d1").sortDate == bottom.addingTimeInterval(0.001))
+        #expect(try await row(store, "d2").sortDate == bottom.addingTimeInterval(0.002))
+        screen.close()
+    }
+
+    /// Only a feed's articles count as listed again. A post well older
+    /// than its timeline's newest is a boost of an old post, or a reply
+    /// from a server that federates late, and still goes below the line.
+    @Test func aPostWellOlderThanItsTimelinesNewestStillGoesBelowTheLine() async throws {
+        let (store, screen) = try await caughtUp()
+        try await refresh(store, "social", [item("social", "new", at: t0 + 86_500, fetched: t0 + 86_560)], at: t0 + 86_560)
+        let new = try await row(store, "new")
+        screen.show(downTo: new.sortDate)
+        try await refresh(store, "social", [item("social", "old", at: t0 + 2_000, fetched: t0 + 90_000)], at: t0 + 90_000)
+        #expect(try await bodies(store).suffix(2) == ["new", "old"])
+        screen.close()
     }
 }

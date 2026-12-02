@@ -30,6 +30,10 @@ public struct RowEvent: Codable, Sendable, Hashable, FetchableRecord, Persistabl
         case ownTime
         /// Directly below the reader's line (ADR 0041).
         case belowLine
+        /// By its own time, though the line would have held it: an
+        /// article its feed listed again, well older than one the feed had
+        /// already given (ADR 0041, influx-dev#355).
+        case relisted
         /// At a position another device gave through iCloud, which arrived
         /// before the row did.
         case iCloud
