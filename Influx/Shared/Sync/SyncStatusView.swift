@@ -83,6 +83,12 @@ struct SyncStatusView: View {
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("copy-sync-diagnostics")
+
+            // Only the maintainer's test installs: sends the same logs to
+            // the Worker so they needn't be copied at all (ADR 0044).
+            if DiagnosticsSharing.shared.isAvailable {
+                DiagnosticsSharingRow()
+            }
         }
         .padding(18)
         .frame(width: 300, alignment: .leading)
@@ -108,6 +114,62 @@ struct SyncStatusView: View {
 
     private func count(_ n: Int, _ noun: String) -> String {
         n == 1 ? "1 \(noun)" : "\(n) \(noun)s"
+    }
+}
+
+/// Pairing a test install for diagnostics, and whether it is sending.
+private struct DiagnosticsSharingRow: View {
+    @State private var pairing = false
+    @State private var token = ""
+    @State private var refused = false
+
+    var body: some View {
+        let sharing = DiagnosticsSharing.shared
+        VStack(alignment: .leading, spacing: 4) {
+            if sharing.isPaired {
+                Text(line(sharing.status))
+                    .font(.footnote)
+                    .foregroundStyle(Color.paint(Broadsheet.ink2))
+                Button("Stop Sharing Diagnostics") { sharing.unpair() }
+                    .font(.footnote)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.paint(Broadsheet.ink2))
+                    .accessibilityIdentifier("stop-sharing-diagnostics")
+            } else {
+                Button {
+                    token = ""
+                    pairing = true
+                } label: {
+                    Label("Share Diagnostics", systemImage: "antenna.radiowaves.left.and.right")
+                        .font(.footnote)
+                        .foregroundStyle(Color.paint(Broadsheet.ink2))
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("share-diagnostics")
+            }
+        }
+        .alert("Share Diagnostics", isPresented: $pairing) {
+            TextField("Pairing token", text: $token)
+                .autocorrectionDisabled()
+            Button("Pair") { refused = !sharing.pair(with: token) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Paste the token from scripts/diagnostics.mjs pair.")
+        }
+        .alert("That isn't a pairing token", isPresented: $refused) {
+            Button("OK", role: .cancel) {}
+        }
+    }
+
+    private func line(_ status: DiagnosticsUploader.Status) -> String {
+        switch status {
+        case .notYet: "Sharing diagnostics"
+        case .upToDate: "Sharing diagnostics, up to date"
+        case .sending: "Sharing diagnostics, still sending"
+        case .notPaired: "The pairing token was replaced; stop and pair again"
+        case .dailyLimit: "Sharing diagnostics, today's share is used up"
+        case let .failed(_, reason): "Sharing diagnostics, last try failed (\(reason))"
+        }
     }
 }
 

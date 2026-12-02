@@ -4,15 +4,17 @@
 // the confidential Bluesky client. It only signs: tokens never pass through
 // it. Its state is a count of today's assertions, outstanding challenges and
 // the App Attest keys of registered installs (ADR 0033). It also keeps the
-// field performance reports attested TestFlight installs send (ADR 0034).
+// field performance reports attested TestFlight installs send (ADR 0034),
+// and the diagnostics the maintainer's paired test devices send (ADR 0044).
 
 import { base64url, utf8 } from "./bytes.ts";
 import { attestationRequired, callerAttestation, challenge, note, rateLimited, register, type Options } from "./callers.ts";
 import { bodyBytes, error, hasReadKey, json, jsonObject } from "./http.ts";
 import type { Kind, Namespace } from "./objects.ts";
+import { pair, search, upload } from "./diagnostics.ts";
 import { report, reports } from "./perf.ts";
 
-export { AttestedKey, Challenges, DailyCount, PerfReports } from "./objects.ts";
+export { AttestedKey, Challenges, DailyCount, Diagnostics, PerfReports } from "./objects.ts";
 export { base64url } from "./bytes.ts";
 
 export interface Env {
@@ -43,6 +45,13 @@ export interface Env {
   ATTESTED_KEYS: Namespace;
   /** Field performance reports (ADR 0034). */
   PERF_REPORTS: Namespace;
+  /** Diagnostics from paired test devices (ADR 0044). */
+  DIAGNOSTICS: Namespace;
+  /**
+   * Secret: the diagnostics read key, apart from READ_KEY. Its holder may
+   * pair devices and read what they sent; unset or "off", nobody may.
+   */
+  DIAGNOSTICS_READ_KEY?: string;
   ASSETS: { fetch(request: Request): Promise<Response> };
 }
 
@@ -105,6 +114,9 @@ async function route(request: Request, env: Env, options: Options): Promise<Resp
   if (pathname === "/oauth/register") return register(request, env, options);
   if (pathname === "/perf/report") return report(request, env, options);
   if (pathname === "/perf/reports") return reports(request, env);
+  if (pathname === "/diagnostics/pair") return pair(request, env);
+  if (pathname === "/diagnostics/upload") return upload(request, env, options);
+  if (pathname === "/diagnostics/search") return search(request, env);
   if (pathname === "/oauth/client-metadata.json") return metadata(request, origin);
   if (pathname === AASA) return aasa(request, env);
   if (pathname !== "/oauth/assertion" && pathname !== "/oauth/jwks.json") return env.ASSETS.fetch(request);

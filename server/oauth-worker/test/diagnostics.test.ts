@@ -1,0 +1,323 @@
+// Diagnostics from paired test devices (ADR 0044): only an attested install
+// holding the current pairing token may send, a line sent again is kept
+// once, lines are found by row, address, handle and source, only the
+// diagnostics read key reads them, and they go after 7 days.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createWorker, type Env } from "../src/index.ts";
+import { DAILY_BYTES_PER_INSTALL, DAILY_BYTES_TOTAL, termsOf, validUpload, type Line, type Upload } from "../src/diagnostics.ts";
+import { attestEnv, b64, DIAGNOSTICS_READ, enc, makeAssertion, makeAttestation, makePki, PREVIEW, READ, RELEASE, TEAM, type Keys } from "./helpers.ts";
+
+const ORIGIN = "https://influx.bespokebits.dev";
+const pki = await makePki();
+const worker = createWorker({ roots: pki.roots });
+const HOUR_MS = 60 * 60 * 1000;
+const ago = (ms: number) => new Date(Date.now() - ms).toISOString();
+
+const INSTALL = "6B1E1F0A-2C3D-4E5F-8091-A2B3C4D5E6F7";
+const ADDRESS = "https://bridge.example/users/someone/statuses/123";
+
+const ROW: Line = {
+  log: "row",
+  id: 7,
+  at: ago(HOUR_MS),
+  event: "placed",
+  mergeKey: "urn:uuid:aaaa",
+  sortDate: ago(HOUR_MS),
+  how: "ownTime",
+  via: "refresh",
+  offered: false,
+  source: "mastodon:home",
+  remoteID: "123",
+  copies: [
+    {
+      source: "mastodon:home",
+      sourceTitle: "Home",
+      sourceKind: "mastodonHome",
+      remoteID: "123",
+      address: ADDRESS,
+      author: "Someone",
+      handle: "@Someone@bridge.example",
+      published: ago(HOUR_MS),
+      fetched: ago(HOUR_MS),
+      shown: true,
+    },
+  ],
+};
+const JOURNAL: Line = { log: "journal", id: 3, at: ago(HOUR_MS), topic: "merge", message: "place from iCloud won" };
+const REFRESH: Line = {
+  log: "refresh",
+  id: 11,
+  at: ago(HOUR_MS),
+  source: "sammy:following",
+  sourceTitle: "Following",
+  sourceKind: "sammyFeed",
+  direction: "newer",
+  started: ago(HOUR_MS),
+  outcome: "fetched",
+  newItems: 0,
+};
+
+const UPLOAD: Upload = { install: INSTALL, platform: "ios", build: "2611282051", os: "27.1", device: "iPhone16,2", lines: [ROW, JOURNAL, REFRESH] };
+
+async function newChallenge(env: Env): Promise<string> {
+  const response = await worker.fetch(new Request(`${ORIGIN}/oauth/challenge`, { method: "POST" }), env);
+  assert.equal(response.status, 200);
+  return ((await response.json()) as { challenge: string }).challenge;
+}
+
+type Key = { keyId: string; leaf: Keys; appId: string };
+
+async function registered(env: Env, bundle = RELEASE): Promise<Key> {
+  const challenge = await newChallenge(env);
+  const made = await makeAttestation(pki, { challenge, bundle });
+  const response = await worker.fetch(
+    new Request(`${ORIGIN}/oauth/register`, {
+      method: "POST",
+      body: JSON.stringify({ platform: "ios", appId: bundle, keyId: b64(made.keyId), attestation: b64(made.attestation), challenge }),
+    }),
+    env,
+  );
+  assert.equal(response.status, 201);
+  return { keyId: ((await response.json()) as { keyId: string }).keyId, leaf: made.leaf, appId: `${TEAM}.${bundle}` };
+}
+
+async function paired(env: Env, headers = DIAGNOSTICS_READ): Promise<Response> {
+  return worker.fetch(new Request(`${ORIGIN}/diagnostics/pair`, { method: "POST", ...headers }), env);
+}
+
+async function token(env: Env): Promise<string> {
+  const response = await paired(env);
+  assert.equal(response.status, 200);
+  return ((await response.json()) as { token: string }).token;
+}
+
+/** An upload as the app sends one: a fresh challenge beside it, attested by `key` unless it is nil. */
+async function uploadRequest(env: Env, key: Key | undefined, counter: number, body: Record<string, unknown>): Promise<Request> {
+  const bytes = enc.encode(JSON.stringify({ challenge: await newChallenge(env), upload: UPLOAD, ...body }));
+  const headers: Record<string, string> = { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.7" };
+  if (key) {
+    headers["X-Influx-Key"] = key.keyId;
+    headers["X-Influx-Assertion"] = b64(await makeAssertion(key.leaf, bytes, counter, key.appId));
+  }
+  return new Request(`${ORIGIN}/diagnostics/upload`, { method: "POST", headers, body: bytes });
+}
+
+async function search(env: Env, query = "", headers = DIAGNOSTICS_READ): Promise<Response> {
+  return worker.fetch(new Request(`${ORIGIN}/diagnostics/search${query}`, headers), env);
+}
+
+type Found = { lines: (Line & { install: string; receivedAt: string })[]; installs: Record<string, Record<string, string>> };
+
+async function found(env: Env, query = ""): Promise<Found> {
+  const response = await search(env, query);
+  assert.equal(response.status, 200);
+  return (await response.json()) as Found;
+}
+
+async function expectError(response: Response, status: number, code: string, label?: string) {
+  assert.equal(response.status, status, label);
+  assert.deepEqual(await response.json(), { error: code }, label);
+}
+
+test("pairing needs the diagnostics read key, not the read key, and a new token retires the old", async () => {
+  const { env } = await attestEnv();
+  await expectError(await paired(env, READ), 401, "read_key_required");
+  await expectError(await paired(env, { headers: {} } as typeof READ), 401, "read_key_required");
+  await expectError(await paired((await attestEnv({ DIAGNOSTICS_READ_KEY: "off" })).env), 503, "not_configured");
+  const first = await token(env);
+  assert.match(first, /^dg_[A-Za-z0-9_-]{43}$/);
+  const key = await registered(env);
+  assert.equal((await worker.fetch(await uploadRequest(env, key, 1, { token: first }), env)).status, 200);
+  const second = await token(env);
+  assert.notEqual(second, first);
+  await expectError(await worker.fetch(await uploadRequest(env, key, 2, { token: first }), env), 403, "not_paired");
+  assert.equal((await worker.fetch(await uploadRequest(env, key, 3, { token: second }), env)).status, 200);
+});
+
+test("switching the read key off stops devices already paired from being heard", async () => {
+  const { env } = await attestEnv();
+  const paired = await token(env);
+  const key = await registered(env);
+  const off = { ...env, DIAGNOSTICS_READ_KEY: "off" };
+  await expectError(await worker.fetch(await uploadRequest(off, key, 1, { token: paired }), off), 503, "not_configured");
+  assert.equal((await found(env)).lines.length, 0);
+});
+
+test("an install without the token is refused before attestation, so it spends nothing", async () => {
+  const { env, keys } = await attestEnv();
+  await token(env);
+  const key = await registered(env);
+  const before = JSON.stringify(keys.storage(key.keyId).map.get("key"));
+  await expectError(await worker.fetch(await uploadRequest(env, key, 1, {}), env), 403, "not_paired");
+  await expectError(await worker.fetch(await uploadRequest(env, key, 1, { token: `dg_${"A".repeat(43)}` }), env), 403, "not_paired");
+  // Its key's counter and allowance are as they were.
+  assert.equal(JSON.stringify(keys.storage(key.keyId).map.get("key")), before);
+});
+
+test("a paired upload without attestation, or with a forged one, is refused", async () => {
+  const { env } = await attestEnv();
+  const paired = await token(env);
+  const key = await registered(env);
+  await expectError(await worker.fetch(await uploadRequest(env, undefined, 1, { token: paired }), env), 401, "attestation_required");
+  const replayed = await uploadRequest(env, key, 1, { token: paired });
+  assert.equal((await worker.fetch(replayed.clone(), env)).status, 200);
+  await expectError(await worker.fetch(replayed, env), 401, "attestation_required");
+});
+
+test("lines are stored with nothing about the caller, and found by row, address, handle and source", async () => {
+  const { env, diagnostics } = await attestEnv();
+  const paired = await token(env);
+  const key = await registered(env);
+  const response = await worker.fetch(await uploadRequest(env, key, 1, { token: paired }), env);
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { stored: 3, repeated: 0, skipped: 0 });
+  const text = JSON.stringify([...diagnostics.storage("diagnostics").map.entries()]);
+  for (const secret of ["203.0.113.7", key.keyId, paired]) assert.ok(!text.includes(secret), secret);
+
+  const all = await found(env);
+  assert.deepEqual(all.lines.map((line) => line.log).sort(), ["journal", "refresh", "row"]);
+  assert.deepEqual(all.installs[INSTALL], { app: "influx", platform: "ios", build: "2611282051", os: "27.1", device: "iPhone16,2", lastSeen: all.installs[INSTALL].lastSeen });
+  for (const q of [ADDRESS, "urn:uuid:aaaa", "someone@bridge.example", "@SOMEONE@bridge.example"]) {
+    const { lines } = await found(env, `?q=${encodeURIComponent(q)}`);
+    assert.deepEqual(lines.map((line) => line.log), ["row"], q);
+    assert.equal(lines[0].install, INSTALL);
+  }
+  assert.deepEqual((await found(env, "?q=following")).lines.map((line) => line.log), ["refresh"]);
+  assert.deepEqual((await found(env, "?log=journal")).lines.map((line) => line.id), [3]);
+  assert.deepEqual((await found(env, `?since=${encodeURIComponent(ago(10 * 60 * 1000))}`)).lines, []);
+  assert.equal((await found(env, "?q=nothing-like-it")).lines.length, 0);
+});
+
+test("an upload sent again is kept once", async () => {
+  const { env } = await attestEnv();
+  const paired = await token(env);
+  const key = await registered(env);
+  assert.equal((await worker.fetch(await uploadRequest(env, key, 1, { token: paired }), env)).status, 200);
+  const again = await worker.fetch(await uploadRequest(env, key, 2, { token: paired }), env);
+  assert.deepEqual(await again.json(), { stored: 0, repeated: 3, skipped: 0 });
+  assert.equal((await found(env)).lines.length, 3);
+});
+
+test("search is newest first, honours its limit, and needs the diagnostics read key", async () => {
+  const { env } = await attestEnv();
+  const paired = await token(env);
+  const key = await registered(env);
+  const lines = Array.from({ length: 30 }, (_, index): Line => ({ ...JOURNAL, id: index + 1, at: ago((30 - index) * 60 * 1000) }));
+  assert.equal((await worker.fetch(await uploadRequest(env, key, 1, { token: paired, upload: { ...UPLOAD, lines } }), env)).status, 200);
+  assert.deepEqual((await found(env, "?limit=3")).lines.map((line) => line.id), [30, 29, 28]);
+  await expectError(await search(env, "", READ), 401, "read_key_required");
+  await expectError(await search(env, "?limit=0"), 400, "invalid_limit");
+  await expectError(await search(env, "?since=yesterday"), 400, "invalid_since");
+  await expectError(await search(env, "?log=other"), 400, "invalid_log");
+});
+
+test("lines outside the window are skipped, and a malformed upload is refused", async () => {
+  const { env } = await attestEnv();
+  const paired = await token(env);
+  const key = await registered(env);
+  const old = { ...JOURNAL, id: 1, at: ago(8 * 24 * HOUR_MS) };
+  const ahead = { ...JOURNAL, id: 2, at: new Date(Date.now() + 2 * 24 * HOUR_MS).toISOString() };
+  const response = await worker.fetch(await uploadRequest(env, key, 1, { token: paired, upload: { ...UPLOAD, lines: [old, ahead, JOURNAL] } }), env);
+  assert.deepEqual(await response.json(), { stored: 1, repeated: 0, skipped: 2 });
+  for (const lines of [[], [{ ...JOURNAL, extra: 1 }], [{ ...ROW, copies: undefined }], [{ ...JOURNAL, id: 0 }], [{ ...REFRESH, direction: "sideways" }]]) {
+    await expectError(await worker.fetch(await uploadRequest(env, key, 2, { token: paired, upload: { ...UPLOAD, lines } }), env), 400, "invalid_upload", JSON.stringify(lines));
+  }
+  assert.equal(validUpload({ ...UPLOAD, install: "not-a-uuid" }), undefined);
+});
+
+test("an Influx Preview install is named as one", async () => {
+  const { env } = await attestEnv();
+  const paired = await token(env);
+  const key = await registered(env, PREVIEW);
+  assert.equal((await worker.fetch(await uploadRequest(env, key, 1, { token: paired }), env)).status, 200);
+  assert.equal((await found(env)).installs[INSTALL].app, "preview");
+});
+
+test("an install past its day's bytes is refused, keeping what came before", async () => {
+  const { env, diagnostics } = await attestEnv();
+  const paired = await token(env);
+  const key = await registered(env);
+  const storage = diagnostics.storage("diagnostics");
+  await storage.put(`bytes:${new Date().toISOString().slice(0, 10)}:${INSTALL}`, DAILY_BYTES_PER_INSTALL - 300);
+  const response = await worker.fetch(await uploadRequest(env, key, 1, { token: paired, upload: { ...UPLOAD, lines: [JOURNAL, ROW] } }), env);
+  assert.equal(response.status, 429);
+  assert.deepEqual((await found(env)).lines.map((line) => line.log), ["journal"]);
+});
+
+test("a new install ID gets no new allowance once the day's total is spent", async () => {
+  const { env, diagnostics } = await attestEnv();
+  const paired = await token(env);
+  const key = await registered(env);
+  const storage = diagnostics.storage("diagnostics");
+  // This install has sent nothing today, but all installs together are full.
+  await storage.put(`bytes:${new Date().toISOString().slice(0, 10)}:all`, DAILY_BYTES_TOTAL - 300);
+  const response = await worker.fetch(await uploadRequest(env, key, 1, { token: paired, upload: { ...UPLOAD, lines: [JOURNAL, ROW] } }), env);
+  assert.equal(response.status, 429);
+  assert.deepEqual((await found(env)).lines.map((line) => line.log), ["journal"]);
+});
+
+test("the day's bytes count each character as stored, not as one unit", async () => {
+  const { env, diagnostics } = await attestEnv();
+  const paired = await token(env);
+  const key = await registered(env);
+  const storage = diagnostics.storage("diagnostics");
+  // 1,000 CJK characters: 1,000 UTF-16 units, 3,000 bytes.
+  const wide = { ...JOURNAL, id: 4, message: "界".repeat(1_000) };
+  await storage.put(`bytes:${new Date().toISOString().slice(0, 10)}:${INSTALL}`, DAILY_BYTES_PER_INSTALL - 2_000);
+  const response = await worker.fetch(await uploadRequest(env, key, 1, { token: paired, upload: { ...UPLOAD, lines: [wide] } }), env);
+  assert.equal(response.status, 429);
+  assert.equal((await found(env)).lines.length, 0);
+});
+
+test("the alarm removes lines past 7 days with their terms, and idle installs", async () => {
+  const { env, diagnostics } = await attestEnv();
+  const paired = await token(env);
+  const key = await registered(env);
+  const fresh = { ...ROW, id: 1 };
+  const stale = { ...ROW, id: 2, at: ago(6 * 24 * HOUR_MS + 23 * HOUR_MS) };
+  assert.equal((await worker.fetch(await uploadRequest(env, key, 1, { token: paired, upload: { ...UPLOAD, lines: [fresh, stale] } }), env)).status, 200);
+  const storage = diagnostics.storage("diagnostics");
+  assert.notEqual(storage.alarm.at, null);
+  // Two hours on, the older line is past 7 days.
+  const realNow = Date.now;
+  Date.now = () => realNow() + 2 * HOUR_MS;
+  try {
+    await diagnostics.fireAlarm("diagnostics");
+  } finally {
+    Date.now = realNow;
+  }
+  const keys = [...storage.map.keys()];
+  assert.equal(keys.filter((name) => name.startsWith("line:")).length, 1);
+  // Every term left names a line that is kept.
+  for (const name of keys.filter((each) => each.startsWith("term:"))) assert.ok(storage.map.has(storage.map.get(name) as string), name);
+  assert.equal(keys.filter((name) => name.startsWith("term:")).length, termsOf(fresh).length);
+  assert.notEqual(storage.alarm.at, null);
+});
+
+test("an install whose lines are gone is still removed once it has been idle 7 days", async () => {
+  const { env, diagnostics } = await attestEnv();
+  const paired = await token(env);
+  const key = await registered(env);
+  // Sent late, as a line logged just before a 2-day gap is.
+  const late = { ...ROW, id: 1, at: ago(6 * 24 * HOUR_MS + 23 * HOUR_MS) };
+  assert.equal((await worker.fetch(await uploadRequest(env, key, 1, { token: paired, upload: { ...UPLOAD, lines: [late] } }), env)).status, 200);
+  const storage = diagnostics.storage("diagnostics");
+  const realNow = Date.now;
+  try {
+    Date.now = () => realNow() + 2 * HOUR_MS;
+    await diagnostics.fireAlarm("diagnostics");
+    const kept = [...storage.map.keys()];
+    assert.equal(kept.filter((name) => name.startsWith("line:")).length, 0);
+    assert.ok(kept.includes(`install:${INSTALL}`));
+    // The install record still needs an alarm to go.
+    assert.notEqual(storage.alarm.at, null);
+    Date.now = () => realNow() + 8 * 24 * HOUR_MS;
+    await diagnostics.fireAlarm("diagnostics");
+  } finally {
+    Date.now = realNow;
+  }
+  // Only the pairing token is left, and no alarm comes for it.
+  assert.deepEqual([...storage.map.keys()], ["pairing"]);
+  assert.equal(storage.alarm.at, null);
+});

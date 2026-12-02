@@ -33,6 +33,10 @@ public final class InfluxStore: Sendable {
     /// source never overlap and a slow response can't rewind a cursor a
     /// later one moved.
     private let refreshing = Mutex<Set<String>>([])
+    /// Whether each refresh is written to the refresh log (`RefreshEvent`),
+    /// which only a device sharing its diagnostics reads (ADR 0044). Off,
+    /// an unchanged answer still writes nothing.
+    let keepsRefreshLog = Mutex<Bool>(false)
     /// What each timeline on a screen shows last, which new rows stay
     /// below (`PlacementLine`).
     private let onScreen = OnScreenTimelines()

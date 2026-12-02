@@ -33,6 +33,7 @@ If a build was installed too soon, send an update of that app once the cache nam
 
 - `SIGNING_KEY_JWK` (secret): the private P-256 JWK, provided by the deploy environment. Never in this repository.
 - `READ_KEY` (secret, optional): the read key, provided by the deploy environment: at least 32 characters of letters, digits, `-` and `_`. Its holder may read the day's attestation events (`/oauth/usage`) and the field performance reports (`/perf/reports`). Those say which check a refused request failed and, with few installs, when each one is in use, so they are for the maintainers only. Unset, the Worker gets `"off"` and nobody reads them; the count and the limit stay open, and reports are still taken.
+- `DIAGNOSTICS_READ_KEY` (secret, optional): the diagnostics key, provided by the deploy environment, under the same rules as `READ_KEY` and never the same value. Its holder may make the pairing token (`/diagnostics/pair`) and read what paired devices sent (`/diagnostics/search`). Unset, the Worker gets `"off"`: no token can be made, so no device sends, and nobody reads.
 - The per-address limit counts an IPv6 address by its /64, since one line is usually given a whole /64.
 - `APP_ATTEST_KEY` (secret, optional): an Apple DeviceCheck key as JSON `{"keyId", "teamId", "p8"}`, provided by the deploy environment. Its team must be `APPLE_TEAM_ID`. With it, each registration exchanges the attestation's receipt with Apple for one carrying the device's fraud metric (ADR 0033). A key registered before the secret was set, or whose exchange failed, catches up on one of its attested requests, at most once a day. Without the secret the deploy sets it to `off`, so removing it takes effect, and Apple is asked nothing.
 - `SIGNING_KID` (var in `wrangler.toml`): its key ID.
@@ -164,3 +165,27 @@ The `PerfReports` object keeps one record per UTC day: that day's reports, each 
 - `sammyMedia`: `{"reports", "avatar", "attachment", "timeToImage"}`: how many reports carried Sammy media counts, each kind's counts added up over them (every count present; one a build didn't send adds nothing), and the time-to-image buckets added up the same way.
 
 `scripts/perf-report.mjs` at the repository root reads it and checks each build against the bar.
+
+## Diagnostics from paired test devices (ADR 0044)
+
+The maintainer's own test installs send what they logged about their rows, their sync journal and their feed refreshes, so an agent reads what happened to a post instead of asking for Row Details to be copied (`src/diagnostics.ts`, the `Diagnostics` Durable Object).
+
+`POST /diagnostics/pair`, with `Authorization: Bearer <DIAGNOSTICS_READ_KEY>`, answers `{"token": "dg_…"}`: a new pairing token, 32 random bytes. Only its SHA-256 is kept, and it replaces the one before, so a device holding the old one stops sending at once. The token is pasted into Share Diagnostics in each device's sync panel, which only a test install of Influx or Influx Preview shows.
+
+`POST /diagnostics/upload` takes `{"challenge", "token", "upload"}`, attested exactly like a performance report. The token is checked first, so an unpaired install spends neither a challenge nor its key's allowance. `upload` is `{"install", "platform", "build", "os", "device", "lines"}`: a random upper-case UUID the install made for diagnostics alone, `ios` or `mac`, dotted build and OS versions, the hardware model, and 1 to 2,000 lines. A body may be at most 1,000,000 bytes. Each line has `log` (`row`, `journal` or `refresh`), `id` (its ID in that log on the device, from 1) and `at` (RFC 3339), and only its log's fields (`LOG_FIELDS`): an unknown field or a value out of bounds refuses the whole upload.
+
+| Answer | When |
+| --- | --- |
+| 200 `{"stored", "repeated", "skipped"}` | taken: lines new, lines already held (the same install, log, ID and time), and lines older than 7 days or more than a day ahead |
+| 400 `invalid_upload` | the upload breaks the rules above |
+| 401 `key_unknown`, 401 `attestation_required` | as for a performance report |
+| 403 `not_paired` | no token, or not the current one |
+| 413 `too_large` | the body is over 1,000,000 bytes |
+| 429 `daily_limit` | the install has stored 20 MiB of lines this UTC day, or all installs together 100 MiB |
+| 503 `not_configured` | `DIAGNOSTICS_READ_KEY` is unset or "off": diagnostics are switched off, for devices already paired too |
+
+Lines are kept 7 days from their own time; an alarm removes older ones each day. Each is found by its row, each copy's address, author handle (without `@`), post ID and post key, and a refresh's source and source title, all lower-cased. Nothing about the caller is kept: no address, key ID or assertion. For each install the Worker keeps the app, platform, build, OS, model and when it last sent, and drops an install that has sent nothing for 7 days.
+
+`GET /diagnostics/search`, with the same key, answers `{"lines", "installs"}`, newest first. `q` is a term as above (any case, a leading `@` ignored), `since` and `until` bound the lines' times (RFC 3339), `install` and `log` narrow them, and `limit` is 1 to 5,000 (500 by default).
+
+`scripts/diagnostics.mjs` at the repository root reads it (`find <term>`) and makes tokens (`pair`).

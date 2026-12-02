@@ -66,6 +66,12 @@ class_name = "AttestedKey"
 name = "PERF_REPORTS"
 class_name = "PerfReports"
 
+# Diagnostics from the maintainer's paired test devices (ADR 0044), one
+# object for the Worker, kept 7 days.
+[[durable_objects.bindings]]
+name = "DIAGNOSTICS"
+class_name = "Diagnostics"
+
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["DailyCount"]
@@ -77,3 +83,7 @@ new_sqlite_classes = ["Challenges", "AttestedKey"]
 [[migrations]]
 tag = "v3"
 new_sqlite_classes = ["PerfReports"]
+
+[[migrations]]
+tag = "v4"
+new_sqlite_classes = ["Diagnostics"]

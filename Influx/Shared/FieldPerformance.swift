@@ -25,7 +25,8 @@ enum FieldPerformance {
     /// reports; InfluxMetrics then subscribes to MetricKit only once the App
     /// Store confirms a test install, not an App Store one. Reports not sent before are
     /// tried again then too. Sample, perf and test-host runs call nothing.
-    static func start() {
+    /// `onTestInstall` runs once the App Store has confirmed a test install.
+    static func start(onTestInstall: @escaping @MainActor @Sendable () -> Void = {}) {
         guard !started, reports(bundleID: Bundle.main.bundleIdentifier),
               let start = InfluxMetricsFramework.start, let file = try? supportFile("PerformanceReports.json"),
               let tallyFile = try? supportFile("SammyMediaTally.json") else { return }
@@ -37,6 +38,7 @@ enum FieldPerformance {
             // build go with the next report too.
             SammyMediaTally.shared.keep(in: tallyFile, build: build)
             Task { await reporter.sendWaiting() }
+            Task { @MainActor in onTestInstall() }
         }, { data in
             let measured = (try? JSONDecoder().decode([PerformanceReport.Measured].self, from: data as Data)) ?? []
             var reports = measured.compactMap(PerformanceReport.init(measured:))

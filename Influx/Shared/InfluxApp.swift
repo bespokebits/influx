@@ -19,7 +19,15 @@ struct InfluxApp: App {
             } else {
                 RootView(app: app) { app = AppModel.launch() }
                     #if os(macOS)
-                    .onAppear { termination.putAway = { [weak app] in await app?.putAway() } }
+                    .onAppear {
+                        termination.putAway = { [weak app] in
+                            // Beside the reading place, not before it: quit
+                            // waits at most 2 seconds for both.
+                            let diagnostics = Task { await DiagnosticsSharing.shared.flush() }
+                            await app?.putAway()
+                            await diagnostics.value
+                        }
+                    }
                     // A link opened while a window is open goes to it, not
                     // to a new window.
                     .handlesExternalEvents(preferring: ["*"], allowing: ["*"])

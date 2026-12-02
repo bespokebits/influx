@@ -11,6 +11,7 @@
 // comparisons included, not just the storage calls, and the steps are a few
 // storage calls long, so the hold is short.
 
+import { DAILY_BYTES_PER_INSTALL, DAILY_BYTES_TOTAL, DIAGNOSTICS_RETENTION_MS, MAX_FUTURE_MS, termsOf, type Line, type Upload } from "./diagnostics.ts";
 import { json } from "./http.ts";
 
 export interface Storage {
@@ -19,8 +20,11 @@ export interface Storage {
   /** Up to 128 keys at once, all written or none. */
   put(entries: Record<string, unknown>): Promise<void>;
   delete(key: string | string[]): Promise<unknown>;
-  /** In key order; `start` is inclusive, `end` exclusive, as in a Durable Object. */
-  list<T>(options?: { start?: string; end?: string }): Promise<Map<string, T>>;
+  /**
+   * In key order, or the reverse; `start` is inclusive, `end` exclusive, and
+   * `limit` the most entries, as in a Durable Object.
+   */
+  list<T>(options?: { start?: string; end?: string; limit?: number; reverse?: boolean }): Promise<Map<string, T>>;
   /** The time the object's alarm is set for, in ms since 1970, or null. */
   getAlarm(): Promise<number | null>;
   /** Sets the object's one alarm, replacing any other; `alarm()` runs then. */
@@ -464,5 +468,220 @@ export class PerfReports {
     const oldDays = [...(await storage.list({ end: cutoff })).keys()];
     const oldNames = [...(await storage.list<string>({ start: "seen:", end: "seen;" })).entries()].filter(([, day]) => day < cutoff).map(([key]) => key);
     await deleteAll(storage, [...oldDays, ...oldNames]);
+  }
+}
+
+/** A time in ms, as fixed-width digits, so keys sort by it. */
+function sortable(ms: number): string {
+  return String(Math.max(0, Math.floor(ms))).padStart(14, "0");
+}
+
+/** Where a line is kept: by its time, then its install, log and ID. */
+const UTF8 = new TextEncoder();
+
+function lineKey(atMs: number, install: string, log: string, id: number): string {
+  return `line:${sortable(atMs)}:${install}:${log}:${String(id).padStart(12, "0")}`;
+}
+
+/** Where a line is found by one of its terms; the value is its line key. */
+function termKey(term: string, atMs: number, install: string, log: string, id: number): string {
+  return `term:${encodeURIComponent(term)}:${sortable(atMs)}:${install}:${log}:${String(id).padStart(12, "0")}`;
+}
+
+/** A stored line: the line as sent, its install, and when the Worker took it. */
+type StoredLine = Line & { install: string; receivedAt: string };
+
+/** What the store keeps about an install, as its newest upload said. */
+interface InstallRecord {
+  app: "influx" | "preview";
+  platform: "ios" | "mac";
+  build: string;
+  os: string;
+  device: string;
+  lastSeen: string;
+}
+
+/** Most entries listed in one call while searching or expiring. */
+const PAGE = 500;
+/** Most pages an alarm expires before it comes back a minute later for the rest. */
+const EXPIRE_PAGES = 40;
+
+/**
+ * Diagnostics from paired test devices (ADR 0044), one object for the
+ * Worker. Each line is kept under its time, install, log and line ID, so a
+ * line sent again lands on its own key and is kept once; beside it, one key
+ * per term it can be found by, which names the line's key. The pairing
+ * token's hash is kept under `pairing`, the bytes each install stored
+ * today under `bytes:<day>:<install>`, and each install's newest details
+ * under `install:<ID>`. Lines go once they are older than 7 days, at an
+ * alarm early each UTC day while anything is kept.
+ */
+export class Diagnostics {
+  private readonly state: State;
+
+  constructor(state: State, _env?: unknown) {
+    this.state = state;
+  }
+
+  /**
+   * POST `/pair` with `{"hash"}` makes it the pairing token's (204). POST
+   * `/check` with `{"hash"}` answers 204 when it is the current token's, 403
+   * otherwise. POST `/add` with `{"hash", "app", "upload"}` stores the
+   * upload's lines (200, with how many were stored, sent before, or
+   * skipped for their time), or refuses a token that isn't current (403) or
+   * an install past its day's bytes (429), keeping the lines before the
+   * one that passed it. GET `/search` reads lines, newest first.
+   */
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const storage = this.state.storage;
+    if (request.method === "GET" && url.pathname === "/search") return this.search(url.searchParams);
+    if (request.method !== "POST") return empty(400);
+    // The body first: reading it is an await that would let another request in.
+    const sent = await body<{ hash?: unknown; app?: unknown; upload?: Upload }>(request);
+    if (!sent || typeof sent.hash !== "string") return empty(400);
+    const hash = sent.hash;
+    if (url.pathname === "/pair") {
+      await storage.put("pairing", hash);
+      return empty(204);
+    }
+    if (url.pathname === "/check") return empty((await storage.get<string>("pairing")) === hash ? 204 : 403);
+    if (url.pathname !== "/add" || !sent.upload || (sent.app !== "influx" && sent.app !== "preview")) return empty(400);
+    const { upload } = sent;
+    const app = sent.app;
+    return this.state.blockConcurrencyWhile(async () => {
+      if ((await storage.get<string>("pairing")) !== hash) return empty(403);
+      const now = Date.now();
+      const day = new Date(now).toISOString().slice(0, 10);
+      const bytesKey = `bytes:${day}:${upload.install}`;
+      // "all" is never an install ID, which is an upper-case UUID.
+      const totalKey = `bytes:${day}:all`;
+      let bytes = (await storage.get<number>(bytesKey)) ?? 0;
+      let total = (await storage.get<number>(totalKey)) ?? 0;
+      let pending: Record<string, unknown> = {};
+      const flush = async () => {
+        if (Object.keys(pending).length > 0) await storage.put(pending);
+        pending = {};
+      };
+      const counts = { stored: 0, repeated: 0, skipped: 0 };
+      let full = false;
+      for (const line of upload.lines) {
+        const atMs = Date.parse(line.at);
+        if (atMs < now - DIAGNOSTICS_RETENTION_MS || atMs > now + MAX_FUTURE_MS) {
+          counts.skipped += 1;
+          continue;
+        }
+        const key = lineKey(atMs, upload.install, line.log, line.id);
+        if (key in pending || (await storage.get(key)) !== undefined) {
+          counts.repeated += 1;
+          continue;
+        }
+        const stored: StoredLine = { ...line, install: upload.install, receivedAt: new Date(now).toISOString() };
+        // Bytes as stored, not UTF-16 units: a CJK character is three.
+        const size = UTF8.encode(JSON.stringify(stored)).byteLength;
+        if (bytes + size > DAILY_BYTES_PER_INSTALL || total + size > DAILY_BYTES_TOTAL) {
+          full = true;
+          break;
+        }
+        const terms = termsOf(line);
+        // A line and its terms go in one write, so a term never names a line
+        // that isn't kept.
+        if (Object.keys(pending).length + 1 + terms.length > 128) await flush();
+        pending[key] = stored;
+        for (const term of terms) pending[termKey(term, atMs, upload.install, line.log, line.id)] = key;
+        bytes += size;
+        total += size;
+        counts.stored += 1;
+      }
+      const record: InstallRecord = { app, platform: upload.platform, build: upload.build, os: upload.os, device: upload.device, lastSeen: new Date(now).toISOString() };
+      if (Object.keys(pending).length + 3 > 128) await flush();
+      pending[`install:${upload.install}`] = record;
+      pending[bytesKey] = bytes;
+      pending[totalKey] = total;
+      await flush();
+      if ((await storage.getAlarm()) === null) await storage.setAlarm(nextDayStart(now));
+      return full ? json(429, counts) : json(200, counts);
+    });
+  }
+
+  /** Lines matching the search, newest first, and the installs they came from. Changes nothing. */
+  private async search(params: URLSearchParams): Promise<Response> {
+    const storage = this.state.storage;
+    const now = Date.now();
+    const since = Number(params.get("since") ?? now - DIAGNOSTICS_RETENTION_MS);
+    const until = Number(params.get("until") ?? now + MAX_FUTURE_MS);
+    const limit = Number(params.get("limit") ?? "500");
+    const install = params.get("install");
+    const log = params.get("log");
+    const q = params.get("q");
+    const prefix = q === null ? "line:" : `term:${encodeURIComponent(q)}:`;
+    const start = `${prefix}${sortable(since)}`;
+    let end = `${prefix}${sortable(until)}~`;
+    const lines: StoredLine[] = [];
+    // Newest first, a page at a time, until enough lines match or the range ends.
+    while (lines.length < limit) {
+      const page = await storage.list<unknown>({ start, end, reverse: true, limit: PAGE });
+      if (page.size === 0) break;
+      for (const [key, value] of page) {
+        const line = q === null ? (value as StoredLine) : await storage.get<StoredLine>(value as string);
+        end = key;
+        if (!line) continue;
+        if (install !== null && line.install !== install) continue;
+        if (log !== null && line.log !== log) continue;
+        lines.push(line);
+        if (lines.length >= limit) break;
+      }
+      if (page.size < PAGE) break;
+    }
+    const installs: Record<string, InstallRecord> = {};
+    for (const id of new Set(lines.map((line) => line.install))) {
+      const record = await storage.get<InstallRecord>(`install:${id}`);
+      if (record) installs[id] = record;
+    }
+    return json(200, { lines, installs });
+  }
+
+  /** The daily alarm: removes what is past the retention, and comes again while anything is kept. */
+  async alarm(): Promise<void> {
+    await this.state.blockConcurrencyWhile(async () => {
+      const storage = this.state.storage;
+      const now = Date.now();
+      const cutoff = now - DIAGNOSTICS_RETENTION_MS;
+      let done = false;
+      for (let pages = 0; pages < EXPIRE_PAGES; pages++) {
+        const old = await storage.list<StoredLine>({ start: "line:", end: `line:${sortable(cutoff)}`, limit: PAGE });
+        if (old.size === 0) {
+          done = true;
+          break;
+        }
+        const keys: string[] = [];
+        for (const [key, line] of old) {
+          keys.push(key);
+          const atMs = Date.parse(line.at);
+          for (const term of termsOf(line)) keys.push(termKey(term, atMs, line.install, line.log, line.id));
+        }
+        await deleteAll(storage, keys);
+      }
+      if (!done) {
+        // More to remove than one alarm should take; the rest a minute later.
+        await storage.setAlarm(now + 60_000);
+        return;
+      }
+      const today = new Date(now).toISOString().slice(0, 10);
+      const oldBytes = [...(await storage.list<number>({ start: "bytes:", end: `bytes:${today}` })).keys()];
+      const idle = [...(await storage.list<InstallRecord>({ start: "install:", end: "install;" })).entries()]
+        .filter(([, record]) => Date.parse(record.lastSeen) < cutoff)
+        .map(([key]) => key);
+      await deleteAll(storage, [...oldBytes, ...idle]);
+      // An install record or a day's byte count needs a later alarm to
+      // remove it, even once its lines are gone. The pairing token stays and
+      // needs none.
+      for (const prefix of ["line:", "install:", "bytes:"]) {
+        if ((await storage.list({ start: prefix, end: `${prefix.slice(0, -1)};`, limit: 1 })).size > 0) {
+          await storage.setAlarm(nextDayStart(now));
+          break;
+        }
+      }
+    });
   }
 }

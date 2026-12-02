@@ -33,6 +33,15 @@ public struct Refresher: Sendable {
     /// once at a time per store: a refresh that overlaps another of the
     /// same source returns `.alreadyRefreshing`.
     public func refresh(_ source: Source, with connector: any Connector, direction: FetchDirection = .newer, now: Date = Date()) async throws -> Outcome {
+        let started = Date()
+        let outcome = try await refreshUnlogged(source, with: connector, direction: direction, now: now)
+        // On this device's clock, whatever `now` the caller dated the page by.
+        await store.noteRefresh(RefreshEvent(outcome, sourceID: source.id, direction: direction == .newer ? .newer : .older,
+                                             startedAt: started, at: Date()))
+        return outcome
+    }
+
+    private func refreshUnlogged(_ source: Source, with connector: any Connector, direction: FetchDirection, now: Date) async throws -> Outcome {
         guard store.beginRefresh(of: source.id) else { return .alreadyRefreshing }
         defer { store.endRefresh(of: source.id) }
         do {
@@ -191,9 +200,15 @@ public struct Refresher: Sendable {
     /// the source's cursor has moved past since.
     @discardableResult
     public func record(_ page: FetchedPage, for source: Source, request: FetchRequest) async throws -> Int {
-        guard store.beginRefresh(of: source.id) else { return 0 }
+        let started = Date()
+        guard store.beginRefresh(of: source.id) else {
+            await store.noteRefresh(RefreshEvent(.alreadyRefreshing, sourceID: source.id, direction: .page, startedAt: started, at: Date()))
+            return 0
+        }
         defer { store.endRefresh(of: source.id) }
-        return try await store.record(Self.inWindow(page, for: source, request: request), for: request, sourceID: source.id)
+        let stored = try await store.record(Self.inWindow(page, for: source, request: request), for: request, sourceID: source.id)
+        await store.noteRefresh(RefreshEvent(.fetched(newItems: stored), sourceID: source.id, direction: .page, startedAt: started, at: Date()))
+        return stored
     }
 
     /// What `recordStreamed` did.
@@ -216,6 +231,14 @@ public struct Refresher: Sendable {
     /// overlaps a fetch of the same source.
     public func recordStreamed(_ items: [Item], for source: Source, now: Date = Date(),
                                advancing: @Sendable (Cursor?) -> Cursor?) async throws -> StreamedOutcome {
+        let started = Date()
+        let outcome = try await recordStreamedUnlogged(items, for: source, now: now, advancing: advancing)
+        await store.noteRefresh(RefreshEvent(outcome, sourceID: source.id, startedAt: started, at: Date()))
+        return outcome
+    }
+
+    private func recordStreamedUnlogged(_ items: [Item], for source: Source, now: Date,
+                                        advancing: @Sendable (Cursor?) -> Cursor?) async throws -> StreamedOutcome {
         guard store.beginRefresh(of: source.id) else { return .busy }
         defer { store.endRefresh(of: source.id) }
         guard let state = try await store.fetchState(sourceID: source.id), state.hasFetchedItems else { return .notFetchedYet }

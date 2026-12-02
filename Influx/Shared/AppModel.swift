@@ -141,7 +141,11 @@ final class AppModel {
             grant.end()
         }
         Task {
+            // What this visit logged goes beside the reading place, and the
+            // grant lasts until both are done or iOS ends it.
+            let diagnostics = Task { await DiagnosticsSharing.shared.flush() }
             await putAway()
+            await diagnostics.value
             grant.end()
         }
     }
@@ -176,10 +180,12 @@ final class AppModel {
     }
 
     /// Field performance reports (ADR 0034), from a TestFlight install's
-    /// own timeline only: never a sample, perf or stand-in store's.
+    /// own timeline only: never a sample, perf or stand-in store's. A
+    /// confirmed test install may also share its diagnostics (ADR 0044).
     func startFieldPerformance() {
         guard !isSample else { return }
-        FieldPerformance.start()
+        let store = store
+        FieldPerformance.start(onTestInstall: { DiagnosticsSharing.shared.start(store: store) })
     }
 
     private init(store: InfluxStore, addSampleRows: (@MainActor () async -> Void)?, storeError: (any Error)? = nil,

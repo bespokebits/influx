@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --experimental-strip-types --test test/index.test.ts test/attest.test.ts test/objects.test.ts test/perf.test.ts",
+    "test": "node --experimental-strip-types --test test/index.test.ts test/attest.test.ts test/objects.test.ts test/perf.test.ts test/diagnostics.test.ts",
     "deploy": "wrangler deploy"
   },
   "devDependencies": {

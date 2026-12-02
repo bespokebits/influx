@@ -2,7 +2,7 @@
 // (a P-384 root and intermediate, P-256 leaves) built with WebCrypto, so
 // the attestation checks run against real signatures with no network.
 
-import { AttestedKey, Challenges, DailyCount, PerfReports, type Env } from "../src/index.ts";
+import { AttestedKey, Challenges, DailyCount, Diagnostics, PerfReports, type Env } from "../src/index.ts";
 import type { Namespace, State } from "../src/objects.ts";
 
 export const enc = new TextEncoder();
@@ -448,6 +448,9 @@ export async function makeAssertion(
 /** The read key the tests' Workers have, and a request's headers that carry it. */
 export const READ_KEY = "a-read-key-for-the-tests-0123456789";
 export const READ = { headers: { Authorization: `Bearer ${READ_KEY}` } };
+/** The diagnostics read key (ADR 0044), apart from the read key. */
+export const DIAGNOSTICS_READ_KEY = "diagnostics-read-key-for-tests-xxxxxxxxxxxx";
+export const DIAGNOSTICS_READ = { headers: { Authorization: `Bearer ${DIAGNOSTICS_READ_KEY}` } };
 
 /** Lets every other pending request run, as a real storage call can. */
 const yieldToOthers = () => new Promise<void>((resolve) => setImmediate(resolve));
@@ -489,9 +492,11 @@ export function memoryStorage() {
       if (Array.isArray(keys) && keys.length > 128) throw new RangeError("delete: more than 128 keys");
       [keys].flat().forEach((key) => map.delete(key));
     },
-    list: async <T>(options: { start?: string; end?: string } = {}) => {
+    list: async <T>(options: { start?: string; end?: string; limit?: number; reverse?: boolean } = {}) => {
       await yieldToOthers();
-      const keys = [...map.keys()].sort().filter((key) => (options.start === undefined || key >= options.start) && (options.end === undefined || key < options.end));
+      let keys = [...map.keys()].sort().filter((key) => (options.start === undefined || key >= options.start) && (options.end === undefined || key < options.end));
+      if (options.reverse) keys.reverse();
+      if (options.limit !== undefined) keys = keys.slice(0, options.limit);
       return new Map(keys.map((key) => [key, structuredClone(map.get(key))])) as Map<string, T>;
     },
   };
@@ -544,6 +549,7 @@ export async function attestEnv(overrides: Partial<Env> = {}) {
   const keys = namespace((state) => new AttestedKey(state));
   const counts = namespace((state) => new DailyCount(state));
   const perf = namespace((state) => new PerfReports(state));
+  const diagnostics = namespace((state) => new Diagnostics(state));
   const env: Env = {
     SIGNING_KEY_JWK: JSON.stringify(await crypto.subtle.exportKey("jwk", pair.privateKey)),
     SIGNING_KID: "key-1",
@@ -560,8 +566,10 @@ export async function attestEnv(overrides: Partial<Env> = {}) {
     CHALLENGES: challenges.binding,
     ATTESTED_KEYS: keys.binding,
     PERF_REPORTS: perf.binding,
+    DIAGNOSTICS: diagnostics.binding,
+    DIAGNOSTICS_READ_KEY,
     ASSETS: { fetch: async () => new Response("asset") },
     ...overrides,
   };
-  return { env, challenges, keys, counts, perf };
+  return { env, challenges, keys, counts, perf, diagnostics };
 }

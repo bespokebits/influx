@@ -58,13 +58,13 @@ export async function hasReadKey(request: Request, key: string | undefined): Pro
 export const MAX_BODY_BYTES = 16 * 1024;
 
 /**
- * The body's bytes, or nothing if it is too big. A body can come with no
+ * The body's bytes, or nothing if it is bigger than `limit`. A body can come with no
  * length or a wrong one, so it is read a piece at a time and dropped as soon
  * as it passes the limit, never held whole first.
  */
-export async function bodyBytes(request: Request): Promise<Uint8Array | undefined> {
+export async function bodyBytes(request: Request, limit = MAX_BODY_BYTES): Promise<Uint8Array | undefined> {
   const declared = Number(request.headers.get("Content-Length") ?? "0");
-  if (declared > MAX_BODY_BYTES) return undefined;
+  if (declared > limit) return undefined;
   if (!request.body) return new Uint8Array();
   const reader = request.body.getReader();
   const pieces: Uint8Array[] = [];
@@ -73,7 +73,7 @@ export async function bodyBytes(request: Request): Promise<Uint8Array | undefine
     const { done, value } = await reader.read();
     if (done) break;
     total += value.length;
-    if (total > MAX_BODY_BYTES) {
+    if (total > limit) {
       await reader.cancel();
       return undefined;
     }

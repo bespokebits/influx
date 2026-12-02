@@ -468,6 +468,22 @@ enum Schema {
             try db.create(index: "rowEvent_on_mergeKey", on: RowEvent.databaseTableName, columns: ["mergeKey"])
             try db.create(index: "rowEvent_on_at", on: RowEvent.databaseTableName, columns: ["at"])
         }
+        // Each refresh of each source and what it came to, while the device
+        // shares its diagnostics (`RefreshEvent`, ADR 0044). Local only,
+        // kept 2 days.
+        migrator.registerMigration("v29: refresh log") { db in
+            try db.create(table: RefreshEvent.databaseTableName) { t in
+                t.autoIncrementedPrimaryKey("id")
+                t.column("at", .datetime).notNull().indexed()
+                t.column("startedAt", .datetime).notNull()
+                t.column("sourceID", .text).notNull()
+                t.column("direction", .text).notNull()
+                t.column("outcome", .text).notNull()
+                t.column("newItems", .integer)
+                t.column("until", .datetime)
+                t.column("detail", .text)
+            }
+        }
         return migrator
     }
 }

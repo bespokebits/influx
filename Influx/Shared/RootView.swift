@@ -215,9 +215,13 @@ struct RootView: View {
                 if phase == .background {
                     wentAwayAt = .now
                     #if os(iOS)
-                    // The Mac's leavings are watched by SyncReturns.
+                    // The Mac's leavings are watched by SyncReturns. The
+                    // diagnostics go within the same background grant.
                     app.sync?.gate.prepareForReturn()
                     app.putAwayInBackground()
+                    #else
+                    // What this visit logged, while it is fresh.
+                    DiagnosticsSharing.shared.send()
                     #endif
                 }
                 if phase == .active {
@@ -225,6 +229,8 @@ struct RootView: View {
                     // on-screen interval (`AppModel.setOnScreen`), not
                     // every source again.
                     app.sammyInbox.send()
+                    // Paired on another device while this one was running.
+                    DiagnosticsSharing.shared.checkPairing()
                     #if os(iOS)
                     // A backgrounded phone may have missed another device's
                     // move. A brief inactive interruption did not suspend it.
