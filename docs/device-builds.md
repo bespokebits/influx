@@ -7,6 +7,13 @@ App Store Connect stop answering. It can last weeks. Influx and a sibling app
 on the same account lost TestFlight at the same time. These are the lessons,
 so the next outage costs an hour, not a day.
 
+The move finished on 2026-12-02 and TestFlight takes builds again. It kept
+the team ID (`KV99MN4F58`), so nothing in the project's signing changed:
+the membership was reassigned to the organization in place, with the same
+app IDs and iCloud container. Builds reach the devices through
+TestFlight again (AGENTS.md); the steps below are for trying a build on a
+device and for the next outage.
+
 ## Steps: a build on the devices while TestFlight is down
 
 On the build machine, in a session of its own (not over SSH), from an
@@ -210,7 +217,19 @@ a minimum, check the number against it too.
 
 ## When TestFlight is back
 
-Build Preview through `scripts/preview-testflight.sh` again. Its first upload
-installs over the local build on both devices. Keep `local-device-build.sh`:
-it is also the quickest way to try a build on a device before it goes to
-testers.
+Build Preview through `scripts/preview-testflight.sh` again, and Influx
+through Xcode Cloud (`scripts/testflight.mjs start`). Each first upload
+installs over the local build on both devices: Xcode Cloud's next Influx
+build is numbered 20 or more, above every local `19.<minute>` build. Once it has
+reached the devices, set `INFLUX_RELEASE_BUILD_BASE` in `devices.conf` to
+the newest Influx TestFlight build before the next local Influx build, or
+the Mac installer skips it as older. Keep `local-device-build.sh`: it is
+also the quickest way to try a build on a device before it goes to testers.
+
+After 2026-12-02 this needed no change in the project, because the team ID
+stayed. If a later move ever changes the team ID, change
+`Configs/DevelopmentTeam.xcconfig`, `APPLE_TEAM_ID` in
+`server/oauth-worker/wrangler.toml` and the deploy's App Attest key, and
+regenerate the site-association file from its template
+(`server/oauth-worker/README.md`), a day before the first build under the
+new team is installed.
