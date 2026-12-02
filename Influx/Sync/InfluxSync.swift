@@ -269,12 +269,13 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
         let zoneID = zoneID
         let found = OSAllocatedUnfairLock(initialState: Report())
         // Kept archived: the token type isn't Sendable.
-        let latest = OSAllocatedUnfairLock<Data?>(initialState: nil)
+        let latest = OSAllocatedUnfairLock<(token: Data, moreComing: Bool)?>(initialState: nil)
         let configuration = CKFetchRecordZoneChangesOperation.ZoneConfiguration(previousServerChangeToken: token)
+        configuration.resultsLimit = 200
         let operation = CKFetchRecordZoneChangesOperation(
             recordZoneIDs: [zoneID], configurationsByRecordZoneID: [zoneID: configuration]
         )
-        operation.fetchAllChanges = true
+        operation.fetchAllChanges = false
         operation.qualityOfService = .userInitiated
         let savedTags = savedTags
         // A record that failed to come keeps the token where it was, so the
@@ -309,7 +310,7 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
         operation.recordZoneFetchResultBlock = { _, result in
             if case .success(let done) = result,
                let data = try? NSKeyedArchiver.archivedData(withRootObject: done.serverChangeToken, requiringSecureCoding: true) {
-                latest.withLock { $0 = data }
+                latest.withLock { $0 = (data, done.moreComing) }
             }
         }
         operation.fetchRecordZoneChangesResultBlock = { [weak self] result in
@@ -323,16 +324,27 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
                 // The app has stored them when this returns, so the token
                 // only moves past records that are kept. If they weren't,
                 // the next fetch asks for them again.
+                let page = latest.withLock { $0 }
                 let complete = self.deliveryQueue.sync {
                     guard self.delivery.generation == generation,
                           self.apply(report, fromEngine: false),
                           missed.withLock({ $0 }) == 0,
-                          let data = latest.withLock({ $0 }) else { return false }
-                    UserDefaults.standard.set(data, forKey: self.tokenKey)
+                          let page else { return false }
+                    UserDefaults.standard.set(page.token, forKey: self.tokenKey)
                     return true
                 }
                 if !report.isEmpty { self.queuePendingWork() }
-                self.finishDirectFetch(complete ? nil : "Some changes didn't arrive")
+                guard complete, let page else { return self.finishDirectFetch("Some changes didn't arrive") }
+                // Persist each committed page so an interrupted first sync resumes.
+                // Only the final page satisfies readers waiting on the whole zone.
+                if page.moreComing {
+                    guard let next = try? NSKeyedUnarchiver.unarchivedObject(ofClass: CKServerChangeToken.self, from: page.token) else {
+                        return self.finishDirectFetch("Could not read the next iCloud checkpoint")
+                    }
+                    self.fetchZone(since: next, generation: generation, retried: retried)
+                } else {
+                    self.finishDirectFetch(nil)
+                }
             case .failure(let error):
                 let code = (error as? CKError)?.code
                 let partial = (error as? CKError)?.partialErrorsByItemID?.values.compactMap { ($0 as? CKError)?.code } ?? []
