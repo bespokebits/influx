@@ -1,8 +1,8 @@
 // iCloud sync, in a framework of its own: the app embeds it without linking
 // it and loads it after the first screen, so CloudKit stays out of launch
 // (as InfluxVideo does for AVFoundation and InfluxWebSignIn for
-// AuthenticationServices). The app calls `influx_sync_start`, `influx_sync_now`
-// and `influx_sync_stop` through dlsym.
+// AuthenticationServices). The app calls `influx_sync_start`, `influx_sync_now`,
+// `influx_sync_stop` and `influx_sync_account` through dlsym.
 //
 // This file holds only CloudKit: a `CKSyncEngine` and its delegate. Every
 // decision about what a record means, and which of two changes wins, is in
@@ -68,6 +68,19 @@ public func influx_sync_start(
 @_cdecl("influx_sync_now")
 public func influx_sync_now() {
     engine.withLock { $0 }?.syncNow()
+}
+
+/// Hands `done` the iCloud account's user record name in `container`, or
+/// nil when there is no account or CloudKit can't say. Diagnostics pairing
+/// (ADR 0044) hashes it before it leaves the device, to tell the
+/// maintainer's installs from anyone else's without a token pasted in.
+public typealias AccountName = @Sendable @convention(block) (NSString?) -> Void
+
+@_cdecl("influx_sync_account")
+public func influx_sync_account(_ container: NSString, _ done: @escaping AccountName) {
+    CKContainer(identifier: container as String).fetchUserRecordID { recordID, _ in
+        done(recordID.map { $0.recordName as NSString })
+    }
 }
 
 /// Stops syncing, as when the reader turns sync off.

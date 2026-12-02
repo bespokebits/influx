@@ -8,6 +8,8 @@
 //   scripts/diagnostics.mjs find [term] [--since 2h] [--until <RFC 3339>]
 //                                [--log row|journal|refresh] [--install <id>]
 //                                [--limit n] [--json]
+//   scripts/diagnostics.mjs requests
+//   scripts/diagnostics.mjs approve <account>
 //   scripts/diagnostics.mjs pair
 //
 // `find` prints matching lines, oldest first, then the installs they came
@@ -16,6 +18,13 @@
 // without one, every line in the window. `--since` takes a time or an age
 // such as 30m, 2h or 3d (default 24h). `--json` prints the Worker's answer
 // as it came.
+//
+// `requests` lists the test installs waiting to pair, by iCloud account
+// (a hash naming no one), with each one's app, device and build, and the
+// account approved now. `approve <account>` pairs every install of that
+// account without anyone pasting a token: each receives the new token the
+// next time it asks. Approve only the account whose devices are the
+// maintainer's.
 //
 // `pair` makes a new pairing token and prints it, to paste into Share
 // Diagnostics in each device's sync panel. Only one token works at a time:
@@ -41,7 +50,7 @@ function fail(message) {
   process.exit(2);
 }
 
-const USAGE = "usage: diagnostics.mjs find [term] [--since 2h] [--until time] [--log row|journal|refresh] [--install id] [--limit n] [--json] | pair";
+const USAGE = "usage: diagnostics.mjs find [term] [--since 2h] [--until time] [--log row|journal|refresh] [--install id] [--limit n] [--json] | requests | approve <account> | pair";
 
 /** An age such as 30m, 2h or 3d as the time that long ago, or an RFC 3339 time as it is. */
 export function since(value, now = Date.now()) {
@@ -110,6 +119,22 @@ async function main(args) {
     if (rest.length > 0) fail(USAGE);
     const { token } = await call("/diagnostics/pair", { method: "POST" });
     console.log(token);
+    return 0;
+  }
+  if (command === "requests") {
+    if (rest.length > 0) fail(USAGE);
+    const { approved, waiting } = await call("/diagnostics/requests");
+    console.log(`approved: ${approved ?? "none"}`);
+    if (waiting.length === 0) console.log("nothing waiting");
+    for (const each of waiting) {
+      console.log(`${each.account} ${each.app} ${each.platform} ${each.device} build ${each.build}, OS ${each.os}, install ${each.install}, last asked ${each.lastSeen}`);
+    }
+    return 0;
+  }
+  if (command === "approve") {
+    if (rest.length !== 1 || !/^[0-9a-f]{64}$/.test(rest[0])) fail(USAGE);
+    const { approved } = await call("/diagnostics/approve", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ account: rest[0] }) });
+    console.log(`approved ${approved}: its installs pair the next time they come on screen`);
     return 0;
   }
   if (command !== "find") fail(USAGE);

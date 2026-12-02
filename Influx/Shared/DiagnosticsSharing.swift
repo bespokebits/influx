@@ -4,6 +4,13 @@
 // up by its address or author instead of asking for Row Details to be
 // copied. Only a test install of the release or Preview app can pair, and
 // only one holding the token sends; nothing is sent without it.
+//
+// A test install asks the Worker for the token by its iCloud account, as a
+// digest that names no one, and receives it once the key holder approves
+// that account (`scripts/diagnostics.mjs approve`), so no one pastes a
+// token. Stop Sharing declines on every device of the account until Share
+// Diagnostics is pressed again; pasting a token still works where an
+// install has no iCloud container.
 import CryptoKit
 import Foundation
 import InfluxKit
@@ -19,6 +26,13 @@ final class DiagnosticsSharing {
     static let interval: Duration = .seconds(15 * 60)
     /// The pairing token's place in the keychain.
     nonisolated static let tokenAccount = "diagnostics-token"
+    /// Set by Stop Sharing, in iCloud Keychain, so no device of the account
+    /// asks for the token again until Share Diagnostics is pressed.
+    nonisolated static let declinedAccount = "diagnostics-declined"
+    /// How long a waiting install waits before asking again, doubling from
+    /// the first to the last. Each ask costs an assertion, as an upload does.
+    static let firstClaimRetry: Duration = .seconds(5 * 60)
+    static let claimRetryLimit: Duration = .seconds(60 * 60)
 
     /// Whether this install may pair: a test install of an app that
     /// reports, once the App Store has said so.
@@ -28,10 +42,20 @@ final class DiagnosticsSharing {
     /// How the last upload ended.
     private(set) var status: DiagnosticsUploader.Status = .notYet
     private(set) var sent = 0
+    /// Whether this install has asked for the token by its iCloud account
+    /// and waits for the key holder to approve it.
+    private(set) var isWaiting = false
+    /// Whether this install can ask for the token by its iCloud account,
+    /// rather than have one pasted in.
+    var canClaim: Bool { Sync.containerID != nil }
 
     @ObservationIgnored private var store: InfluxStore?
     @ObservationIgnored private var uploader: DiagnosticsUploader?
     @ObservationIgnored private var loop: Task<Void, Never>?
+    @ObservationIgnored private var claimer: DiagnosticsClaim?
+    @ObservationIgnored private var claimLoop: Task<Void, Never>?
+    @ObservationIgnored private var claiming = false
+    @ObservationIgnored private var lastClaim: ContinuousClock.Instant?
 
     #if canImport(Security)
     @ObservationIgnored private let keys: any CredentialStore = KeychainCredentialStore(
@@ -53,6 +77,7 @@ final class DiagnosticsSharing {
             token: { (try? keys.data(for: account)).flatMap { String(data: $0, encoding: .utf8) } },
             device: device, file: file
         )
+        claimer = DiagnosticsClaim(attestation: .app)
         isAvailable = true
         isPaired = token != nil
         if isPaired {
@@ -60,17 +85,38 @@ final class DiagnosticsSharing {
         } else {
             // Stopped on another device while this one was closed.
             Task { await store.clearRefreshLog() }
+            keepClaiming()
         }
     }
 
     /// Starts sending if the token has arrived since `start`: pairing on
     /// another device, or iCloud Keychain finishing late. Called as the app
     /// comes on screen.
+    /// Otherwise asks for it by account, if this install isn't already.
     func checkPairing() {
-        guard isAvailable, !isPaired, token != nil else { return }
+        guard isAvailable, !isPaired else { return }
+        guard token != nil else {
+            // Coming on screen asks at once, not at the waiting loop's
+            // next turn, which can be an hour off, so an account approved
+            // meanwhile pairs now. Not more than once a minute.
+            if claimLoop != nil, lastClaim.map({ ContinuousClock.now - $0 > .seconds(60) }) ?? true {
+                Task { await claim() }
+            }
+            keepClaiming()
+            return
+        }
         isPaired = true
+        isWaiting = false
         status = .notYet
         begin()
+    }
+
+    /// Share Diagnostics: undoes Stop Sharing and asks for the token now.
+    func share() {
+        try? keys.deleteData(for: Self.declinedAccount)
+        claimLoop?.cancel()
+        claimLoop = nil
+        keepClaiming()
     }
 
     /// Pairs this device with a token from `scripts/diagnostics.mjs pair`.
@@ -80,15 +126,68 @@ final class DiagnosticsSharing {
         guard DiagnosticsUploader.isWellFormed(token), (try? keys.setData(Data(token.utf8), for: Self.tokenAccount)) != nil else {
             return false
         }
+        try? keys.deleteData(for: Self.declinedAccount)
         isPaired = true
+        isWaiting = false
         begin()
         return true
     }
 
-    /// Stops sending and forgets the token and the refresh log.
+    /// Stops sending and forgets the token and the refresh log, and stops
+    /// every device of the account asking for the token again. Declined
+    /// before the token goes, so a device that sees the token gone sees
+    /// the refusal too.
     func unpair() {
+        try? keys.setData(Data("1".utf8), for: Self.declinedAccount)
+        claimLoop?.cancel()
+        claimLoop = nil
+        isWaiting = false
         try? keys.deleteData(for: Self.tokenAccount)
         stop()
+    }
+
+    private var isDeclined: Bool {
+        (try? keys.data(for: Self.declinedAccount)) != nil
+    }
+
+    /// Asks for the token by account until it comes, less often each time,
+    /// unless this install is paired, Stop Sharing declined, or the build
+    /// has no iCloud container to name the account by.
+    private func keepClaiming() {
+        guard claimLoop == nil, isAvailable, !isPaired, !isDeclined, canClaim else { return }
+        claimLoop = Task {
+            var wait = Self.firstClaimRetry
+            while !Task.isCancelled, !isPaired, !isDeclined {
+                await claim()
+                guard !isPaired else { break }
+                try? await Task.sleep(for: wait)
+                wait = min(wait * 2, Self.claimRetryLimit)
+            }
+            if !Task.isCancelled { claimLoop = nil }
+        }
+    }
+
+    /// Asks once. A token unlike the one held, as after the key holder
+    /// approves again and retires the last, replaces it.
+    private func claim() async {
+        guard !claiming, !isDeclined, let claimer, let uploader, let device = Self.device(), let container = Sync.containerID else { return }
+        claiming = true
+        lastClaim = .now
+        defer { claiming = false }
+        guard let name = await Sync.accountRecordName(container: container) else { return }
+        let account = DiagnosticsClaim.account(forRecordName: name)
+        switch await claimer.claim(account: account, install: await uploader.install, device: device) {
+        case let .token(new):
+            isWaiting = false
+            guard new != token, !isDeclined, (try? keys.setData(Data(new.utf8), for: Self.tokenAccount)) != nil else { return }
+            isPaired = true
+            status = .notYet
+            begin()
+        case .waiting:
+            isWaiting = !isPaired
+        case .off, .failed:
+            break
+        }
     }
 
     /// Stops the uploads and the refresh log, as on every device once the
@@ -141,6 +240,9 @@ final class DiagnosticsSharing {
         // Keychain: stop here too, rather than keep logging refreshes that a
         // later token would send.
         if status == .notPaired, token == nil { stop() }
+        // The Worker no longer takes this token: approved again, which
+        // retired it. Ask for the new one, which the next run sends with.
+        if status == .notPaired, token != nil { await claim() }
     }
 
     /// Stop Sharing and a new pairing on another device can both reach

@@ -11,7 +11,7 @@ import { base64url, utf8 } from "./bytes.ts";
 import { attestationRequired, callerAttestation, challenge, note, rateLimited, register, type Options } from "./callers.ts";
 import { bodyBytes, error, hasReadKey, json, jsonObject } from "./http.ts";
 import type { Kind, Namespace } from "./objects.ts";
-import { pair, search, upload } from "./diagnostics.ts";
+import { approve, claim, pair, requests, search, upload } from "./diagnostics.ts";
 import { report, reports } from "./perf.ts";
 
 export { AttestedKey, Challenges, DailyCount, Diagnostics, PerfReports } from "./objects.ts";
@@ -117,6 +117,9 @@ async function route(request: Request, env: Env, options: Options): Promise<Resp
   if (pathname === "/diagnostics/pair") return pair(request, env);
   if (pathname === "/diagnostics/upload") return upload(request, env, options);
   if (pathname === "/diagnostics/search") return search(request, env);
+  if (pathname === "/diagnostics/claim") return claim(request, env, options);
+  if (pathname === "/diagnostics/requests") return requests(request, env);
+  if (pathname === "/diagnostics/approve") return approve(request, env);
   if (pathname === "/oauth/client-metadata.json") return metadata(request, origin);
   if (pathname === AASA) return aasa(request, env);
   if (pathname !== "/oauth/assertion" && pathname !== "/oauth/jwks.json") return env.ASSETS.fetch(request);

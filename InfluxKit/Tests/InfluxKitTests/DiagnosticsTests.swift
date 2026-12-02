@@ -50,6 +50,20 @@ private final class FakeWorker: @unchecked Sendable {
         lock.withLock { self.answer = answer }
     }
 
+    /// What a claim is answered with: waiting, until set otherwise.
+    private var claimAnswer = FakeHTTPClient.Response(status: 202, body: Data(#"{"status":"waiting"}"#.utf8))
+
+    func answerClaims(with answer: FakeHTTPClient.Response) {
+        lock.withLock { claimAnswer = answer }
+    }
+
+    /// The bodies of the claims the Worker was sent, in order.
+    var claims: [[String: Any]] {
+        http.requests.filter { $0.url?.path == "/diagnostics/claim" }.compactMap { request in
+            request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+        }
+    }
+
     /// The bodies of the uploads the Worker was sent, in order.
     var uploads: [[String: Any]] {
         http.requests.filter { $0.url?.path == "/diagnostics/upload" }.compactMap { request in
@@ -75,6 +89,8 @@ private final class FakeWorker: @unchecked Sendable {
             let body = request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
             let lines = ((body?["upload"] as? [String: Any])?["lines"] as? [[String: Any]]) ?? []
             return lock.withLock { answer }(lines)
+        case "/diagnostics/claim":
+            return lock.withLock { claimAnswer }
         default:
             return .init(status: 404)
         }
@@ -136,7 +152,57 @@ private func uploader(_ store: InfluxStore, _ worker: FakeWorker, file: URL, tok
                                endpoint: endpoint, now: { now })
 }
 
+private func claimer(_ worker: FakeWorker) -> DiagnosticsClaim {
+    let attestation = CallerAttestation(
+        service: FakeAppAttest(), keys: InMemoryCredentialStore(), http: worker.http, crypto: .fake(), platform: .ios, appID: "com.example.reader"
+    )
+    return DiagnosticsClaim(attestation: attestation, endpoint: URL(string: "https://diagnostics.example.com/diagnostics/claim")!)
+}
+
+private let claimDevice = DiagnosticsUploader.Device(platform: .ios, build: "42", os: "27.2", device: "iPhone16,2")!
+
 @Suite struct DiagnosticsTests {
+    // MARK: Pairing by account
+
+    @Test func theAccountIsADigestThatNamesNoOne() {
+        let account = DiagnosticsClaim.account(forRecordName: "_abc123")
+        #expect(account == "14a1bc23500a4ac57898600769ee9a8a3af9a578d3b8eae344020fadd9983103")
+        #expect(DiagnosticsClaim.account(forRecordName: "_abc124") != account)
+    }
+
+    @Test func aClaimWaitsUntilTheAccountIsApproved() async throws {
+        let worker = FakeWorker()
+        let claim = claimer(worker)
+        let account = DiagnosticsClaim.account(forRecordName: "_abc123")
+        #expect(await claim.claim(account: account, install: "INSTALL-1", device: claimDevice) == .waiting)
+        let sent = try #require(worker.claims.first)
+        #expect(sent["account"] as? String == account)
+        #expect((sent["challenge"] as? String)?.hasPrefix("challenge-") == true)
+        let claimant = try #require(sent["claimant"] as? [String: Any])
+        #expect(claimant["install"] as? String == "INSTALL-1")
+        #expect(claimant["platform"] as? String == "ios")
+        #expect(claimant["device"] as? String == "iPhone16,2")
+        #expect(Set(sent.keys) == ["challenge", "account", "claimant"])
+
+        worker.answerClaims(with: .init(body: Data(#"{"token":"\#(token)"}"#.utf8)))
+        #expect(await claim.claim(account: account, install: "INSTALL-1", device: claimDevice) == .token(token))
+    }
+
+    @Test func aClaimTellsOffFromFailure() async {
+        let worker = FakeWorker()
+        let claim = claimer(worker)
+        let account = DiagnosticsClaim.account(forRecordName: "_abc123")
+        worker.answerClaims(with: .init(status: 503, body: Data(#"{"error":"not_configured"}"#.utf8)))
+        #expect(await claim.claim(account: account, install: "I", device: claimDevice) == .off)
+        worker.answerClaims(with: .init(status: 429, body: Data(#"{"error":"too_many_waiting"}"#.utf8)))
+        #expect(await claim.claim(account: account, install: "I", device: claimDevice) == .off)
+        worker.answerClaims(with: .init(status: 400, body: Data(#"{"error":"invalid_claim"}"#.utf8)))
+        #expect(await claim.claim(account: account, install: "I", device: claimDevice) == .failed("invalid_claim"))
+        // A token the Worker could not have made is not kept.
+        worker.answerClaims(with: .init(body: Data(#"{"token":"nope"}"#.utf8)))
+        #expect(await claim.claim(account: account, install: "I", device: claimDevice) == .failed("malformed answer"))
+    }
+
     // MARK: The refresh log
 
     @Test func theRefreshLogIsWrittenOnlyWhileTheDeviceShares() async throws {

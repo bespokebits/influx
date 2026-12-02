@@ -11,7 +11,7 @@
 // comparisons included, not just the storage calls, and the steps are a few
 // storage calls long, so the hold is short.
 
-import { DAILY_BYTES_PER_INSTALL, DAILY_BYTES_TOTAL, DIAGNOSTICS_RETENTION_MS, MAX_FUTURE_MS, termsOf, type Line, type Upload } from "./diagnostics.ts";
+import { DAILY_BYTES_PER_INSTALL, DAILY_BYTES_TOTAL, DIAGNOSTICS_RETENTION_MS, MAX_FUTURE_MS, MAX_WAITING, termsOf, type Claimant, type Line, type Upload } from "./diagnostics.ts";
 import { json } from "./http.ts";
 
 export interface Storage {
@@ -501,6 +501,12 @@ interface InstallRecord {
   lastSeen: string;
 }
 
+/** An install waiting for its account to be approved (`request:<account>:<install>`). */
+interface WaitingInstall extends Claimant {
+  app: "influx" | "preview";
+  lastSeen: string;
+}
+
 /** Most entries listed in one call while searching or expiring. */
 const PAGE = 500;
 /** Most pages an alarm expires before it comes back a minute later for the rest. */
@@ -536,13 +542,26 @@ export class Diagnostics {
     const url = new URL(request.url);
     const storage = this.state.storage;
     if (request.method === "GET" && url.pathname === "/search") return this.search(url.searchParams);
+    if (request.method === "GET" && url.pathname === "/requests") return this.waiting();
     if (request.method !== "POST") return empty(400);
+    if (url.pathname === "/claim") return this.claim(request);
     // The body first: reading it is an await that would let another request in.
-    const sent = await body<{ hash?: unknown; app?: unknown; upload?: Upload }>(request);
+    const sent = await body<{ hash?: unknown; app?: unknown; upload?: Upload; account?: unknown; token?: unknown }>(request);
     if (!sent || typeof sent.hash !== "string") return empty(400);
     const hash = sent.hash;
     if (url.pathname === "/pair") {
+      // A token made by hand withdraws an approved account's claim, whose
+      // token it retires.
       await storage.put("pairing", hash);
+      await storage.delete(["approved", "claimable"]);
+      return empty(204);
+    }
+    if (url.pathname === "/approve") {
+      if (typeof sent.account !== "string" || typeof sent.token !== "string") return empty(400);
+      await storage.put({ pairing: hash, approved: sent.account, claimable: sent.token });
+      // The account's installs are answered from now on; the others still wait.
+      const keys = [...(await storage.list({ start: `request:${sent.account}:`, end: `request:${sent.account};` })).keys()];
+      if (keys.length > 0) await storage.delete(keys);
       return empty(204);
     }
     if (url.pathname === "/check") return empty((await storage.get<string>("pairing")) === hash ? 204 : 403);
@@ -602,6 +621,48 @@ export class Diagnostics {
       if ((await storage.getAlarm()) === null) await storage.setAlarm(nextDayStart(now));
       return full ? json(429, counts) : json(200, counts);
     });
+  }
+
+  /**
+   * A claim `{"account", "app", "claimant"}`: the token (200) when the
+   * account is the approved one; otherwise the install is kept as waiting
+   * (202), or refused (429) while `MAX_WAITING` others wait. Waiting
+   * installs idle 7 days are dropped.
+   */
+  private async claim(request: Request): Promise<Response> {
+    const sent = await body<{ account?: unknown; app?: unknown; claimant?: Claimant }>(request);
+    if (!sent || typeof sent.account !== "string" || !sent.claimant || (sent.app !== "influx" && sent.app !== "preview")) return empty(400);
+    const { account, app, claimant } = sent;
+    return this.state.blockConcurrencyWhile(async () => {
+      const storage = this.state.storage;
+      const token = await storage.get<string>("claimable");
+      if (token !== undefined && (await storage.get<string>("approved")) === account) return json(200, { token });
+      const now = Date.now();
+      const key = `request:${account}:${claimant.install}`;
+      const waiting = await storage.list<WaitingInstall>({ start: "request:", end: "request;" });
+      const stale = [...waiting].filter(([, each]) => Date.parse(each.lastSeen) < now - DIAGNOSTICS_RETENTION_MS).map(([name]) => name);
+      if (stale.length > 0) await storage.delete(stale);
+      if (!waiting.has(key) && waiting.size - stale.length >= MAX_WAITING) return empty(429);
+      const record: WaitingInstall = { app, ...claimant, lastSeen: new Date(now).toISOString() };
+      await storage.put(key, record);
+      return empty(202);
+    });
+  }
+
+  /** The installs waiting for approval, newest first, and the account approved now. Changes nothing. */
+  private async waiting(): Promise<Response> {
+    const storage = this.state.storage;
+    const waiting = await storage.list<WaitingInstall>({ start: "request:", end: "request;" });
+    // Installs quiet for the retention period are gone, here as during a
+    // claim, so nothing older is ever listed even if no install asks again.
+    const cutoff = Date.now() - DIAGNOSTICS_RETENTION_MS;
+    const stale = [...waiting].filter(([, each]) => Date.parse(each.lastSeen) < cutoff).map(([name]) => name);
+    for (let i = 0; i < stale.length; i += 128) await storage.delete(stale.slice(i, i + 128));
+    const installs = [...waiting]
+      .filter(([, each]) => Date.parse(each.lastSeen) >= cutoff)
+      .map(([key, each]) => ({ account: key.split(":")[1], ...each }));
+    installs.sort((a, b) => b.lastSeen.localeCompare(a.lastSeen));
+    return json(200, { approved: (await storage.get<string>("approved")) ?? null, waiting: installs });
   }
 
   /** Lines matching the search, newest first, and the installs they came from. Changes nothing. */

@@ -26,6 +26,16 @@ final class Sync {
         (Bundle.main.object(forInfoDictionaryKey: "InfluxCloudKitContainer") as? String)?.nilIfBlank
     }
 
+    /// The iCloud account's user record name in `container`, or nil when
+    /// there is no account or CloudKit can't say. Loads the sync framework
+    /// if it isn't yet. For diagnostics pairing (ADR 0044), which hashes it.
+    nonisolated static func accountRecordName(container: String) async -> String? {
+        guard let account = InfluxSyncFramework.account else { return nil }
+        return await withCheckedContinuation { continuation in
+            account(container as NSString) { name in continuation.resume(returning: name.map { $0 as String }) }
+        }
+    }
+
     /// One zone holds every record; CloudKit fetches a zone's changes in
     /// one pass, and nothing here needs sharing.
     private static let zoneName = "Flux"
@@ -503,6 +513,13 @@ private enum InfluxSyncFramework {
 
     static var stop: Now? {
         EmbeddedFramework.symbol("influx_sync_stop", in: "InfluxSync").map { unsafeBitCast($0, to: Now.self) }
+    }
+
+    typealias AccountName = @Sendable @convention(block) (NSString?) -> Void
+    typealias Account = @convention(c) (NSString, @escaping AccountName) -> Void
+
+    static var account: Account? {
+        EmbeddedFramework.symbol("influx_sync_account", in: "InfluxSync").map { unsafeBitCast($0, to: Account.self) }
     }
 }
 

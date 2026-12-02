@@ -237,15 +237,15 @@ async function readKeyRefusal(request: Request, env: Env): Promise<Response | un
 /**
  * POST /diagnostics/pair: makes a new pairing token, for a holder of the
  * diagnostics read key. The token replaces the one before, so every device
- * holding the old one stops sending at once. Only its hash is kept.
+ * holding the old one stops sending at once, and withdraws an approved
+ * account's claim (`/diagnostics/approve`). Only its hash is kept.
  */
 export async function pair(request: Request, env: Env): Promise<Response> {
   if (request.method !== "POST") return error(405, "method_not_allowed", { Allow: "POST" });
   if (await rateLimited(request, env)) return error(429, "rate_limited", { "Retry-After": "60" });
   const refusal = await readKeyRefusal(request, env);
   if (refusal) return refusal;
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
-  const token = `dg_${btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
+  const token = newToken();
   const stored = await store(env).fetch(new Request("https://diagnostics/pair", { method: "POST", body: JSON.stringify({ hash: await tokenHash(token) }) }));
   if (stored.status !== 204) return error(503, "unavailable");
   return json(200, { token }, { "Cache-Control": "no-store" });
@@ -353,4 +353,115 @@ export async function search(request: Request, env: Env): Promise<Response> {
   const read = await store(env).fetch(new Request(`https://diagnostics/search?${new URLSearchParams(asked)}`));
   if (read.status !== 200) return error(503, "unavailable");
   return json(200, await read.json(), { "Cache-Control": "no-store" });
+}
+
+/** An iCloud account as a claim names it: the SHA-256, hex, of the app's iCloud user record name. */
+export const ACCOUNT_FORMAT = /^[0-9a-f]{64}$/;
+/** The largest claim body. */
+export const MAX_CLAIM_BYTES = 4_096;
+/** The most installs waiting for approval; past it, a new one is refused until older ones go. */
+export const MAX_WAITING = 100;
+
+/** The install a claim describes, as an upload does, without lines. */
+export interface Claimant {
+  install: string;
+  platform: "ios" | "mac";
+  build: string;
+  os: string;
+  device: string;
+}
+
+/** The claimant, if it is well formed; otherwise nothing. */
+export function validClaimant(value: unknown): Claimant | undefined {
+  if (!isObject(value) || !Object.keys(value).every((key) => ["install", "platform", "build", "os", "device"].includes(key))) return undefined;
+  const checked = validUpload({ ...value, lines: [{ log: "journal", id: 1, at: new Date().toISOString(), topic: "claim", message: "claim" }] });
+  if (!checked) return undefined;
+  const { install, platform, build, os, device } = checked;
+  return { install, platform, build, os, device };
+}
+
+function newToken(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(32));
+  return `dg_${btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
+}
+
+/**
+ * POST /diagnostics/claim: an attested test install asks to pair, naming
+ * its iCloud account (a hash of the app's iCloud user record name, the same
+ * on every device signed in to that account). Body `{"challenge",
+ * "account", "claimant"}`, attested like an upload. When a holder of the
+ * read key has approved that account (`/diagnostics/approve`), the answer
+ * is the pairing token (200); otherwise the install is listed as waiting
+ * (202), for `/diagnostics/requests` to show. So the maintainer's devices
+ * pair without anyone pasting a token, and only an account the key holder
+ * chose gets one.
+ */
+export async function claim(request: Request, env: Env, options: Options): Promise<Response> {
+  if (request.method !== "POST") return error(405, "method_not_allowed", { Allow: "POST" });
+  if (!env.DIAGNOSTICS_READ_KEY || env.DIAGNOSTICS_READ_KEY === "off") return error(503, "not_configured");
+  if (await rateLimited(request, env)) return error(429, "rate_limited", { "Retry-After": "60" });
+  const raw = await bodyBytes(request, MAX_CLAIM_BYTES);
+  if (!raw) return error(413, "too_large");
+  const body = jsonObject(raw);
+  if (!body || !Object.keys(body).every((key) => ["challenge", "account", "claimant"].includes(key))) return error(400, "invalid_request");
+  const { account } = body;
+  const claimant = validClaimant(body.claimant);
+  if (typeof account !== "string" || !ACCOUNT_FORMAT.test(account) || !claimant) return error(400, "invalid_claim");
+
+  const { attested: attestation, appId } = await attestedCaller(request, raw, body, env, options);
+  if (attestation === "unknown") return error(401, "key_unknown");
+  if (attestation === "policy") return attestationRequired(env) ? error(403, "app_not_accepted") : error(403, "report_not_accepted");
+  if (attestation === "limited") return error(429, "rate_limited", { "Retry-After": "3600" });
+  if (attestation !== "attested") {
+    await note(env, "diagnostics: claim not attested");
+    return error(401, "attestation_required");
+  }
+
+  const app = appId === PREVIEW_APP ? "preview" : "influx";
+  const answer = await store(env).fetch(new Request("https://diagnostics/claim", { method: "POST", body: JSON.stringify({ account, app, claimant }) }));
+  if (answer.status === 200) {
+    await note(env, "diagnostics: claimed");
+    return json(200, await answer.json(), { "Cache-Control": "no-store" });
+  }
+  if (answer.status === 202) return json(202, { status: "waiting" }, { "Cache-Control": "no-store" });
+  if (answer.status === 429) return error(429, "too_many_waiting", { "Retry-After": "3600" });
+  return error(503, "unavailable");
+}
+
+/**
+ * GET /diagnostics/requests: the installs waiting for approval, by account,
+ * and the account approved now, for a holder of the diagnostics read key.
+ */
+export async function requests(request: Request, env: Env): Promise<Response> {
+  if (request.method !== "GET") return error(405, "method_not_allowed", { Allow: "GET" });
+  if (await rateLimited(request, env)) return error(429, "rate_limited", { "Retry-After": "60" });
+  const refusal = await readKeyRefusal(request, env);
+  if (refusal) return refusal;
+  const read = await store(env).fetch(new Request("https://diagnostics/requests"));
+  if (read.status !== 200) return error(503, "unavailable");
+  return json(200, await read.json(), { "Cache-Control": "no-store" });
+}
+
+/**
+ * POST /diagnostics/approve, body `{"account"}`: for a holder of the
+ * diagnostics read key, makes a new pairing token (retiring the one before,
+ * as `/diagnostics/pair` does) and gives it to every install of that
+ * account that claims from then on. The token is not in the answer: only
+ * the account's own installs receive it.
+ */
+export async function approve(request: Request, env: Env): Promise<Response> {
+  if (request.method !== "POST") return error(405, "method_not_allowed", { Allow: "POST" });
+  if (await rateLimited(request, env)) return error(429, "rate_limited", { "Retry-After": "60" });
+  const refusal = await readKeyRefusal(request, env);
+  if (refusal) return refusal;
+  const raw = await bodyBytes(request, MAX_CLAIM_BYTES);
+  const body = raw ? jsonObject(raw) : undefined;
+  const account = body?.account;
+  if (typeof account !== "string" || !ACCOUNT_FORMAT.test(account)) return error(400, "invalid_account");
+  const token = newToken();
+  const stored = await store(env).fetch(
+    new Request("https://diagnostics/approve", { method: "POST", body: JSON.stringify({ account, token, hash: await tokenHash(token) }) }),
+  );
+  if (stored.status !== 204) return error(503, "unavailable");
+  return json(200, { approved: account }, { "Cache-Control": "no-store" });
 }

@@ -1,0 +1,98 @@
+name: Diagnostics
+
+# Reads what the maintainer's paired test devices sent (ADR 0044) for an
+# agent session that has GitHub access but not the diagnostics read key.
+# The key stays a `production` environment secret: it is handed only to
+# scripts/diagnostics.mjs from main, and the run's log holds what `find`
+# prints, never the key. An agent starts a run by hand, waits for it and
+# reads its log:
+#
+#   gh api -X POST repos/<owner>/<repo>/actions/workflows/diagnostics.yml/dispatches \
+#     -f ref=main -f inputs[term]=<address or handle> -f inputs[since]=2h
+#
+# `requests` lists the test installs waiting to pair, and `approve` pairs
+# every install of one iCloud account (inputs[command]=approve,
+# inputs[account]=<hash from requests>). Neither prints a token: an
+# approved install collects its token from the Worker itself. `pair`,
+# which prints one, never runs here.
+on:
+  workflow_dispatch:
+    inputs:
+      command:
+        description: find, requests or approve
+        required: false
+        default: find
+        type: choice
+        options: [find, requests, approve]
+      account:
+        description: For approve, the account hash that requests listed
+        required: false
+        default: ''
+      term:
+        description: A post's address, an author's handle, a merge key, a post ID or a source's ID or title (empty for every line in the window)
+        required: false
+        default: ''
+      since:
+        description: A time or an age such as 30m, 2h or 3d
+        required: false
+        default: 24h
+      until:
+        description: An RFC 3339 time (empty for now)
+        required: false
+        default: ''
+      log:
+        description: row, journal or refresh (empty for all)
+        required: false
+        default: ''
+      limit:
+        description: The most lines to print (empty for the script's default)
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    if: github.event.repository.private && github.ref == 'refs/heads/main'
+    runs-on: ubicloud-standard-2
+    environment: production
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: '24'
+
+      # Each input goes in as one argument, through the environment, so
+      # nothing in it is read by the shell.
+      - name: Run
+        env:
+          DIAGNOSTICS_READ_KEY: ${{ secrets.DIAGNOSTICS_READ_KEY }}
+          COMMAND_INPUT: ${{ inputs.command }}
+          ACCOUNT_INPUT: ${{ inputs.account }}
+          TERM_INPUT: ${{ inputs.term }}
+          SINCE_INPUT: ${{ inputs.since }}
+          UNTIL_INPUT: ${{ inputs.until }}
+          LOG_INPUT: ${{ inputs.log }}
+          LIMIT_INPUT: ${{ inputs.limit }}
+        run: |
+          case "$COMMAND_INPUT" in
+            requests) node scripts/diagnostics.mjs requests; exit ;;
+            approve) node scripts/diagnostics.mjs approve "$ACCOUNT_INPUT"; exit ;;
+            find|'') ;;
+            *) echo "unknown command" >&2; exit 2 ;;
+          esac
+          args=(find)
+          [ -n "$TERM_INPUT" ] && args+=("$TERM_INPUT")
+          [ -n "$SINCE_INPUT" ] && args+=(--since "$SINCE_INPUT")
+          [ -n "$UNTIL_INPUT" ] && args+=(--until "$UNTIL_INPUT")
+          [ -n "$LOG_INPUT" ] && args+=(--log "$LOG_INPUT")
+          [ -n "$LIMIT_INPUT" ] && args+=(--limit "$LIMIT_INPUT")
+          status=0
+          node scripts/diagnostics.mjs "${args[@]}" || status=$?
+          # 1 is "nothing matched", an answer rather than a failure.
+          [ "$status" -le 1 ] || exit "$status"

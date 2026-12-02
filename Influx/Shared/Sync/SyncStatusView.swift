@@ -137,16 +137,38 @@ private struct DiagnosticsSharingRow: View {
                     .foregroundStyle(Color.paint(Broadsheet.ink2))
                     .accessibilityIdentifier("stop-sharing-diagnostics")
             } else {
-                Button {
-                    token = ""
-                    pairing = true
-                } label: {
-                    Label("Share Diagnostics", systemImage: "antenna.radiowaves.left.and.right")
+                if sharing.isWaiting {
+                    Text("Waiting for approval to share diagnostics")
                         .font(.footnote)
                         .foregroundStyle(Color.paint(Broadsheet.ink2))
+                } else {
+                    Button {
+                        if sharing.canClaim {
+                            sharing.share()
+                        } else {
+                            token = ""
+                            pairing = true
+                        }
+                    } label: {
+                        Label("Share Diagnostics", systemImage: "antenna.radiowaves.left.and.right")
+                            .font(.footnote)
+                            .foregroundStyle(Color.paint(Broadsheet.ink2))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("share-diagnostics")
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("share-diagnostics")
+                if sharing.canClaim {
+                    // Pairing by account needs nothing pasted; a token
+                    // from scripts/diagnostics.mjs pair still works.
+                    Button("Pair with a Token") {
+                        token = ""
+                        pairing = true
+                    }
+                    .font(.footnote)
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Color.paint(Broadsheet.ink2))
+                    .accessibilityIdentifier("pair-diagnostics-token")
+                }
             }
         }
         .alert("Share Diagnostics", isPresented: $pairing) {

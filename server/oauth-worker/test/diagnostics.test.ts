@@ -321,3 +321,103 @@ test("an install whose lines are gone is still removed once it has been idle 7 d
   assert.deepEqual([...storage.map.keys()], ["pairing"]);
   assert.equal(storage.alarm.at, null);
 });
+
+// Pairing by claim: an install names its iCloud account, and the key
+// holder approves that account instead of anyone pasting a token.
+
+const ACCOUNT = "a".repeat(64);
+const OTHER_ACCOUNT = "b".repeat(64);
+const CLAIMANT = { install: INSTALL, platform: "ios", build: "2611282051", os: "27.1", device: "iPhone16,2" };
+
+/** A claim as the app sends one, attested by `key` unless it is nil. */
+async function claimRequest(env: Env, key: Key | undefined, counter: number, body: Record<string, unknown> = {}): Promise<Request> {
+  const bytes = enc.encode(JSON.stringify({ challenge: await newChallenge(env), account: ACCOUNT, claimant: CLAIMANT, ...body }));
+  const headers: Record<string, string> = { "Content-Type": "application/json", "CF-Connecting-IP": "203.0.113.7" };
+  if (key) {
+    headers["X-Influx-Key"] = key.keyId;
+    headers["X-Influx-Assertion"] = b64(await makeAssertion(key.leaf, bytes, counter, key.appId));
+  }
+  return new Request(`${ORIGIN}/diagnostics/claim`, { method: "POST", headers, body: bytes });
+}
+
+async function approved(env: Env, account: string, headers = DIAGNOSTICS_READ): Promise<Response> {
+  return worker.fetch(new Request(`${ORIGIN}/diagnostics/approve`, { method: "POST", body: JSON.stringify({ account }), ...headers }), env);
+}
+
+type Waiting = { approved: string | null; waiting: (typeof CLAIMANT & { account: string; app: string; lastSeen: string })[] };
+
+async function waiting(env: Env, headers = DIAGNOSTICS_READ): Promise<Response> {
+  return worker.fetch(new Request(`${ORIGIN}/diagnostics/requests`, headers), env);
+}
+
+test("an install of an account nobody approved waits, and only the key holder sees it", async () => {
+  const { env } = await attestEnv();
+  const key = await registered(env);
+  const answer = await worker.fetch(await claimRequest(env, key, 1), env);
+  assert.equal(answer.status, 202);
+  assert.deepEqual(await answer.json(), { status: "waiting" });
+  await expectError(await waiting(env, READ), 401, "read_key_required");
+  const listed = (await (await waiting(env)).json()) as Waiting;
+  assert.equal(listed.approved, null);
+  assert.equal(listed.waiting.length, 1);
+  assert.equal(listed.waiting[0].account, ACCOUNT);
+  assert.equal(listed.waiting[0].device, "iPhone16,2");
+  assert.equal(listed.waiting[0].app, "influx");
+
+  // An install that stops asking is dropped after 7 days, though no other asks.
+  const realNow = Date.now;
+  Date.now = () => realNow() + 8 * 24 * HOUR_MS;
+  try {
+    const later = (await (await waiting(env)).json()) as Waiting;
+    assert.equal(later.waiting.length, 0);
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(((await (await waiting(env)).json()) as Waiting).waiting.length, 0);
+});
+
+test("approving an account gives its installs a token that uploads, and leaves other accounts waiting", async () => {
+  const { env } = await attestEnv();
+  const key = await registered(env);
+  await expectError(await approved(env, ACCOUNT, READ), 401, "read_key_required");
+  await expectError(await approved(env, "not an account"), 400, "invalid_account");
+  const answer = await approved(env, ACCOUNT);
+  assert.equal(answer.status, 200);
+  // The token goes only to the account's own installs.
+  assert.deepEqual(await answer.json(), { approved: ACCOUNT });
+  const claimed = await worker.fetch(await claimRequest(env, key, 1), env);
+  assert.equal(claimed.status, 200);
+  const { token } = (await claimed.json()) as { token: string };
+  assert.match(token, /^dg_[A-Za-z0-9_-]{43}$/);
+  assert.equal((await worker.fetch(await uploadRequest(env, key, 2, { token }), env)).status, 200);
+  // A second install of the same account gets the same token.
+  const again = await worker.fetch(await claimRequest(env, key, 3, { claimant: { ...CLAIMANT, install: "7B1E1F0A-2C3D-4E5F-8091-A2B3C4D5E6F7", platform: "mac", device: "Mac15,12" } }), env);
+  assert.deepEqual(await again.json(), { token });
+  assert.equal((await worker.fetch(await claimRequest(env, key, 4, { account: OTHER_ACCOUNT }), env)).status, 202);
+  const listed = (await (await waiting(env)).json()) as Waiting;
+  assert.equal(listed.approved, ACCOUNT);
+  assert.deepEqual(listed.waiting.map((each) => each.account), [OTHER_ACCOUNT]);
+});
+
+test("a token made by hand withdraws the approved account's claim", async () => {
+  const { env } = await attestEnv();
+  const key = await registered(env);
+  await approved(env, ACCOUNT);
+  const first = ((await (await worker.fetch(await claimRequest(env, key, 1), env)).json()) as { token: string }).token;
+  const made = await token(env);
+  assert.notEqual(made, first);
+  assert.equal((await worker.fetch(await claimRequest(env, key, 2), env)).status, 202);
+  await expectError(await worker.fetch(await uploadRequest(env, key, 3, { token: first }), env), 403, "not_paired");
+});
+
+test("a claim must be attested and well formed, and nothing is claimed while diagnostics are off", async () => {
+  const { env } = await attestEnv();
+  const key = await registered(env);
+  await approved(env, ACCOUNT);
+  await expectError(await worker.fetch(await claimRequest(env, undefined, 1), env), 401, "attestation_required");
+  await expectError(await worker.fetch(await claimRequest(env, key, 1, { account: "A".repeat(64) }), env), 400, "invalid_claim");
+  await expectError(await worker.fetch(await claimRequest(env, key, 1, { claimant: { ...CLAIMANT, install: "someone" } }), env), 400, "invalid_claim");
+  const off = { ...env, DIAGNOSTICS_READ_KEY: "off" };
+  await expectError(await worker.fetch(await claimRequest(off, key, 1), off), 503, "not_configured");
+  assert.equal((await worker.fetch(await claimRequest(env, key, 1), env)).status, 200);
+});
