@@ -185,9 +185,19 @@ public final class InfluxStore: Sendable {
         if let catchUpFrom {
             joined = try keepingCatchUp(joined, from: catchUpFrom, db)
         }
-        let ordered = joined.sorted { ($0.placement, $0.sourceID, $0.remoteID) < ($1.placement, $1.sourceID, $1.remoteID) }
-        let sourceKinds = Dictionary(try Source.fetchAll(db, keys: Array(Set(items.map(\.sourceID)))).map { ($0.id, $0.kind) },
-                                     uniquingKeysWith: { first, _ in first })
+        let sources = Dictionary(try Source.fetchAll(db, keys: Array(Set(items.map(\.sourceID)))).map { ($0.id, $0) },
+                                 uniquingKeysWith: { first, _ in first })
+        let sourceKinds = sources.mapValues(\.kind)
+        let ordered = ReplyOrder.sort(joined, sources: sources)
+        var replyOrder = ReplyOrder(sources: sources)
+        // A reply stored before `replyToKey` was kept gets it before any
+        // parent in the same batch checks `beforeStoredChild`.
+        for item in ordered where item.replyToKey != nil {
+            try db.execute(literal: """
+                UPDATE item SET replyToKey = \(item.replyToKey)
+                WHERE sourceID = \(item.sourceID) AND remoteID = \(item.remoteID) AND replyToKey IS NULL
+                """)
+        }
         var inserted = 0
         let now = Date()
         var line = try belowTheLine.map { try PlacementLine(db, onScreen: $0, placing: ordered, sourceKinds: sourceKinds) }
@@ -230,9 +240,20 @@ public final class InfluxStore: Sendable {
                 try PostIdentity.record(item, id: id, sourceKind: kind, identities: identities, db)
             }
             let synced = try PendingTimelinePosition.fetchOne(db, key: item.mergeKey)
-            // A position agreed through iCloud wins over the line.
-            let position = synced == nil ? line?.position(of: item) : nil
-            let placedAt = synced?.sortDate ?? position?.date ?? item.placement
+            // A position agreed through iCloud wins over the line and reply order.
+            var position: PlacementLine.Position?
+            var placedAt: Date
+            if let synced {
+                placedAt = synced.sortDate
+            } else {
+                let ownDate = try replyOrder.beforeStoredChild(for: item, db)
+                position = line?.position(of: item, at: ownDate)
+                placedAt = position?.date ?? ownDate
+                if let parentDate = try replyOrder.parentSortDate(for: item, placedAt: placedAt, db), placedAt <= parentDate {
+                    placedAt = parentDate.addingTimeInterval(ReplyOrder.step)
+                    if position?.below != nil { position?.date = placedAt }
+                }
+            }
             try db.execute(literal: """
                 INSERT OR IGNORE INTO timelinePosition (mergeKey, sortDate, itemID)
                 VALUES (\(item.mergeKey), \(placedAt), \(id))
@@ -241,6 +262,7 @@ public final class InfluxStore: Sendable {
                                  remoteID: item.remoteID, publishedAt: item.publishedAt, fetchedAt: item.fetchedAt, via: via)
             if db.changesCount > 0 {
                 if let position { line?.placed(at: position) }
+                replyOrder.notePlaced(item, at: placedAt, booster: ReplyOrder.booster(of: item))
                 event.how = synced != nil ? .iCloud : position?.below != nil ? .belowLine : position?.relisted == true ? .relisted : .ownTime
                 event.lineView = position?.line?.viewID
                 event.lineBound = position?.line?.kind.rawValue
@@ -248,10 +270,10 @@ public final class InfluxStore: Sendable {
                 if let synced {
                     try synced.delete(db)
                 } else if placedAt != item.publishedAt {
-                    // Placed by a boost's date, the fetch time or below the
-                    // reader's line, which another device may not share, so
-                    // iCloud gets this device's position in case it is the
-                    // first.
+                    // Placed by a boost's date, the fetch time, reply order
+                    // or below the reader's line, which another device may
+                    // not share, so iCloud gets this device's position in
+                    // case it is the first.
                     event.offered = try SyncLog.offerPosition(db, mergeKey: item.mergeKey, at: now)
                 }
                 try RowEvents.record(event, db)
@@ -267,7 +289,17 @@ public final class InfluxStore: Sendable {
                     try marker.delete(db)
                 }
             } else {
-                let held = try Date.fetchOne(db, sql: "SELECT sortDate FROM timelinePosition WHERE mergeKey = ?", arguments: [item.mergeKey])
+                let heldRow = try Row.fetchOne(db, sql: """
+                    SELECT p.sortDate, CASE WHEN pi.boostedBy IS NULL THEN NULL ELSE COALESCE(pi.boostedByID, pi.boostedBy) END AS booster
+                    FROM timelinePosition p
+                    LEFT JOIN item pi ON pi.id = p.itemID
+                    WHERE p.mergeKey = ?
+                    """, arguments: [item.mergeKey])
+                let held: Date? = heldRow?["sortDate"]
+                if let held {
+                    let heldBooster: String? = heldRow?["booster"]
+                    replyOrder.notePlaced(item, at: held, booster: heldBooster)
+                }
                 event.kind = .joined
                 event.sortDate = held ?? placedAt
                 if held != item.placement {

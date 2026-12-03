@@ -484,6 +484,16 @@ enum Schema {
                 t.column("detail", .text)
             }
         }
+        // The parent post a reply answers, so same-second or slightly
+        // out-of-order threads stay parent-before-reply (`ReplyOrder`).
+        migrator.registerMigration("v30: reply parents") { db in
+            try db.alter(table: Item.databaseTableName) { t in
+                t.add(column: "replyToKey", .text)
+            }
+            try db.execute(sql: """
+                CREATE INDEX item_on_replyToKey ON item (replyToKey) WHERE replyToKey IS NOT NULL
+                """)
+        }
         return migrator
     }
 }

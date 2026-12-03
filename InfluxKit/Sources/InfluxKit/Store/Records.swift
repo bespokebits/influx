@@ -125,6 +125,10 @@ public struct Item: Codable, Sendable, Hashable, Identifiable, FetchableRecord, 
     public var boostedByAvatar: String?
     /// The handle a reply answers, for the "Replying to @x" chip.
     public var replyToHandle: String?
+    /// What identifies the post a reply answers, for keeping a thread in
+    /// parent-before-reply order: a Bluesky parent's `at://` URI, or a
+    /// Mastodon instance's `mastodon:<host>:<status ID>`.
+    public var replyToKey: String?
     public var linkCard: LinkCard?
     /// The post's images and videos, in the service's order. Each has its
     /// pixel size, so the row's height is final before it is shown;
@@ -398,7 +402,8 @@ public struct Item: Codable, Sendable, Hashable, Identifiable, FetchableRecord, 
         sourceID: String, remoteID: String, kind: Kind, mergeKey: String,
         authorName: String, authorHandle: String, authorAvatar: String? = nil, title: String? = nil, body: String,
         url: String? = nil, publishedAt: Date, fetchedAt: Date, sortDate: Date? = nil,
-        boostedBy: String? = nil, boostedByID: String? = nil, boostedByAvatar: String? = nil, replyToHandle: String? = nil,
+        boostedBy: String? = nil, boostedByID: String? = nil, boostedByAvatar: String? = nil,
+        replyToHandle: String? = nil, replyToKey: String? = nil,
         linkCard: LinkCard? = nil, media: [Media] = [], actionRef: String? = nil, quote: Quote? = nil,
         viewer: Viewer? = nil, links: [Link] = [], badge: Badge? = nil
     ) {
@@ -420,6 +425,7 @@ public struct Item: Codable, Sendable, Hashable, Identifiable, FetchableRecord, 
         self.boostedByID = boostedByID
         self.boostedByAvatar = boostedByAvatar
         self.replyToHandle = replyToHandle
+        self.replyToKey = replyToKey
         self.linkCard = linkCard
         self.media = media
         self.actionRef = actionRef

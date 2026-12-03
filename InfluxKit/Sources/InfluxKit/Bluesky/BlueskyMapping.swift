@@ -71,6 +71,7 @@ enum BlueskyMapping {
         if case .post(let parent) = entry.reply?.parent {
             replyToHandle = "@" + parent.author.handle
         }
+        let replyToKey = replyToKey(of: entry, sourceID: sourceID)
 
         let media = Media.of(post.embed)
         return Item(
@@ -80,7 +81,8 @@ enum BlueskyMapping {
             body: post.record.text, url: url(of: post),
             publishedAt: publishedAt(post.record.createdAt, indexedAt: indexedAt),
             fetchedAt: fetchedAt, sortDate: sortDate,
-            boostedBy: boostedBy, boostedByID: boostedByID, boostedByAvatar: boostedByAvatar, replyToHandle: replyToHandle,
+            boostedBy: boostedBy, boostedByID: boostedByID, boostedByAvatar: boostedByAvatar,
+            replyToHandle: replyToHandle, replyToKey: replyToKey,
             linkCard: media.linkCard, media: media.lookups.media.compactMap(\.sized),
             actionRef: actionRef(uri: post.uri, cid: post.cid), quote: media.quote,
             viewer: viewer(post.viewer),
@@ -195,11 +197,33 @@ enum BlueskyMapping {
         return account.hasSuffix("." + host) && account.count > host.count + 1 ? original : nil
     }
 
-    static func webURL(postURI: String) -> String? {
-        // at://did:plc:abc/app.bsky.feed.post/3k...
+    /// The parent post's `at://` URI, when `entry` is a reply, from the
+    /// resolved `entry.reply?.parent` first and else from the record's own
+    /// `reply.parent.uri`.
+    private static func replyToKey(of entry: FeedViewPost, sourceID: String) -> String? {
+        let key: String?
+        if case .post(let parent) = entry.reply?.parent {
+            key = mergeKey(of: parent, sourceID: sourceID, remoteID: parent.uri)
+        } else if let uri = entry.post.record.reply?.parent.uri,
+                  let parts = postURIParts(uri), parts.did.hasPrefix("did:") {
+            key = uri
+        } else {
+            key = nil
+        }
+        guard let key, key != entry.post.uri else { return nil }
+        return key
+    }
+
+    private static func postURIParts(_ postURI: String) -> (did: Substring, rkey: Substring)? {
         let parts = postURI.split(separator: "/", omittingEmptySubsequences: true)
         guard postURI.hasPrefix("at://"), parts.count == 4, parts[2] == "app.bsky.feed.post" else { return nil }
-        return "https://bsky.app/profile/\(parts[1])/post/\(parts[3])"
+        return (parts[1], parts[3])
+    }
+
+    static func webURL(postURI: String) -> String? {
+        // at://did:plc:abc/app.bsky.feed.post/3k...
+        guard let parts = postURIParts(postURI) else { return nil }
+        return "https://bsky.app/profile/\(parts.did)/post/\(parts.rkey)"
     }
 
     /// What a post's embed adds to its row.

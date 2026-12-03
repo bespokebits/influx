@@ -174,14 +174,16 @@ struct PlacementLine {
         var relisted = false
     }
 
-    /// Where a new row shown from `item` goes: its own time, or directly
+    /// Where a new row shown from `item` goes: its own time (or `ownDate`,
+    /// when a parent is nudged ahead of an already-stored reply), or directly
     /// below its line when that is later, unless its feed listed it again.
-    mutating func position(of item: Item) -> Position {
-        guard let bound = line(of: item) else { return Position(date: item.placement) }
+    mutating func position(of item: Item, at ownDate: Date? = nil) -> Position {
+        let own = ownDate ?? item.placement
+        guard let bound = line(of: item) else { return Position(date: own) }
         let line = bound.date
         let below = (lastBelow[line] ?? line).addingTimeInterval(0.001)
-        guard item.placement < below else { return Position(date: item.placement, line: bound) }
-        if isRelisted(item) { return Position(date: item.placement, line: bound, relisted: true) }
+        guard own < below else { return Position(date: own, line: bound) }
+        if isRelisted(item) { return Position(date: own, line: bound, relisted: true) }
         return Position(date: below, below: line, line: bound)
     }
 

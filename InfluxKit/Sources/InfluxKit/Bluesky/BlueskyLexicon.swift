@@ -127,20 +127,27 @@ indirect enum ThreadNode: Decodable, Sendable {
 
 /// The parts of an `app.bsky.feed.post` record Influx shows.
 struct PostRecord: Decodable, Sendable {
+    struct Reply: Decodable, Sendable {
+        struct StrongRef: Decodable, Sendable { var uri: String }
+        var parent: StrongRef
+    }
+
     var text: String
     var createdAt: String?
     var facets: [Facet]
+    var reply: Reply?
     /// Where the post was first written, when Bridgy Fed copied it in from
     /// the fediverse: the original's web address, as its own server gives it.
     var bridgyOriginalUrl: String?
 
-    enum CodingKeys: String, CodingKey { case text, createdAt, facets, bridgyOriginalUrl }
+    enum CodingKeys: String, CodingKey { case text, createdAt, facets, reply, bridgyOriginalUrl }
 
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         text = try container.decodeIfPresent(String.self, forKey: .text) ?? ""
         createdAt = try? container.decodeIfPresent(String.self, forKey: .createdAt)
         facets = ((try? container.decodeIfPresent([Lenient<Facet>].self, forKey: .facets)) ?? nil)?.compactMap(\.value) ?? []
+        reply = (try? container.decodeIfPresent(Reply.self, forKey: .reply)) ?? nil
         bridgyOriginalUrl = (try? container.decodeIfPresent(String.self, forKey: .bridgyOriginalUrl)) ?? nil
     }
 }

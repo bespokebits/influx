@@ -71,6 +71,7 @@ public enum MastodonMapper {
             boostedByID: entry.reblog == nil ? nil : accountKey(entry.account, instanceHost: instanceHost),
             boostedByAvatar: entry.reblog == nil ? nil : avatar(entry.account),
             replyToHandle: replyToHandle(post, instanceHost: instanceHost),
+            replyToKey: replyToKey(post, instanceHost: instanceHost),
             linkCard: linkCard(post),
             media: unsizedMedia(post).compactMap(\.sized),
             actionRef: post.id,
@@ -175,6 +176,22 @@ public enum MastodonMapper {
     private static func displayName(_ account: Mastodon.Account) -> String {
         let name = account.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         return name.isEmpty ? account.username : name
+    }
+
+    /// The key naming the status `post` replies to on `instanceHost`, so
+    /// `ReplyOrder` keeps threads parent-before-reply even when posts share
+    /// a timestamp and have non-monotonic ActivityPub URIs.
+    static func replyToKey(_ post: Mastodon.Status, instanceHost: String) -> String? {
+        guard let parentID = post.inReplyToId?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !parentID.isEmpty, parentID != post.id else { return nil }
+        return statusKey(instanceHost: instanceHost, statusID: parentID)
+    }
+
+    /// Names a Mastodon status within its instance.
+    static func statusKey(instanceHost: String, statusID: String) -> String? {
+        let host = instanceHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !host.isEmpty, !statusID.isEmpty else { return nil }
+        return "mastodon:\(host):\(statusID)"
     }
 
     /// The handle a reply answers. Mastodon names the account only by ID,
