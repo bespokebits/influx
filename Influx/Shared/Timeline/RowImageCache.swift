@@ -43,9 +43,18 @@ final class RowImageCache {
     private var generation = 0
     private var lastVisible: Range<Int>?
     private var lastCount = 0
-    /// The content each kept bitmap was drawn from, to draw it again when
-    /// its images land.
+    /// The content each kept bitmap was drawn from, to patch it when its
+    /// images land.
     private var drawn: [String: (TimelineRow, RowGeometry)] = [:]
+    /// Which media request keys each kept row still hasn't drawn; nil once a
+    /// row's images are all baked into its bitmap.
+    private var missingKeys: [String: Set<String>] = [:]
+    /// Decoded images that arrived for a row and wait to be painted into its
+    /// bitmap, held directly so cache eviction can't lose them before a patch.
+    private var arrived: [String: [String: CGImage]] = [:]
+    /// Rows that got another media update while a render was already in flight,
+    /// so they patch again as soon as that render lands.
+    private var needsRedraw: Set<String> = []
     /// Rows drawn without an image, by the image's request key.
     private var awaitingMedia: [String: Set<String>] = [:]
     /// The load for each request in `awaitingMedia`, cancelled once no kept
@@ -76,6 +85,9 @@ final class RowImageCache {
         queued.removeAll()
         waiting.removeAll()
         drawn.removeAll()
+        missingKeys.removeAll()
+        arrived.removeAll()
+        needsRedraw.removeAll()
         mediaLoads.values.forEach { $0.cancel() }
         mediaLoads.removeAll()
         awaitingMedia.removeAll()
@@ -92,6 +104,9 @@ final class RowImageCache {
         var urgent: [Job] = []
         for key in keys {
             queued[key] = nil
+            missingKeys[key] = nil
+            arrived[key] = nil
+            needsRedraw.remove(key)
             if visible.contains(key), let (row, geometry) = rows[key] {
                 waiting.insert(key)
                 urgent.append(job(row, geometry))
@@ -115,6 +130,9 @@ final class RowImageCache {
             queued[key] = nil
             waiting.remove(key)
             drawn[key] = nil
+            missingKeys[key] = nil
+            arrived[key] = nil
+            needsRedraw.remove(key)
             distances[key] = nil
         }
         stopLoading(for: Set(keys))
@@ -130,6 +148,8 @@ final class RowImageCache {
             guard let content = rows[image.key] else { continue }
             images[image.key] = image.image
             drawn[image.key] = content
+            let stillMissing = Set(image.missing.map(\.key))
+            missingKeys[image.key] = stillMissing.isEmpty ? nil : stillMissing
             loadMissing(image)
         }
     }
@@ -167,6 +187,9 @@ final class RowImageCache {
         let keptKeys = Set(budgeted.map { model.rows[$0].mergeKey })
         images = images.filter { keptKeys.contains($0.key) }
         drawn = drawn.filter { keptKeys.contains($0.key) }
+        missingKeys = missingKeys.filter { keptKeys.contains($0.key) }
+        arrived = arrived.filter { keptKeys.contains($0.key) }
+        needsRedraw.formIntersection(keptKeys)
         // Renders still in flight for rows now out of range are dropped
         // when they land, since only a queued ticket's bitmap is kept.
         queued = queued.filter { keptKeys.contains($0.key) }
@@ -257,10 +280,17 @@ final class RowImageCache {
         Int((width * scale).rounded(.up)) * Int((height * scale).rounded(.up)) * 4
     }
 
+    private struct Patch: @unchecked Sendable {
+        var base: CGImage
+        var missing: Set<String>
+        var supplied: [String: CGImage]
+    }
+
     private struct Job: Sendable {
         var row: TimelineRow
         var geometry: RowGeometry
         var ticket: Int
+        var patch: Patch?
     }
 
     private struct Rendered: Sendable {
@@ -268,16 +298,18 @@ final class RowImageCache {
         var job: Job
     }
 
-    /// Loads the images a row was drawn without, then draws the rows that
-    /// wanted each one again, if they're still kept and nothing newer is
-    /// already on its way. A load that fails draws them once straight
-    /// away, so a missing avatar turns into its monogram, and is tried
-    /// again after its wait for as long as a kept row wants it, so a
-    /// passing failure doesn't leave an image blank. Rows drawn
-    /// meanwhile join the load already waiting rather than starting
-    /// another, so this can't loop.
+    /// Loads the images a row was drawn without, then patches the rows that
+    /// wanted each one, if they're still kept. A load that fails patches them
+    /// once straight away, so a missing avatar turns into its monogram, and is
+    /// tried again after its wait for as long as a kept row wants it, so a
+    /// passing failure doesn't leave an image blank. Rows drawn meanwhile join
+    /// the load already waiting rather than starting another, and already-drawn
+    /// slots are never re-queried from the cache, so this can't loop.
     private func loadMissing(_ rendered: RowImage) {
         for request in rendered.missing {
+            // An image that arrived while this render ran is already staged for
+            // the follow-up patch; don't start another load for it.
+            if arrived[rendered.key]?[request.key] != nil { continue }
             let alreadyLoading = awaitingMedia[request.key] != nil
             awaitingMedia[request.key, default: []].insert(rendered.key)
             let priority = mediaPriority(awaitingMedia[request.key] ?? [])
@@ -297,8 +329,8 @@ final class RowImageCache {
                 var drewFailure = false
                 while true {
                     let priority = self?.mediaPriorities[request.key] ?? priority
-                    let loaded = await media.load(request, priority: priority, caller: caller)
-                    guard let wait = self?.landed(request, loaded: loaded, generation: generation, drewFailure: &drewFailure)
+                    let image = await media.load(request, priority: priority, caller: caller)
+                    guard let wait = self?.landed(request, image: image, generation: generation, drewFailure: &drewFailure)
                     else { return }
                     try? await Task.sleep(for: max(wait, .milliseconds(100)))
                     if Task.isCancelled { return }
@@ -307,11 +339,11 @@ final class RowImageCache {
         }
     }
 
-    /// Handles one attempt at `request`: draws its rows again, and returns
-    /// how long to wait before trying again, or nil when it's done.
-    private func landed(_ request: MediaRequest, loaded: Bool, generation: Int, drewFailure: inout Bool) -> Duration? {
+    /// Handles one attempt at `request`: patches its rows, and returns how
+    /// long to wait before trying again, or nil when it's done.
+    private func landed(_ request: MediaRequest, image: CGImage?, generation: Int, drewFailure: inout Bool) -> Duration? {
         guard generation == self.generation, !Task.isCancelled else { return nil }
-        if !loaded, let wait = media.retryWait(for: request) {
+        if image == nil, let wait = media.retryWait(for: request) {
             if !drewFailure, let keys = awaitingMedia[request.key] {
                 drewFailure = true
                 redraw(keys)
@@ -321,16 +353,23 @@ final class RowImageCache {
         mediaLoads[request.key] = nil
         mediaPriorities[request.key] = nil
         guard let keys = awaitingMedia.removeValue(forKey: request.key) else { return nil }
-        if loaded || media.hasFailed(request) { redraw(keys) }
+        if let image {
+            for key in keys where missingKeys[key]?.contains(request.key) == true {
+                arrived[key, default: [:]][request.key] = image
+            }
+            redraw(keys)
+        } else if media.hasFailed(request) {
+            redraw(keys)
+        }
         return nil
     }
 
-    /// Takes `keys` off the loads they were waiting for, and cancels each
-    /// load no kept row wants any more, so a fast scroll doesn't leave a
-    /// backlog of downloads for rows far behind.
-    private func stopLoading(for keys: Set<String>) {
+    /// Takes `keys` off the loads they were waiting for (except any in
+    /// `keeping`), and cancels each load no kept row wants any more, so a fast
+    /// scroll doesn't leave a backlog of downloads for rows far behind.
+    private func stopLoading(for keys: Set<String>, keeping: Set<String> = []) {
         guard !keys.isEmpty else { return }
-        for (request, rows) in awaitingMedia where !rows.isDisjoint(with: keys) {
+        for (request, rows) in awaitingMedia where !keeping.contains(request) && !rows.isDisjoint(with: keys) {
             let remaining = rows.subtracting(keys)
             if remaining.isEmpty {
                 awaitingMedia[request] = nil
@@ -344,11 +383,18 @@ final class RowImageCache {
 
     private func redraw(_ keys: Set<String>) {
         guard let environment else { return }
-        let jobs = keys.compactMap { key -> Job? in
-            guard queued[key] == nil, images[key] != nil, let (row, geometry) = drawn[key] else { return nil }
+        var jobs: [Job] = []
+        for key in keys {
+            guard let base = images[key], let missing = missingKeys[key], !missing.isEmpty,
+                  let (row, geometry) = drawn[key] else { continue }
+            guard queued[key] == nil else {
+                needsRedraw.insert(key)
+                continue
+            }
             // Fills the cell in if the row is on screen.
             waiting.insert(key)
-            return job(row, geometry)
+            let patch = Patch(base: base, missing: missing, supplied: arrived[key] ?? [:])
+            jobs.append(job(row, geometry, patch: patch))
         }
         guard !jobs.isEmpty else { return }
         render(stride(from: 0, to: jobs.count, by: 4).map { Array(jobs[$0..<min($0 + 4, jobs.count)]) },
@@ -356,10 +402,10 @@ final class RowImageCache {
     }
 
     /// A render request for `row`; it supersedes any earlier one.
-    private func job(_ row: TimelineRow, _ geometry: RowGeometry) -> Job {
+    private func job(_ row: TimelineRow, _ geometry: RowGeometry, patch: Patch? = nil) -> Job {
         nextTicket += 1
         queued[row.mergeKey] = nextTicket
-        return Job(row: row, geometry: geometry, ticket: nextTicket)
+        return Job(row: row, geometry: geometry, ticket: nextTicket, patch: patch)
     }
 
     /// Renders batches on several cores at once, in order, and stores them.
@@ -376,8 +422,13 @@ final class RowImageCache {
                     next += 1
                     group.addTask(priority: urgent ? .high : .userInitiated) {
                         batch.compactMap { job in
-                            RowRenderer.render(job.row, geometry: job.geometry, in: environment, media: media)
-                                .map { Rendered(image: $0, job: job) }
+                            let rendered: RowImage? = if let patch = job.patch {
+                                RowRenderer.patch(patch.base, row: job.row, geometry: job.geometry, in: environment,
+                                                  missing: patch.missing, supplied: patch.supplied, media: media)
+                            } else {
+                                RowRenderer.render(job.row, geometry: job.geometry, in: environment, media: media)
+                            }
+                            return rendered.map { Rendered(image: $0, job: job) }
                         }
                     }
                 }
@@ -389,8 +440,22 @@ final class RowImageCache {
                             queued[key] = nil
                             images[key] = result.image.image
                             drawn[key] = (result.job.row, result.job.geometry)
+                            let stillMissing = Set(result.image.missing.map(\.key))
+                            if stillMissing.isEmpty {
+                                missingKeys[key] = nil
+                                arrived[key] = nil
+                                needsRedraw.remove(key)
+                            } else {
+                                missingKeys[key] = stillMissing
+                                if var staged = arrived[key] {
+                                    staged = staged.filter { stillMissing.contains($0.key) }
+                                    arrived[key] = staged.isEmpty ? nil : staged
+                                }
+                            }
+                            stopLoading(for: [key], keeping: stillMissing)
                             if waiting.remove(key) != nil { onReady?(key) }
                             loadMissing(result.image)
+                            if needsRedraw.remove(key) != nil { redraw([key]) }
                         }
                     }
                     startNext()

@@ -445,8 +445,8 @@ struct RemoteImage: View {
             .task(id: media.url) {
                 guard let url = media.kind == .image ? media.url : media.previewURL else { return }
                 let request = MediaRequest(url: url, pixels: pixels ?? Int((maxHeight * max(aspect, 1) * scale).rounded()))
-                if await MediaImages.shared.load(request) {
-                    image = MediaImages.shared.image(for: request)
+                if let loaded = await MediaImages.shared.load(request) {
+                    image = loaded
                 }
             }
     }

@@ -39,8 +39,8 @@ struct ZoomableImageView: View {
                 return
             }
             image = nil
-            if await MediaImages.shared.load(request) {
-                image = MediaImages.shared.image(for: request)
+            if let loaded = await MediaImages.shared.load(request) {
+                image = loaded
             }
         }
     }

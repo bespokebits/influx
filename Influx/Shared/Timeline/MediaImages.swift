@@ -11,6 +11,9 @@ import CoreGraphics
 import Foundation
 import ImageIO
 import os
+#if canImport(UIKit)
+import UIKit
+#endif
 import InfluxKit
 
 /// One image at one decoded size.
@@ -30,18 +33,13 @@ final class MediaImages: Sendable {
 
     /// Decoded images are about 4 bytes a pixel; this holds a few screens'
     /// worth at 3x.
-    private static let costLimit = 96 * 1024 * 1024
-
-    private final class Entry {
-        let image: CGImage
-        init(_ image: CGImage) { self.image = image }
-    }
+    static let costLimit = 96 * 1024 * 1024
 
     /// A download, how many callers still wait for it, and its place in
     /// the queue for a download slot.
     private struct Loading {
         var id: UUID
-        var task: Task<Bool, Never>
+        var task: Task<CGImage?, Never>
         var callers: Int
         /// Each waiting caller's own priority; the queue uses the lowest.
         var priorities: CallerPriorities
@@ -57,16 +55,20 @@ final class MediaImages: Sendable {
         var failed = LoadFailures()
     }
 
-    // NSCache is thread-safe.
-    nonisolated(unsafe) private let cache: NSCache<NSString, Entry> = {
-        let cache = NSCache<NSString, Entry>()
-        cache.totalCostLimit = MediaImages.costLimit
-        return cache
-    }()
+    /// Bounded LRU cache of decoded images, separate from `state` so cache
+    /// hits during background row rendering don't wait on download bookkeeping.
+    private let cache: OSAllocatedUnfairLock<DecodedImageCache>
     private let state = OSAllocatedUnfairLock(initialState: State())
+    #if canImport(UIKit)
+    nonisolated(unsafe) private var memoryWarning: (any NSObjectProtocol)?
+    #elseif os(macOS)
+    nonisolated(unsafe) private var memoryPressure: (any DispatchSourceMemoryPressure)?
+    #endif
     /// Fetches only from public addresses, checked at every redirect, and
     /// stops reading at `byteLimit`.
     let resolver: MediaResolver
+    /// Optional stand-in for network fetches, used by tests.
+    private let fetcher: (@Sendable (MediaRequest) async -> Data?)?
     /// Finds the grants of the Sammy account a reference names; nil until
     /// the accounts are started, and for an account not signed in here.
     /// Static, so setting it at launch doesn't make `shared` (and its
@@ -81,8 +83,46 @@ final class MediaImages: Sendable {
     private let downloads = DownloadSlots(limit: 6)
     private static let log = Logger(subsystem: "dev.bespokebits.influx", category: "Media")
 
-    init(resolver: MediaResolver = MediaResolver(client: URLSession.shared)) {
+    init(resolver: MediaResolver = MediaResolver(client: URLSession.shared),
+         costLimit: Int = MediaImages.costLimit,
+         fetcher: (@Sendable (MediaRequest) async -> Data?)? = nil) {
         self.resolver = resolver
+        self.fetcher = fetcher
+        cache = OSAllocatedUnfairLock(initialState: DecodedImageCache(costLimit: costLimit))
+        #if canImport(UIKit)
+        memoryWarning = NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification, object: nil, queue: nil
+        ) { [weak self] _ in
+            self?.clearCache()
+        }
+        #elseif os(macOS)
+        let source = DispatchSource.makeMemoryPressureSource(eventMask: [.warning, .critical],
+                                                            queue: DispatchQueue.global(qos: .utility))
+        source.setEventHandler { [weak self] in
+            guard let self else { return }
+            let event = source.data
+            if event.contains(.critical) {
+                self.clearCache()
+            } else if event.contains(.warning) {
+                self.cache.withLock { $0.trim(to: costLimit / 2) }
+            }
+        }
+        source.resume()
+        memoryPressure = source
+        #endif
+    }
+
+    deinit {
+        #if canImport(UIKit)
+        if let memoryWarning { NotificationCenter.default.removeObserver(memoryWarning) }
+        #elseif os(macOS)
+        memoryPressure?.cancel()
+        #endif
+    }
+
+    /// Drops every decoded image from the cache.
+    func clearCache() {
+        cache.withLock { $0.removeAll() }
     }
 
     /// Where rich post media's grants come from (`Accounts`).
@@ -100,7 +140,7 @@ final class MediaImages: Sendable {
     /// `seed:` images, which only the seeded timeline uses, are made on the
     /// spot so scroll tests draw an image into every media row.
     func image(for request: MediaRequest) -> CGImage? {
-        if let entry = cache.object(forKey: request.key as NSString) { return entry.image }
+        if let found = cache.withLock({ $0.image(for: request.key) }) { return found }
         guard request.url.hasPrefix("seed:"), let image = Self.seedImage(request) else { return nil }
         store(image, for: request)
         return image
@@ -118,19 +158,20 @@ final class MediaImages: Sendable {
     }
 
     /// Fetches and decodes `request` unless it is ready or already loading.
-    /// Returns whether the image is now ready; false at once while a failed
-    /// request is waiting to be tried again. Cancelling the calling task
-    /// stops waiting; once no caller waits, the download itself is
-    /// cancelled, and a later call starts it again.
+    /// Returns the decoded image directly, so callers keep it even if the
+    /// cache later evicts it; nil at once while a failed request is waiting
+    /// to be tried again. Cancelling the calling task stops waiting; once no
+    /// caller waits, the download itself is cancelled, and a later call
+    /// starts it again.
     ///
     /// `priority` orders the wait for a download slot: lowest first, so the
     /// timeline gives the rows on screen 0 and those further off more
     /// (`RowImageCache`). Every caller keeps its own priority, as `caller`
     /// (a timeline names itself, so `prioritize` moves its own), and a load
     /// waits at the lowest of its callers'.
-    func load(_ request: MediaRequest, priority: Int = 0, caller: UUID = UUID()) async -> Bool {
-        if image(for: request) != nil { return true }
-        let joined = state.withLock { current -> (UUID, Task<Bool, Never>)? in
+    func load(_ request: MediaRequest, priority: Int = 0, caller: UUID = UUID()) async -> CGImage? {
+        if let existing = image(for: request) { return existing }
+        let joined = state.withLock { current -> (UUID, Task<CGImage?, Never>)? in
             if let wait = current.failed.wait(for: request.key, now: .now), wait > .zero { return nil }
             if var entry = current.loading[request.key] {
                 entry.callers += 1
@@ -158,14 +199,14 @@ final class MediaImages: Sendable {
                         Self.log.notice("load failed: \(host, privacy: .public) at \(request.pixels) px")
                     }
                 }
-                return image != nil
+                return image
             }
             var priorities = CallerPriorities()
             priorities.add(caller, priority)
             current.loading[request.key] = Loading(id: id, task: task, callers: 1, priorities: priorities)
             return (id, task)
         }
-        guard let (id, task) = joined else { return false }
+        guard let (id, task) = joined else { return nil }
         return await withTaskCancellationHandler {
             await task.value
         } onCancel: {
@@ -198,7 +239,7 @@ final class MediaImages: Sendable {
 
     /// One caller of a download stopped waiting; the last one cancels it.
     private func leave(_ key: String, id: UUID, caller: UUID) {
-        let abandoned = state.withLock { current -> Task<Bool, Never>? in
+        let abandoned = state.withLock { current -> Task<CGImage?, Never>? in
             guard var entry = current.loading[key], entry.id == id else { return nil }
             entry.callers -= 1
             guard entry.callers <= 0 else {
@@ -216,7 +257,7 @@ final class MediaImages: Sendable {
     }
 
     private func store(_ image: CGImage, for request: MediaRequest) {
-        cache.setObject(Entry(image), forKey: request.key as NSString, cost: image.bytesPerRow * image.height)
+        cache.withLock { $0.store(image, for: request.key, cost: image.bytesPerRow * image.height) }
     }
 
     private func fetch(_ request: MediaRequest) async -> CGImage? {
@@ -238,7 +279,9 @@ final class MediaImages: Sendable {
         // One byte over the limit tells a cut-off body, which is dropped
         // rather than decoded half way.
         let data: Data?
-        if let reference {
+        if let fetcher {
+            data = await fetcher(request)
+        } else if let reference {
             data = try? await accountGrants?.data(for: reference, upTo: Self.byteLimit + 1, timeout: Self.timeout,
                                                   kind: request.avatar ? .avatar : .attachment, pixels: request.pixels)
         } else {
@@ -407,5 +450,112 @@ actor DownloadSlots {
     private func withdraw(_ id: Int) {
         guard let index = waiters.firstIndex(where: { $0.id == id }) else { return }
         waiters.remove(at: index).continuation.resume(returning: false)
+    }
+}
+
+/// A bounded least-recently-used cache of decoded images, guarded by its
+/// caller's lock. Unlike `NSCache`, eviction order is strictly least-recently
+/// used, so images for active rows aren't discarded ahead of older ones.
+final class DecodedImageCache: @unchecked Sendable {
+    private final class Node {
+        let key: String
+        var image: CGImage
+        var cost: Int
+        var prev: Node?
+        var next: Node?
+
+        init(key: String, image: CGImage, cost: Int) {
+            self.key = key
+            self.image = image
+            self.cost = cost
+        }
+    }
+
+    let costLimit: Int
+    private(set) var totalCost = 0
+    private var entries: [String: Node] = [:]
+    private var head: Node?
+    private var tail: Node?
+
+    var count: Int { entries.count }
+
+    init(costLimit: Int) {
+        self.costLimit = max(costLimit, 0)
+    }
+
+    deinit {
+        removeAll()
+    }
+
+    func image(for key: String) -> CGImage? {
+        guard let node = entries[key] else { return nil }
+        moveToFront(node)
+        return node.image
+    }
+
+    func store(_ image: CGImage, for key: String, cost rawCost: Int) {
+        let cost = max(rawCost, 0)
+        guard cost <= costLimit else {
+            if let existing = entries.removeValue(forKey: key) {
+                unlink(existing)
+                totalCost -= existing.cost
+            }
+            return
+        }
+        if let existing = entries[key] {
+            totalCost += cost - existing.cost
+            existing.image = image
+            existing.cost = cost
+            moveToFront(existing)
+        } else {
+            let node = Node(key: key, image: image, cost: cost)
+            entries[key] = node
+            insertAtFront(node)
+            totalCost += cost
+        }
+        trim(to: costLimit)
+    }
+
+    func trim(to limit: Int) {
+        let cap = max(limit, 0)
+        while totalCost > cap, let victim = tail {
+            unlink(victim)
+            entries[victim.key] = nil
+            totalCost -= victim.cost
+        }
+    }
+
+    func removeAll() {
+        var current = head
+        while let node = current {
+            current = node.next
+            node.prev = nil
+            node.next = nil
+        }
+        head = nil
+        tail = nil
+        entries.removeAll()
+        totalCost = 0
+    }
+
+    private func insertAtFront(_ node: Node) {
+        node.prev = nil
+        node.next = head
+        head?.prev = node
+        head = node
+        if tail == nil { tail = node }
+    }
+
+    private func moveToFront(_ node: Node) {
+        guard node !== head else { return }
+        unlink(node)
+        insertAtFront(node)
+    }
+
+    private func unlink(_ node: Node) {
+        if let prev = node.prev { prev.next = node.next } else { head = node.next }
+        if let next = node.next { next.prev = node.prev } else { tail = node.prev }
+        node.prev = nil
+        node.next = nil
     }
 }

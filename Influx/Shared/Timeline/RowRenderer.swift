@@ -23,6 +23,32 @@ struct RowImage: @unchecked Sendable {
 enum RowRenderer {
     static func render(_ row: TimelineRow, geometry: RowGeometry, in environment: RowEnvironment,
                        media: MediaImages = .shared) -> RowImage? {
+        drawBitmap(for: row, geometry: geometry, in: environment, base: nil) { context, missing in
+            draw(row, geometry: geometry, type: environment.typography, scale: environment.scale,
+                 media: media, missing: &missing, in: context)
+        }
+    }
+
+    /// Updates `base` with any of `missing` that are now ready (or failed,
+    /// turning an avatar into its monogram), leaving already-drawn images and
+    /// text untouched so an evicted cache entry can never blink a row back to
+    /// wash.
+    static func patch(_ base: CGImage, row: TimelineRow, geometry: RowGeometry, in environment: RowEnvironment,
+                      missing missingKeys: Set<String>, supplied: [String: CGImage] = [:],
+                      media: MediaImages = .shared) -> RowImage? {
+        let pixelWidth = Int((geometry.width * environment.scale).rounded(.up))
+        let pixelHeight = Int((geometry.height * environment.scale).rounded(.up))
+        guard base.width == pixelWidth, base.height == pixelHeight else {
+            return render(row, geometry: geometry, in: environment, media: media)
+        }
+        return drawBitmap(for: row, geometry: geometry, in: environment, base: base) { context, missing in
+            drawMedia(row, geometry: geometry, type: environment.typography, scale: environment.scale,
+                      only: missingKeys, supplied: supplied, media: media, missing: &missing, in: context)
+        }
+    }
+
+    private static func drawBitmap(for row: TimelineRow, geometry: RowGeometry, in environment: RowEnvironment,
+                                   base: CGImage?, body: (CGContext, inout [MediaRequest]) -> Void) -> RowImage? {
         let scale = environment.scale
         let pixelWidth = Int((geometry.width * scale).rounded(.up))
         let pixelHeight = Int((geometry.height * scale).rounded(.up))
@@ -36,6 +62,11 @@ enum RowRenderer {
         // A window's space that 8-bit RGB can't draw in falls back to sRGB.
         guard let context = makeContext(in: environment.colorSpace as CFString) ?? makeContext(in: CGColorSpace.sRGB)
         else { return nil }
+        if let base {
+            // Unflipped pixel copy of the finished bitmap before painting into
+            // the top-left point coordinate system.
+            context.draw(base, in: CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight))
+        }
         // Top-left origin in points, like the views it replaces.
         context.translateBy(x: 0, y: CGFloat(pixelHeight))
         context.scaleBy(x: scale, y: -scale)
@@ -44,14 +75,14 @@ enum RowRenderer {
         #if canImport(UIKit)
         UIGraphicsPushContext(context)
         UITraitCollection(userInterfaceStyle: environment.dark ? .dark : .light).performAsCurrent {
-            draw(row, geometry: geometry, type: environment.typography, scale: scale, media: media, missing: &missing, in: context)
+            body(context, &missing)
         }
         UIGraphicsPopContext()
         #else
         let previous = NSGraphicsContext.current
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
         NSAppearance(named: environment.dark ? .darkAqua : .aqua)?.performAsCurrentDrawingAppearance {
-            draw(row, geometry: geometry, type: environment.typography, scale: scale, media: media, missing: &missing, in: context)
+            body(context, &missing)
         }
         NSGraphicsContext.current = previous
         #endif
@@ -87,84 +118,11 @@ enum RowRenderer {
         if let frame = geometry.title { text(RowText.title(row, type), in: frame) }
         text(RowText.body(row, type), in: geometry.body)
 
-        /// Draws `item`'s image, or its still for a gif or video, filling
-        /// `frame`; paper until it has loaded, including while a failed
-        /// load waits to be tried again.
-        func picture(_ item: Item.Media, in frame: CGRect) {
-            fill(frame, Broadsheet.wash)
-            guard let url = item.kind == .image ? item.url : item.previewURL else { return }
-            let request = MediaRequest(url: url, pixels: MediaGrid.decodeSize(pixelWidth: item.width, pixelHeight: item.height,
-                                                                              filling: frame.size, scale: scale))
-            if let image = media.image(for: request) {
-                draw(image, filling: frame, in: context)
-            } else {
-                missing.append(request)
-            }
-        }
-
-        /// Draws a profile picture in a circle filling `frame`: wash while
-        /// it loads, and the row's monogram on its source colour when there
-        /// is none or its last load failed.
-        func avatar(_ url: String?, in frame: CGRect, monogram: String?) {
-            if let url {
-                // Avatars are near enough square; their size isn't stored.
-                let pixels = (Int((frame.width * scale).rounded(.up)) + 63) / 64 * 64
-                let request = MediaRequest(url: url, pixels: pixels, avatar: true)
-                if let image = media.image(for: request) {
-                    context.saveGState()
-                    context.addEllipse(in: frame)
-                    context.clip()
-                    fill(frame, Broadsheet.wash)
-                    draw(image, filling: frame, in: context)
-                    context.restoreGState()
-                    return
-                }
-                missing.append(request)
-                if !media.hasFailed(request) {
-                    fill(frame, Broadsheet.wash, oval: true)
-                    return
-                }
-            }
-            fill(frame, sourceColor.withAlphaComponent(0.85), oval: true)
-            guard let monogram else { return }
-            let font = PlatformFont.systemFont(ofSize: (frame.height * 0.45).rounded(), weight: .semibold)
-            let letter = NSAttributedString(string: monogram, attributes: [.font: font, .foregroundColor: PlatformColor.white])
-            let size = letter.size()
-            letter.draw(at: CGPoint(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2))
-        }
-
-        avatar(row.authorAvatar, in: geometry.avatar, monogram: RowText.monogram(row))
-        if let frame = geometry.boosterAvatar {
-            avatar(row.boosterAvatar, in: frame, monogram: nil)
-        }
-
         if let link = row.linkCard, let frame = geometry.link {
             fill(frame, Broadsheet.wash)
-            if let image = link.image, let imageFrame = geometry.linkImage {
-                picture(image, in: imageFrame)
-            }
             if let site = geometry.linkSite { text(RowText.linkSite(link, type), in: site) }
             if let title = geometry.linkTitle { text(RowText.linkTitle(link, type), in: title) }
             if let summary = geometry.linkSummary { text(RowText.linkSummary(link, type), in: summary) }
-        }
-
-        for (index, (item, frame)) in zip(row.media, geometry.media).enumerated() {
-            picture(item, in: frame)
-            switch item.kind {
-            case .image: break
-            case .video:
-                if VideoPlayback.canPlay(item) { playBadge(in: frame, context: context) }
-            case .gif:
-                if VideoPlayback.canPlay(item) { playBadge(in: frame, context: context) }
-                label("GIF", font: type.meta, in: frame, context: context)
-            }
-            let hidden = row.media.count - geometry.media.count
-            if hidden > 0, index == geometry.media.count - 1 {
-                fill(frame, PlatformColor.black.withAlphaComponent(0.45))
-                let more = NSAttributedString(string: "+\(hidden)", attributes: [.font: type.title, .foregroundColor: PlatformColor.white])
-                let size = more.size()
-                more.draw(at: CGPoint(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2))
-            }
         }
 
         if let quote = row.quote, let frame = geometry.quote {
@@ -172,7 +130,6 @@ enum RowRenderer {
             context.setStrokeColor(Broadsheet.rule.cgColor)
             context.setLineWidth(hairline)
             context.stroke(frame.insetBy(dx: hairline / 2, dy: hairline / 2))
-            if let image = quote.image, let imageFrame = geometry.quoteImage { picture(image, in: imageFrame) }
             if let header = geometry.quoteHeader {
                 text(quote.isUnavailable ? RowText.quoteUnavailable(type) : RowText.quoteHeader(quote, type), in: header)
             }
@@ -195,6 +152,124 @@ enum RowRenderer {
 
         fill(CGRect(x: RowLayout.inset, y: geometry.height - hairline,
                     width: geometry.width - RowLayout.inset * 2, height: hairline), Broadsheet.rule)
+
+        drawMedia(row, geometry: geometry, type: type, scale: scale, only: nil, supplied: [:],
+                  media: media, missing: &missing, in: context)
+    }
+
+    /// Draws the row's image slots: every slot when `only` is nil (full render),
+    /// or only slots whose request key is in `only` (patching onto an existing
+    /// row bitmap).
+    private static func drawMedia(_ row: TimelineRow, geometry: RowGeometry, type: Typography, scale: CGFloat,
+                                  only: Set<String>?, supplied: [String: CGImage], media: MediaImages,
+                                  missing: inout [MediaRequest], in context: CGContext) {
+        func fill(_ rect: CGRect, _ color: PlatformColor, oval: Bool = false) {
+            context.setFillColor(color.cgColor)
+            if oval { context.fillEllipse(in: rect) } else { context.fill(rect) }
+        }
+
+        let sourceColor = Broadsheet.sourceColor(row.colorIndex)
+
+        /// Draws `item`'s image, or its still for a gif or video, filling
+        /// `frame`; paper until it has loaded, including while a failed
+        /// load waits to be tried again.
+        func picture(_ item: Item.Media, in frame: CGRect, overlays: (() -> Void)? = nil) {
+            let url = item.kind == .image ? item.url : item.previewURL
+            if let only {
+                guard let url else { return }
+                let request = MediaRequest(url: url, pixels: MediaGrid.decodeSize(pixelWidth: item.width, pixelHeight: item.height,
+                                                                                  filling: frame.size, scale: scale))
+                guard only.contains(request.key) else { return }
+                if let image = supplied[request.key] ?? media.image(for: request) {
+                    fill(frame, Broadsheet.wash)
+                    draw(image, filling: frame, in: context)
+                    overlays?()
+                } else {
+                    missing.append(request)
+                }
+                return
+            }
+            fill(frame, Broadsheet.wash)
+            if let url {
+                let request = MediaRequest(url: url, pixels: MediaGrid.decodeSize(pixelWidth: item.width, pixelHeight: item.height,
+                                                                                  filling: frame.size, scale: scale))
+                if let image = supplied[request.key] ?? media.image(for: request) {
+                    draw(image, filling: frame, in: context)
+                } else {
+                    missing.append(request)
+                }
+            }
+            overlays?()
+        }
+
+        /// Draws a profile picture in a circle filling `frame`: wash while
+        /// it loads, and the row's monogram on its source colour when there
+        /// is none or its last load failed.
+        func avatar(_ url: String?, in frame: CGRect, monogram: String?) {
+            if let url {
+                // Avatars are near enough square; their size isn't stored.
+                let pixels = (Int((frame.width * scale).rounded(.up)) + 63) / 64 * 64
+                let request = MediaRequest(url: url, pixels: pixels, avatar: true)
+                if let only, !only.contains(request.key) { return }
+                if let image = supplied[request.key] ?? media.image(for: request) {
+                    if only != nil { fill(frame.insetBy(dx: -1, dy: -1), Broadsheet.paper) }
+                    context.saveGState()
+                    context.addEllipse(in: frame)
+                    context.clip()
+                    fill(frame, Broadsheet.wash)
+                    draw(image, filling: frame, in: context)
+                    context.restoreGState()
+                    return
+                }
+                missing.append(request)
+                if !media.hasFailed(request) {
+                    if only == nil { fill(frame, Broadsheet.wash, oval: true) }
+                    return
+                }
+                if only != nil { fill(frame.insetBy(dx: -1, dy: -1), Broadsheet.paper) }
+            } else if only != nil {
+                return
+            }
+            fill(frame, sourceColor.withAlphaComponent(0.85), oval: true)
+            guard let monogram else { return }
+            let font = PlatformFont.systemFont(ofSize: (frame.height * 0.45).rounded(), weight: .semibold)
+            let letter = NSAttributedString(string: monogram, attributes: [.font: font, .foregroundColor: PlatformColor.white])
+            let size = letter.size()
+            letter.draw(at: CGPoint(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2))
+        }
+
+        avatar(row.authorAvatar, in: geometry.avatar, monogram: RowText.monogram(row))
+        if let frame = geometry.boosterAvatar {
+            avatar(row.boosterAvatar, in: frame, monogram: nil)
+        }
+
+        if let link = row.linkCard, let image = link.image, let imageFrame = geometry.linkImage {
+            picture(image, in: imageFrame)
+        }
+
+        for (index, (item, frame)) in zip(row.media, geometry.media).enumerated() {
+            picture(item, in: frame) {
+                switch item.kind {
+                case .image: break
+                case .video:
+                    if VideoPlayback.canPlay(item) { playBadge(in: frame, context: context) }
+                case .gif:
+                    if VideoPlayback.canPlay(item) { playBadge(in: frame, context: context) }
+                    label("GIF", font: type.meta, in: frame, context: context)
+                }
+                let hidden = row.media.count - geometry.media.count
+                if hidden > 0, index == geometry.media.count - 1 {
+                    fill(frame, PlatformColor.black.withAlphaComponent(0.45))
+                    let more = NSAttributedString(string: "+\(hidden)", attributes: [.font: type.title, .foregroundColor: PlatformColor.white])
+                    let size = more.size()
+                    more.draw(at: CGPoint(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2))
+                }
+            }
+        }
+
+        if let quote = row.quote, let image = quote.image, let imageFrame = geometry.quoteImage {
+            picture(image, in: imageFrame)
+        }
     }
 
     /// Draws an SF Symbol in `color`, fitted to `frame` and centred. The
