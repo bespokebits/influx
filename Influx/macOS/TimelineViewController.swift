@@ -238,12 +238,28 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
         let clip = scrollView.contentView
         let maxOrigin = timeline.model.totalHeight - clip.bounds.height + insets.bottom
         let origin = NSPoint(x: 0, y: max(-insets.top, min(y - insets.top, maxOrigin)))
-        if animated {
+        // Only animate while the window can actually be seen: an occluded or
+        // sleeping display stalls AppKit's clip-view animation.
+        let canAnimate = animated && (view.window.map {
+            $0.isVisible && !$0.isMiniaturized && $0.occlusionState.contains(.visible)
+        } ?? false)
+        if canAnimate {
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0.25
                 clip.animator().setBoundsOrigin(origin)
+            } completionHandler: { [weak self] in
+                guard let self else { return }
+                self.scrollView.reflectScrolledClipView(self.scrollView.contentView)
             }
         } else {
+            // `clip.scroll(to:)` does not cancel an in-flight
+            // `clip.animator().setBoundsOrigin(_:)` animation; without a
+            // zero-duration animation group first, a pending animation snaps
+            // the clip view back to its earlier target when it finishes.
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0
+                clip.animator().setBoundsOrigin(origin)
+            }
             clip.scroll(to: origin)
         }
         scrollView.reflectScrolledClipView(clip)

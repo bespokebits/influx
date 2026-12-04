@@ -624,6 +624,43 @@ func aPassiveMoveBeforeTheSaveKeepsTheLastReaderPosition(find: Bool) async throw
         #expect(isNear(surface.viewportTop, model.offsets[middle + 1]))
     }
 
+    @Test func aReturnRestoresADriftedResolvedPlaceUnderTheCover() async throws {
+        let (timeline, surface, store) = try await openTimeline()
+        defer { timeline.stop() }
+        let model = timeline.model
+        let middle = model.count / 2
+        surface.scroll(to: model.offsets[middle])
+        await timeline.saveForLeaving()
+        // A non-reader offset drift while away must not be revealed when the
+        // syncing cover lifts, even though the place is already resolved.
+        surface.nudge(to: model.offsets[middle - 15])
+        #expect(isNear(surface.viewportTop, model.offsets[middle - 15]))
+        #expect(await TimelineController.placesPresented(in: store))
+        #expect(isNear(surface.viewportTop, model.offsets[middle]))
+    }
+
+    @Test func aReturnKeepsAPartialRowPauseAndAnActiveFindResult() async throws {
+        let (timeline, surface, store) = try await openTimeline()
+        defer { timeline.stop() }
+        let model = timeline.model
+        let middle = model.count / 2
+        let inset = min(20, model.geometries[middle].height / 4)
+        let paused = model.offsets[middle] + inset
+        surface.scroll(to: paused)
+        await timeline.saveForLeaving()
+        #expect(await TimelineController.placesPresented(in: store))
+        #expect(isNear(surface.viewportTop, paused))
+
+        // Viewing a Find result intentionally leaves the shared place behind;
+        // returning must not snap away from that result.
+        let found = model.rows[middle - 20].mergeKey
+        #expect(timeline.jump(toResult: found))
+        let resultTop = surface.viewportTop
+        #expect(abs(resultTop - model.offsets[middle]) > 100)
+        #expect(await TimelineController.placesPresented(in: store))
+        #expect(isNear(surface.viewportTop, resultTop))
+    }
+
     @Test func aPlaceArrivingWhileAnOpenTimelineIsEmptyIsShownWhenItRefills() async throws {
         let (timeline, surface, store) = try await openTimeline()
         defer { timeline.stop() }

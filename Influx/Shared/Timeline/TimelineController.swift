@@ -136,6 +136,25 @@ final class TimelineController {
                         timeline.resolvePlace()
                         guard abs(surface.viewportTop - top) <= 1 else { return false }
                     }
+                } else if !timeline.tracker.moved, !timeline.offersReturn,
+                          let surface = timeline.surface, !surface.isScrolling,
+                          let index = ReadingPosition.row(at: stored, in: timeline.model.rows) {
+                    // The shared place was already presented and the reader has
+                    // not moved since, yet the viewport drifted off that row
+                    // while away. Restore it under the cover so lifting never
+                    // reveals older posts or lets the next scroll rewind the
+                    // shared place.
+                    let top = max(0, min(timeline.model.offsets[index], timeline.model.totalHeight - surface.viewportHeight))
+                    let screen = Screen(timeline: timeline, surface: surface)
+                    if screen.rowToSave != index, abs(surface.viewportTop - top) > 1 {
+                        let from = screen.topRow
+                        timeline.move(surface, to: top, animated: false)
+                        timeline.tracker.noteSeen(on: Screen(timeline: timeline, surface: surface), afterMove: true)
+                        timeline.note("follow: restored place \(stored.mergeKey), move \(stored.move), row \(from) → \(index) of \(timeline.model.count)")
+                        timeline.updateUnread(now: true)
+                        timeline.probe(now: true)
+                        guard abs(surface.viewportTop - top) <= 1 else { return false }
+                    }
                 }
             } catch {
                 return false
