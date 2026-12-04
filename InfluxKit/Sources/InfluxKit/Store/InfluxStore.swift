@@ -275,6 +275,13 @@ public final class InfluxStore: Sendable {
                     // not share, so iCloud gets this device's position in
                     // case it is the first.
                     event.offered = try SyncLog.offerPosition(db, mergeKey: item.mergeKey, at: now)
+                } else if line != nil, item.kind == .article {
+                    // An article a refresh brings at its own time. A device
+                    // that fetches it later, after the reader passed it here,
+                    // has nothing else to tell it this device had it, and
+                    // would hold it below the line as unread (influx-dev
+                    // #369). With this, it finds the position waiting.
+                    event.offered = try SyncLog.offerPosition(db, mergeKey: item.mergeKey, at: now)
                 }
                 try RowEvents.record(event, db)
                 // Markers synced before their row arrived can now be placed.

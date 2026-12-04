@@ -80,6 +80,8 @@ import Testing
         try await read(store, to: "a")
         try await refresh(store, "feed", [item("feed", "x", at: t0 + 300, fetched: t0 + 1_000)], at: t0 + 1_000)
         #expect(try await bodies(store) == ["x", "a"])
+        // Every device's first fetch puts them there: nothing to offer.
+        #expect(try await offeredPositions(store).isEmpty)
     }
 
     @Test func olderPagesKeepTheirOwnDates() async throws {
@@ -103,8 +105,9 @@ import Testing
         let late = try await row(store, "y")
         #expect(late.sortDate == t0 + 300)
         #expect(late.postedAt == t0 + 300)
-        // At its publish date, where every device puts it: nothing to offer.
-        #expect(try await offeredPositions(store).isEmpty)
+        // Offered all the same: a device that fetches it after its reader
+        // has read past it here needs to know this one had it (#369).
+        #expect(try await offeredPositions(store) == [SyncRecord.name(type: .timelinePosition, key: "feed/y")])
     }
 
     @Test func withNothingReadAndNoScreenALateRowGoesByItsOwnTime() async throws {
@@ -416,8 +419,9 @@ import Testing
         try await refresh(store, "feed", [item("feed", "r", at: t0 + 3_600, fetched: t0 + 90_000)], at: t0 + 90_000)
         #expect(try await bodies(store) == ["x", "a", "b", "c", "r", "n"])
         #expect(try await row(store, "r").sortDate == t0 + 3_600)
-        // At its publish date, where every device puts it: nothing to offer.
-        #expect(try await offeredPositions(store).isEmpty)
+        // At its own time, as on every device that stored it when it was
+        // new; offered like any article a refresh brings, as n was (#369).
+        #expect(try await offeredPositions(store) == ["feed/n", "feed/r"].map { SyncRecord.name(type: .timelinePosition, key: $0) }.sorted())
         let event = try #require(try await store.rowHistory(mergeKey: "feed/r").events.first)
         #expect(event.how == .relisted)
         // The marker and the screen are both at n; the marker is read first.

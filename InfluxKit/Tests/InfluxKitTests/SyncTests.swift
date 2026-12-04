@@ -19,12 +19,12 @@ private func post(_ remoteID: String, in source: Source = mastodon, key: String?
     )
 }
 
-private func article(_ remoteID: String, at offset: TimeInterval) -> Item {
+private func article(_ remoteID: String, at offset: TimeInterval, fetchedAt: TimeInterval? = nil) -> Item {
     Item(
         sourceID: rss.id, remoteID: remoteID, kind: .article, mergeKey: "https://example.com/\(remoteID)",
         authorName: "Example", authorHandle: "example.com", title: "Article \(remoteID)", body: "Summary",
         url: "https://example.com/\(remoteID)",
-        publishedAt: t0.addingTimeInterval(offset), fetchedAt: t0.addingTimeInterval(offset)
+        publishedAt: t0.addingTimeInterval(offset), fetchedAt: t0.addingTimeInterval(fetchedAt ?? offset)
     )
 }
 
@@ -861,6 +861,97 @@ private struct Pair {
         let pending = try await pair.mac.pendingSyncChanges()
         #expect(pending.filter { $0.type == .timelinePosition }.map(\.name)
             == [SyncRecord.name(type: .timelinePosition, key: "https://example.com/late")])
+    }
+
+    // MARK: Articles a refresh brings at their own time (#369)
+
+    private func positionRecords(_ pair: Pair) -> [String] {
+        pair.server.records().filter { $0.type == .timelinePosition }.map(\.key).sorted()
+    }
+
+    /// An article a refresh stores at its own time costs one record, from
+    /// the device that stored it first. The other device finds it waiting,
+    /// places the row there and sends nothing.
+    @Test func anArticleARefreshStoresAtItsOwnTimeGoesUpOnce() async throws {
+        let pair = try Pair()
+        try await pair.mac.save(sources: [rss])
+        try await pair.mac.insert([article("one", at: 10, fetchedAt: 60)], belowTheLine: true)
+        try await pair.settle()
+        #expect(positionRecords(pair) == ["https://example.com/one"])
+        try await pair.phone.insert([article("one", at: 10, fetchedAt: 900)], belowTheLine: true)
+        #expect(try await pair.phone.pendingSyncChanges().isEmpty)
+        #expect(try await pair.phone.rows().map(\.sortDate) == [t0.addingTimeInterval(10)])
+        #expect(try await pair.phone.rowHistory(mergeKey: "https://example.com/one").events.first?.how == .iCloud)
+    }
+
+    /// A source's first fetch puts its articles at their own times on
+    /// every device: still nothing to send.
+    @Test func articlesStoredWithoutALineCostNoPositionRecords() async throws {
+        let pair = try Pair()
+        try await pair.mac.save(sources: [rss])
+        try await pair.mac.insert([article("one", at: 10), article("two", at: 20)])
+        try await pair.settle()
+        #expect(positionRecords(pair).isEmpty)
+    }
+
+    /// The report (#369). The Mac stored two articles at their own times,
+    /// and the reader read past them there; the reading place names the
+    /// later one. The phone slept. It woke, synced, and stored a post
+    /// from a faster source that went onto its screen below both
+    /// articles' times. Its refresh then stored the place's article, and
+    /// after it the older one. Each went below the screen, then below the
+    /// place, as unread rows, and moved to their own times seconds later,
+    /// under the reader. With the Mac's positions waiting, each goes
+    /// straight to where the Mac has it, and the phone sends nothing.
+    @Test func articlesReadOnTheMacKeepTheirPlaceOnAPhoneThatFetchesThemLate() async throws {
+        let pair = try Pair()
+        try await pair.mac.save(sources: [rss, mastodon])
+        try await pair.settle()
+        try await pair.mac.insert([post("a", at: 0)])
+        try await pair.mac.insert([article("older", at: 300, fetchedAt: 400), article("place", at: 900, fetchedAt: 1_000)], belowTheLine: true)
+        try await pair.mac.insert([post("b", at: 1_100), post("c", at: 1_200)])
+        let macRows = try await pair.mac.rows()
+        let place = try #require(macRows.first { $0.mergeKey == "https://example.com/place" })
+        try await pair.mac.moveReadingPlace(viewID: SavedView.allID, to: (place.sortDate, place.mergeKey))
+        try await read(pair.mac, to: "c", at: 1_200)
+        try await pair.settle()
+
+        try await pair.phone.insert([post("a", at: 0), post("b", at: 1_100, fetchedAt: 5_000), post("c", at: 1_200, fetchedAt: 5_000)])
+        let screen = pair.phone.timelineOnScreen(viewID: SavedView.allID)
+        screen.show(downTo: t0.addingTimeInterval(1_200))
+        try await pair.phone.insert([article("place", at: 900, fetchedAt: 5_000)], belowTheLine: true)
+        try await pair.phone.insert([article("older", at: 300, fetchedAt: 5_000)], belowTheLine: true)
+        screen.close()
+
+        let phoneRows = try await pair.phone.rows()
+        #expect(phoneRows.map(\.mergeKey) == macRows.map(\.mergeKey))
+        #expect(phoneRows.map(\.sortDate) == macRows.map(\.sortDate))
+        #expect(try await pair.phone.pendingSyncChanges().filter { $0.type == .timelinePosition }.isEmpty)
+        for key in ["https://example.com/place", "https://example.com/older"] {
+            #expect(try await pair.phone.rowHistory(mergeKey: key).events.first?.how == .iCloud)
+        }
+    }
+
+    /// A phone whose refresh stores the article before its sync brings
+    /// the Mac's position holds it below the line, as before, and then
+    /// moves it to where the Mac had it first.
+    @Test func aPhoneThatStoresTheArticleBeforeItsSyncMovesItToTheMacsPosition() async throws {
+        let pair = try Pair()
+        try await pair.mac.save(sources: [rss, mastodon])
+        try await pair.settle()
+        try await pair.mac.insert([article("one", at: 300, fetchedAt: 400)], belowTheLine: true)
+        try await pair.syncMac()
+
+        try await pair.phone.insert([post("a", at: 0), post("b", at: 600)])
+        try await read(pair.phone, to: "b", at: 600)
+        try await pair.phone.insert([article("one", at: 300, fetchedAt: 5_000)], belowTheLine: true)
+        #expect(try await pair.phone.rows().map(\.mergeKey).last == "https://example.com/one")
+
+        try await pair.settle()
+        let rows = try await pair.phone.rows()
+        #expect(rows.map(\.mergeKey) == ["post:a", "https://example.com/one", "post:b"])
+        #expect(rows[1].sortDate == t0.addingTimeInterval(300))
+        #expect(try await pair.mac.rows().first { $0.mergeKey == "https://example.com/one" }?.sortDate == t0.addingTimeInterval(300))
     }
 }
 
