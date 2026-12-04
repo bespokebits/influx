@@ -476,20 +476,48 @@ function sortable(ms: number): string {
   return String(Math.max(0, Math.floor(ms))).padStart(14, "0");
 }
 
-/** Where a line is kept: by its time, then its install, log and ID. */
+const HOUR_MS = 60 * 60 * 1000;
 const UTF8 = new TextEncoder();
 
+/** Legacy per-line key: by time, install, log and ID. Still read and expired during transition. */
 function lineKey(atMs: number, install: string, log: string, id: number): string {
   return `line:${sortable(atMs)}:${install}:${log}:${String(id).padStart(12, "0")}`;
 }
 
-/** Where a line is found by one of its terms; the value is its line key. */
+/** Legacy per-term index key: still read and expired during transition. */
 function termKey(term: string, atMs: number, install: string, log: string, id: number): string {
   return `term:${encodeURIComponent(term)}:${sortable(atMs)}:${install}:${log}:${String(id).padStart(12, "0")}`;
 }
 
+/**
+ * Where a batch of lines from one install and one UTC hour is kept: keyed by
+ * its newest line's time so searches and expiry bound their scans to the
+ * matching time window.
+ */
+function batchKey(maxAtMs: number, install: string, seq: number, id: string): string {
+  return `batch:${sortable(maxAtMs)}:${install}:${String(seq).padStart(4, "0")}:${id}`;
+}
+
+/** Deduplication identity for one line within an install. */
+function lineIdentity(atMs: number, log: string, id: number): string {
+  return `${atMs}:${log}:${id}`;
+}
+
 /** A stored line: the line as sent, its install, and when the Worker took it. */
 type StoredLine = Line & { install: string; receivedAt: string };
+
+/**
+ * One stored batch of lines from a single install and a single UTC hour,
+ * sorted newest first. Keeping each batch inside one UTC hour bounds
+ * `maxAt - minAt < HOUR_MS`, so searches and expiry only scan keys within
+ * `[since, until + HOUR_MS)`.
+ */
+interface StoredBatch {
+  install: string;
+  minAt: number;
+  maxAt: number;
+  lines: StoredLine[];
+}
 
 /** What the store keeps about an install, as its newest upload said. */
 interface InstallRecord {
@@ -507,20 +535,55 @@ interface WaitingInstall extends Claimant {
   lastSeen: string;
 }
 
-/** Most entries listed in one call while searching or expiring. */
+/** Most legacy entries listed in one call while searching or expiring. */
 const PAGE = 500;
+/** Most batches listed in one call while searching, deduplicating or expiring. */
+const BATCH_PAGE = 16;
 /** Most pages an alarm expires before it comes back a minute later for the rest. */
 const EXPIRE_PAGES = 40;
+/** Target byte ceiling per stored batch: keeps KV row counts low and search memory small. */
+export const MAX_BATCH_BYTES = 200_000;
+/**
+ * Maximum legacy `line:` + `term:` keys deleted in one UTC day, so expiring
+ * pre-batching data never approaches the SQLite Durable Objects free daily
+ * row-write cap (100,000/day).
+ */
+export const LEGACY_DELETE_DAILY_LIMIT = 20_000;
+
+interface RankedLine {
+  atMs: number;
+  sortKey: string;
+  line: StoredLine;
+}
+
+function compareRanked(a: RankedLine, b: RankedLine): number {
+  if (b.atMs !== a.atMs) return b.atMs - a.atMs;
+  return a.sortKey < b.sortKey ? 1 : a.sortKey > b.sortKey ? -1 : 0;
+}
+
+function matchesSearch(line: StoredLine, atMs: number, since: number, until: number, install: string | null, log: string | null, q: string | null): boolean {
+  if (atMs < since || atMs > until) return false;
+  if (install !== null && line.install !== install) return false;
+  if (log !== null && line.log !== log) return false;
+  if (q !== null) {
+    if (line.log === "journal") return false;
+    if (!termsOf(line).includes(q)) return false;
+  }
+  return true;
+}
 
 /**
  * Diagnostics from paired test devices (ADR 0044), one object for the
- * Worker. Each line is kept under its time, install, log and line ID, so a
- * line sent again lands on its own key and is kept once; beside it, one key
- * per term it can be found by, which names the line's key. The pairing
- * token's hash is kept under `pairing`, the bytes each install stored
- * today under `bytes:<day>:<install>`, and each install's newest details
- * under `install:<ID>`. Lines go once they are older than 7 days, at an
- * alarm early each UTC day while anything is kept.
+ * Worker. Lines are packed into bounded hourly batches per install
+ * (`batch:<maxAt>:<install>:<seq>:<id>`) rather than one key per line and
+ * term, keeping Durable Object SQLite row writes well within the free daily
+ * cap; searches filter matching batches in memory. Legacy `line:` and
+ * `term:` keys written before batching are still read in searches and
+ * expired under a daily delete cap until they age out. The pairing token's
+ * hash is kept under `pairing`, the bytes each install stored today under
+ * `bytes:<day>:<install>`, and each install's newest details under
+ * `install:<ID>`. Lines go once they are older than 7 days, at an alarm
+ * early each UTC day while anything is kept.
  */
 export class Diagnostics {
   private readonly state: State;
@@ -571,18 +634,30 @@ export class Diagnostics {
     return this.state.blockConcurrencyWhile(async () => {
       if ((await storage.get<string>("pairing")) !== hash) return empty(403);
       const now = Date.now();
-      const day = new Date(now).toISOString().slice(0, 10);
+      const nowIso = new Date(now).toISOString();
+      const day = nowIso.slice(0, 10);
       const bytesKey = `bytes:${day}:${upload.install}`;
       // "all" is never an install ID, which is an upper-case UUID.
       const totalKey = `bytes:${day}:all`;
       let bytes = (await storage.get<number>(bytesKey)) ?? 0;
       let total = (await storage.get<number>(totalKey)) ?? 0;
-      let pending: Record<string, unknown> = {};
-      const flush = async () => {
-        if (Object.keys(pending).length > 0) await storage.put(pending);
-        pending = {};
-      };
+
+      // Find the time window of in-range lines so deduplication only reads
+      // overlapping batches for this install.
+      let minAt = Infinity;
+      let maxAt = -Infinity;
+      const wanted = new Set<string>();
+      for (const line of upload.lines) {
+        const atMs = Date.parse(line.at);
+        if (atMs < now - DIAGNOSTICS_RETENTION_MS || atMs > now + MAX_FUTURE_MS) continue;
+        if (atMs < minAt) minAt = atMs;
+        if (atMs > maxAt) maxAt = atMs;
+        wanted.add(lineIdentity(atMs, line.log, line.id));
+      }
+
+      const seen = wanted.size > 0 ? await this.existingIdentities(upload.install, minAt, maxAt, wanted) : new Set<string>();
       const counts = { stored: 0, repeated: 0, skipped: 0 };
+      const accepted: { atMs: number; size: number; sortKey: string; line: StoredLine }[] = [];
       let full = false;
       for (const line of upload.lines) {
         const atMs = Date.parse(line.at);
@@ -590,37 +665,121 @@ export class Diagnostics {
           counts.skipped += 1;
           continue;
         }
-        const key = lineKey(atMs, upload.install, line.log, line.id);
-        if (key in pending || (await storage.get(key)) !== undefined) {
+        const identity = lineIdentity(atMs, line.log, line.id);
+        if (seen.has(identity)) {
           counts.repeated += 1;
           continue;
         }
-        const stored: StoredLine = { ...line, install: upload.install, receivedAt: new Date(now).toISOString() };
+        const stored: StoredLine = { ...line, install: upload.install, receivedAt: nowIso };
         // Bytes as stored, not UTF-16 units: a CJK character is three.
         const size = UTF8.encode(JSON.stringify(stored)).byteLength;
         if (bytes + size > DAILY_BYTES_PER_INSTALL || total + size > DAILY_BYTES_TOTAL) {
           full = true;
           break;
         }
-        const terms = termsOf(line);
-        // A line and its terms go in one write, so a term never names a line
-        // that isn't kept.
-        if (Object.keys(pending).length + 1 + terms.length > 128) await flush();
-        pending[key] = stored;
-        for (const term of terms) pending[termKey(term, atMs, upload.install, line.log, line.id)] = key;
+        seen.add(identity);
+        accepted.push({ atMs, size, sortKey: lineKey(atMs, upload.install, line.log, line.id), line: stored });
         bytes += size;
         total += size;
         counts.stored += 1;
       }
-      const record: InstallRecord = { app, platform: upload.platform, build: upload.build, os: upload.os, device: upload.device, lastSeen: new Date(now).toISOString() };
-      if (Object.keys(pending).length + 3 > 128) await flush();
+
+      // Pack accepted lines newest-first into hourly batches capped at
+      // MAX_BATCH_BYTES so each batch spans < HOUR_MS and writes one KV row.
+      accepted.sort((a, b) => compareRanked(a, b));
+      let pending: Record<string, unknown> = {};
+      const flush = async () => {
+        if (Object.keys(pending).length > 0) await storage.put(pending);
+        pending = {};
+      };
+      const batchId = crypto.randomUUID().slice(0, 8);
+      let seq = 0;
+      let chunk: StoredLine[] = [];
+      let chunkBytes = 0;
+      let chunkHour = -1;
+      let chunkMaxAt = 0;
+      let chunkMinAt = 0;
+      const emitChunk = async () => {
+        if (chunk.length === 0) return;
+        if (Object.keys(pending).length >= 128) await flush();
+        pending[batchKey(chunkMaxAt, upload.install, seq++, batchId)] = {
+          install: upload.install,
+          minAt: chunkMinAt,
+          maxAt: chunkMaxAt,
+          lines: chunk,
+        } satisfies StoredBatch;
+        chunk = [];
+        chunkBytes = 0;
+        chunkHour = -1;
+      };
+      for (const item of accepted) {
+        const hour = Math.floor(item.atMs / HOUR_MS);
+        if (chunk.length > 0 && (hour !== chunkHour || chunkBytes + item.size > MAX_BATCH_BYTES)) {
+          await emitChunk();
+        }
+        if (chunk.length === 0) {
+          chunkHour = hour;
+          chunkMaxAt = item.atMs;
+        }
+        chunkMinAt = item.atMs;
+        chunk.push(item.line);
+        chunkBytes += item.size;
+      }
+      await emitChunk();
+
+      const record: InstallRecord = { app, platform: upload.platform, build: upload.build, os: upload.os, device: upload.device, lastSeen: nowIso };
+      const metaCount = counts.stored > 0 ? 3 : 1;
+      if (Object.keys(pending).length + metaCount > 128) await flush();
       pending[`install:${upload.install}`] = record;
-      pending[bytesKey] = bytes;
-      pending[totalKey] = total;
+      if (counts.stored > 0) {
+        pending[bytesKey] = bytes;
+        pending[totalKey] = total;
+      }
       await flush();
       if ((await storage.getAlarm()) === null) await storage.setAlarm(nextDayStart(now));
       return full ? json(429, counts) : json(200, counts);
     });
+  }
+
+  /**
+   * Which of `wanted` (`atMs:log:id`) are already stored for `install` within
+   * `[minAt, maxAt]`, checking both batches and any remaining legacy `line:`
+   * keys. Called inside `blockConcurrencyWhile`.
+   */
+  private async existingIdentities(install: string, minAt: number, maxAt: number, wanted: Set<string>): Promise<Set<string>> {
+    const storage = this.state.storage;
+    const found = new Set<string>();
+    let start = `batch:${sortable(minAt)}`;
+    const end = `batch:${sortable(maxAt + HOUR_MS)}`;
+    while (found.size < wanted.size) {
+      const page = await storage.list<StoredBatch>({ start, end, limit: BATCH_PAGE });
+      if (page.size === 0) break;
+      let lastKey = "";
+      for (const [key, batch] of page) {
+        lastKey = key;
+        if (batch.install !== install || batch.minAt > maxAt || batch.maxAt < minAt) continue;
+        for (const line of batch.lines) {
+          const identity = lineIdentity(Date.parse(line.at), line.log, line.id);
+          if (wanted.has(identity)) found.add(identity);
+        }
+        if (found.size === wanted.size) break;
+      }
+      if (page.size < BATCH_PAGE) break;
+      start = `${lastKey}!`;
+    }
+    if (found.size === wanted.size) return found;
+
+    // Transition check: if any legacy `line:` keys still exist in this window,
+    // check the remaining wanted identities against them.
+    const legacyRange = await storage.list({ start: `line:${sortable(minAt)}`, end: `line:${sortable(maxAt)}~`, limit: 1 });
+    if (legacyRange.size > 0) {
+      for (const identity of wanted) {
+        if (found.has(identity)) continue;
+        const [atStr, log, idStr] = identity.split(":");
+        if ((await storage.get(lineKey(Number(atStr), install, log, Number(idStr)))) !== undefined) found.add(identity);
+      }
+    }
+    return found;
   }
 
   /**
@@ -675,25 +834,85 @@ export class Diagnostics {
     const install = params.get("install");
     const log = params.get("log");
     const q = params.get("q");
-    const prefix = q === null ? "line:" : `term:${encodeURIComponent(q)}:`;
-    const start = `${prefix}${sortable(since)}`;
-    let end = `${prefix}${sortable(until)}~`;
-    const lines: StoredLine[] = [];
-    // Newest first, a page at a time, until enough lines match or the range ends.
-    while (lines.length < limit) {
-      const page = await storage.list<unknown>({ start, end, reverse: true, limit: PAGE });
+    if (since > until) return json(200, { lines: [], installs: {} });
+
+    // Scan hourly batches newest-first. Because every batch spans < HOUR_MS,
+    // only keys in [since, until + HOUR_MS) can contain matching lines.
+    const batchStart = `batch:${sortable(since)}`;
+    let batchEnd = `batch:${sortable(until + HOUR_MS)}`;
+    let matches: RankedLine[] = [];
+    let cutoffAt = -Infinity;
+    let done = false;
+    while (!done) {
+      const page = await storage.list<StoredBatch>({ start: batchStart, end: batchEnd, reverse: true, limit: BATCH_PAGE });
+      if (page.size === 0) break;
+      for (const [key, batch] of page) {
+        batchEnd = key;
+        if (matches.length >= limit && batch.maxAt < cutoffAt) {
+          done = true;
+          break;
+        }
+        if (install !== null && batch.install !== install) continue;
+        if (batch.minAt > until || batch.maxAt < since) continue;
+        for (const line of batch.lines) {
+          const atMs = Date.parse(line.at);
+          if (matches.length >= limit && atMs < cutoffAt) break;
+          if (!matchesSearch(line, atMs, since, until, install, log, q)) continue;
+          matches.push({ atMs, sortKey: lineKey(atMs, line.install, line.log, line.id), line });
+        }
+        if (matches.length >= limit) {
+          matches.sort(compareRanked);
+          if (matches.length > limit) matches = matches.slice(0, limit);
+          cutoffAt = matches[limit - 1].atMs;
+        }
+      }
+      if (page.size < BATCH_PAGE) break;
+    }
+
+    // Transition: also scan any remaining legacy `line:` / `term:` keys until
+    // they age out, merging newest-first with batch matches.
+    const legacyPrefix = q === null ? "line:" : `term:${encodeURIComponent(q)}:`;
+    const legacyStart = `${legacyPrefix}${sortable(since)}`;
+    let legacyEnd = `${legacyPrefix}${sortable(until)}~`;
+    const legacy: RankedLine[] = [];
+    let legacyDone = false;
+    while (!legacyDone && legacy.length < limit) {
+      const page = await storage.list<unknown>({ start: legacyStart, end: legacyEnd, reverse: true, limit: PAGE });
       if (page.size === 0) break;
       for (const [key, value] of page) {
+        legacyEnd = key;
         const line = q === null ? (value as StoredLine) : await storage.get<StoredLine>(value as string);
-        end = key;
         if (!line) continue;
+        const atMs = Date.parse(line.at);
+        if (matches.length >= limit && atMs < cutoffAt) {
+          legacyDone = true;
+          break;
+        }
         if (install !== null && line.install !== install) continue;
         if (log !== null && line.log !== log) continue;
-        lines.push(line);
-        if (lines.length >= limit) break;
+        legacy.push({ atMs, sortKey: lineKey(atMs, line.install, line.log, line.id), line });
+        if (legacy.length >= limit) break;
       }
       if (page.size < PAGE) break;
     }
+
+    let combined = legacy.length > 0 ? [...matches, ...legacy] : matches;
+    combined.sort(compareRanked);
+    if (legacy.length > 0) {
+      const deduped: RankedLine[] = [];
+      const seenKeys = new Set<string>();
+      for (const item of combined) {
+        if (seenKeys.has(item.sortKey)) continue;
+        seenKeys.add(item.sortKey);
+        deduped.push(item);
+        if (deduped.length >= limit) break;
+      }
+      combined = deduped;
+    } else if (combined.length > limit) {
+      combined = combined.slice(0, limit);
+    }
+
+    const lines = combined.map((item) => item.line);
     const installs: Record<string, InstallRecord> = {};
     for (const id of new Set(lines.map((line) => line.install))) {
       const record = await storage.get<InstallRecord>(`install:${id}`);
@@ -708,36 +927,108 @@ export class Diagnostics {
       const storage = this.state.storage;
       const now = Date.now();
       const cutoff = now - DIAGNOSTICS_RETENTION_MS;
-      let done = false;
+      const today = new Date(now).toISOString().slice(0, 10);
+
+      // 1. Delete fully expired batches (`maxAt < cutoff`).
+      let batchesDone = false;
       for (let pages = 0; pages < EXPIRE_PAGES; pages++) {
+        const old = await storage.list<StoredBatch>({ start: "batch:", end: `batch:${sortable(cutoff)}`, limit: BATCH_PAGE });
+        if (old.size === 0) {
+          batchesDone = true;
+          break;
+        }
+        await deleteAll(storage, [...old.keys()]);
+      }
+      if (!batchesDone) {
+        await storage.setAlarm(now + 60_000);
+        return;
+      }
+
+      // 2. Trim any batch straddling the cutoff (`cutoff <= maxAt < cutoff + HOUR_MS`).
+      let straddleStart = `batch:${sortable(cutoff)}`;
+      const straddleEnd = `batch:${sortable(cutoff + HOUR_MS)}`;
+      while (true) {
+        const page = await storage.list<StoredBatch>({ start: straddleStart, end: straddleEnd, limit: BATCH_PAGE });
+        if (page.size === 0) break;
+        let lastKey = "";
+        const updates: Record<string, StoredBatch> = {};
+        const removals: string[] = [];
+        for (const [key, batch] of page) {
+          lastKey = key;
+          if (batch.minAt >= cutoff) continue;
+          const kept = batch.lines.filter((line) => Date.parse(line.at) >= cutoff);
+          if (kept.length === 0) {
+            removals.push(key);
+          } else if (kept.length < batch.lines.length) {
+            updates[key] = {
+              ...batch,
+              minAt: Date.parse(kept[kept.length - 1].at),
+              lines: kept,
+            };
+          }
+        }
+        if (removals.length > 0) await deleteAll(storage, removals);
+        const updateKeys = Object.keys(updates);
+        for (let start = 0; start < updateKeys.length; start += DELETE_BATCH) {
+          const slice: Record<string, StoredBatch> = {};
+          for (const key of updateKeys.slice(start, start + DELETE_BATCH)) slice[key] = updates[key];
+          await storage.put(slice);
+        }
+        if (page.size < BATCH_PAGE) break;
+        straddleStart = `${lastKey}!`;
+      }
+
+      // 3. Transition: drain expired legacy `line:` / `term:` keys under a
+      // daily delete budget so ageing out pre-batching data stays well under
+      // the free daily row-write cap.
+      const legacyDelKey = `legacy_del:${today}`;
+      let deletedToday = (await storage.get<number>(legacyDelKey)) ?? 0;
+      const deletedStart = deletedToday;
+      let legacyDone = false;
+      let hitDailyBudget = false;
+      for (let pages = 0; pages < EXPIRE_PAGES; pages++) {
+        if (deletedToday >= LEGACY_DELETE_DAILY_LIMIT) {
+          hitDailyBudget = true;
+          break;
+        }
         const old = await storage.list<StoredLine>({ start: "line:", end: `line:${sortable(cutoff)}`, limit: PAGE });
         if (old.size === 0) {
-          done = true;
+          legacyDone = true;
           break;
         }
         const keys: string[] = [];
         for (const [key, line] of old) {
-          keys.push(key);
           const atMs = Date.parse(line.at);
-          for (const term of termsOf(line)) keys.push(termKey(term, atMs, line.install, line.log, line.id));
+          const lineKeys = [key, ...termsOf(line).map((term) => termKey(term, atMs, line.install, line.log, line.id))];
+          if (keys.length > 0 && deletedToday + keys.length + lineKeys.length > LEGACY_DELETE_DAILY_LIMIT) {
+            hitDailyBudget = true;
+            break;
+          }
+          keys.push(...lineKeys);
         }
-        await deleteAll(storage, keys);
+        if (keys.length > 0) {
+          await deleteAll(storage, keys);
+          deletedToday += keys.length;
+        }
+        if (hitDailyBudget) break;
       }
-      if (!done) {
-        // More to remove than one alarm should take; the rest a minute later.
+      if (deletedToday > deletedStart) await storage.put(legacyDelKey, deletedToday);
+      if (!legacyDone && !hitDailyBudget) {
+        // More legacy keys fit in today's budget; continue a minute later.
         await storage.setAlarm(now + 60_000);
         return;
       }
-      const today = new Date(now).toISOString().slice(0, 10);
+
       const oldBytes = [...(await storage.list<number>({ start: "bytes:", end: `bytes:${today}` })).keys()];
+      const oldLegacyDel = [...(await storage.list<number>({ start: "legacy_del:", end: `legacy_del:${today}` })).keys()];
       const idle = [...(await storage.list<InstallRecord>({ start: "install:", end: "install;" })).entries()]
         .filter(([, record]) => Date.parse(record.lastSeen) < cutoff)
         .map(([key]) => key);
-      await deleteAll(storage, [...oldBytes, ...idle]);
-      // An install record or a day's byte count needs a later alarm to
+      await deleteAll(storage, [...oldBytes, ...oldLegacyDel, ...idle]);
+      // An install record or a day's byte/delete count needs a later alarm to
       // remove it, even once its lines are gone. The pairing token stays and
       // needs none.
-      for (const prefix of ["line:", "install:", "bytes:"]) {
+      for (const prefix of ["batch:", "line:", "install:", "bytes:", "legacy_del:"]) {
         if ((await storage.list({ start: prefix, end: `${prefix.slice(0, -1)};`, limit: 1 })).size > 0) {
           await storage.setAlarm(nextDayStart(now));
           break;

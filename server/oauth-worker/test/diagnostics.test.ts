@@ -6,6 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createWorker, type Env } from "../src/index.ts";
 import { DAILY_BYTES_PER_INSTALL, DAILY_BYTES_TOTAL, termsOf, validUpload, type Line, type Upload } from "../src/diagnostics.ts";
+import { LEGACY_DELETE_DAILY_LIMIT, MAX_BATCH_BYTES } from "../src/objects.ts";
 import { attestEnv, b64, DIAGNOSTICS_READ, enc, makeAssertion, makeAttestation, makePki, PREVIEW, READ, RELEASE, TEAM, type Keys } from "./helpers.ts";
 
 const ORIGIN = "https://influx.bespokebits.dev";
@@ -270,7 +271,7 @@ test("the day's bytes count each character as stored, not as one unit", async ()
   assert.equal((await found(env)).lines.length, 0);
 });
 
-test("the alarm removes lines past 7 days with their terms, and idle installs", async () => {
+test("the alarm removes lines past 7 days, and keeps fresh lines", async () => {
   const { env, diagnostics } = await attestEnv();
   const paired = await token(env);
   const key = await registered(env);
@@ -284,15 +285,15 @@ test("the alarm removes lines past 7 days with their terms, and idle installs", 
   Date.now = () => realNow() + 2 * HOUR_MS;
   try {
     await diagnostics.fireAlarm("diagnostics");
+    const keys = [...storage.map.keys()];
+    assert.equal(keys.filter((name) => name.startsWith("batch:")).length, 1);
+    assert.equal(keys.filter((name) => name.startsWith("term:")).length, 0);
+    assert.deepEqual((await found(env)).lines.map((line) => line.id), [1]);
+    assert.deepEqual((await found(env, `?q=${encodeURIComponent(ADDRESS)}`)).lines.map((line) => line.id), [1]);
+    assert.notEqual(storage.alarm.at, null);
   } finally {
     Date.now = realNow;
   }
-  const keys = [...storage.map.keys()];
-  assert.equal(keys.filter((name) => name.startsWith("line:")).length, 1);
-  // Every term left names a line that is kept.
-  for (const name of keys.filter((each) => each.startsWith("term:"))) assert.ok(storage.map.has(storage.map.get(name) as string), name);
-  assert.equal(keys.filter((name) => name.startsWith("term:")).length, termsOf(fresh).length);
-  assert.notEqual(storage.alarm.at, null);
 });
 
 test("an install whose lines are gone is still removed once it has been idle 7 days", async () => {
@@ -308,7 +309,7 @@ test("an install whose lines are gone is still removed once it has been idle 7 d
     Date.now = () => realNow() + 2 * HOUR_MS;
     await diagnostics.fireAlarm("diagnostics");
     const kept = [...storage.map.keys()];
-    assert.equal(kept.filter((name) => name.startsWith("line:")).length, 0);
+    assert.equal(kept.filter((name) => name.startsWith("batch:")).length, 0);
     assert.ok(kept.includes(`install:${INSTALL}`));
     // The install record still needs an alarm to go.
     assert.notEqual(storage.alarm.at, null);
@@ -320,6 +321,172 @@ test("an install whose lines are gone is still removed once it has been idle 7 d
   // Only the pairing token is left, and no alarm comes for it.
   assert.deepEqual([...storage.map.keys()], ["pairing"]);
   assert.equal(storage.alarm.at, null);
+});
+
+test("uploads pack lines into bounded hourly batches with no per-term index writes", async () => {
+  const { env, diagnostics } = await attestEnv();
+  const paired = await token(env);
+  const key = await registered(env);
+  const storage = diagnostics.storage("diagnostics");
+  const baseHour = Math.floor((Date.now() - 2 * HOUR_MS) / HOUR_MS) * HOUR_MS;
+  const lines: Line[] = Array.from({ length: 120 }, (_, index) => ({
+    ...ROW,
+    id: index + 1,
+    mergeKey: `urn:uuid:${index}`,
+    at: new Date(baseHour + index * 1_000).toISOString(),
+  }));
+  storage.writes.length = 0;
+  const first = await worker.fetch(await uploadRequest(env, key, 1, { token: paired, upload: { ...UPLOAD, lines } }), env);
+  assert.equal(first.status, 200);
+  assert.deepEqual(await first.json(), { stored: 120, repeated: 0, skipped: 0 });
+  const batchKeys = [...storage.map.keys()].filter((name) => name.startsWith("batch:"));
+  assert.ok(batchKeys.length >= 1 && batchKeys.length <= 3, `expected 1-3 batches, got ${batchKeys.length}`);
+  assert.equal([...storage.map.keys()].filter((name) => name.startsWith("term:") || name.startsWith("line:")).length, 0);
+  // All 120 row lines (which previously wrote ~700 keys) take only a handful of KV writes.
+  assert.ok(storage.writes.length <= 10, `expected <= 10 writes, got ${storage.writes.length}`);
+
+  // Retrying the exact same upload writes no new batch keys and counts every line repeated.
+  storage.writes.length = 0;
+  const retry = await worker.fetch(await uploadRequest(env, key, 2, { token: paired, upload: { ...UPLOAD, lines } }), env);
+  assert.equal(retry.status, 200);
+  assert.deepEqual(await retry.json(), { stored: 0, repeated: 120, skipped: 0 });
+  assert.equal(storage.writes.filter(([name]) => name.startsWith("batch:")).length, 0);
+  assert.equal((await found(env, "?q=urn:uuid:119")).lines[0].id, 120);
+});
+
+test("batches split at MAX_BATCH_BYTES and stay searchable across chunks and installs", async () => {
+  const { env, diagnostics } = await attestEnv();
+  const paired = await token(env);
+  const key = await registered(env);
+  const otherInstall = "7B1E1F0A-2C3D-4E5F-8091-A2B3C4D5E6F7";
+  const baseHour = Math.floor((Date.now() - 2 * HOUR_MS) / HOUR_MS) * HOUR_MS;
+  // ~3,000 bytes per line x 90 lines > MAX_BATCH_BYTES, forcing multiple chunks inside one hour.
+  const largeLines: Line[] = Array.from({ length: 90 }, (_, index) => ({
+    ...JOURNAL,
+    id: index + 1,
+    at: new Date(baseHour + index * 2_000).toISOString(),
+    message: `line-${index}-` + "x".repeat(3_000),
+  }));
+  const otherLines: Line[] = [
+    { ...JOURNAL, id: 1, at: new Date(baseHour + 88 * 2_000 + 1_000).toISOString(), message: "interleaved-newest" },
+    { ...JOURNAL, id: 2, at: new Date(baseHour + 87 * 2_000 + 1_000).toISOString(), message: "interleaved-second" },
+  ];
+  assert.equal((await worker.fetch(await uploadRequest(env, key, 1, { token: paired, upload: { ...UPLOAD, lines: largeLines } }), env)).status, 200);
+  assert.equal((await worker.fetch(await uploadRequest(env, key, 2, { token: paired, upload: { ...UPLOAD, install: otherInstall, lines: otherLines } }), env)).status, 200);
+
+  const storage = diagnostics.storage("diagnostics");
+  const installBatches = [...storage.map.keys()].filter((name) => name.startsWith("batch:") && name.includes(INSTALL));
+  assert.ok(installBatches.length >= 2, `expected >= 2 chunks for > ${MAX_BATCH_BYTES} bytes, got ${installBatches.length}`);
+
+  // Newest-first ordering interleaves both installs accurately even when limited.
+  const top = await found(env, "?limit=4");
+  assert.deepEqual(
+    top.lines.map((line) => [line.install, line.id]),
+    [
+      [INSTALL, 90],
+      [otherInstall, 1],
+      [INSTALL, 89],
+      [otherInstall, 2],
+    ],
+  );
+  assert.equal((await found(env, `?install=${otherInstall}`)).lines.length, 2);
+});
+
+test("the alarm trims a batch straddling the 7-day cutoff inside the same hour", async () => {
+  const { env, diagnostics } = await attestEnv();
+  const paired = await token(env);
+  const key = await registered(env);
+  const hourStart = Math.floor((Date.now() - 7 * 24 * HOUR_MS + 30 * 60 * 1000) / HOUR_MS) * HOUR_MS;
+  const expiring = { ...JOURNAL, id: 1, at: new Date(hourStart + 5 * 60 * 1000).toISOString() };
+  const surviving = { ...JOURNAL, id: 2, at: new Date(hourStart + 55 * 60 * 1000).toISOString() };
+  assert.equal((await worker.fetch(await uploadRequest(env, key, 1, { token: paired, upload: { ...UPLOAD, lines: [expiring, surviving] } }), env)).status, 200);
+
+  const storage = diagnostics.storage("diagnostics");
+  assert.equal([...storage.map.keys()].filter((name) => name.startsWith("batch:")).length, 1);
+
+  const realNow = Date.now;
+  // Cutoff sits at hourStart + 30m: expiring is past 7 days, surviving is not.
+  Date.now = () => hourStart + 30 * 60 * 1000 + 7 * 24 * HOUR_MS;
+  try {
+    await diagnostics.fireAlarm("diagnostics");
+    const result = await found(env, `?since=${encodeURIComponent(new Date(hourStart).toISOString())}`);
+    assert.deepEqual(result.lines.map((line) => line.id), [2]);
+  } finally {
+    Date.now = realNow;
+  }
+});
+
+test("legacy line and term keys stay searchable, deduplicated, and expire under the daily delete cap", async () => {
+  const { env, diagnostics } = await attestEnv();
+  const paired = await token(env);
+  const key = await registered(env);
+  const storage = diagnostics.storage("diagnostics");
+
+  // Seed legacy per-line and per-term keys as written before batching.
+  const legacyFreshAt = Date.now() - 90 * 60 * 1000;
+  const legacyFresh: Line & { install: string; receivedAt: string } = {
+    ...ROW,
+    id: 41,
+    mergeKey: "urn:uuid:legacy-fresh",
+    at: new Date(legacyFreshAt).toISOString(),
+    install: INSTALL,
+    receivedAt: new Date(legacyFreshAt).toISOString(),
+  };
+  const legacyFreshKey = `line:${String(legacyFreshAt).padStart(14, "0")}:${INSTALL}:row:${String(41).padStart(12, "0")}`;
+  await storage.put(legacyFreshKey, legacyFresh);
+  for (const term of termsOf(legacyFresh)) {
+    await storage.put(`term:${encodeURIComponent(term)}:${String(legacyFreshAt).padStart(14, "0")}:${INSTALL}:row:${String(41).padStart(12, "0")}`, legacyFreshKey);
+  }
+
+  // Two expired legacy lines, with today's delete counter near the daily limit.
+  const oldAt = Date.now() - 8 * 24 * HOUR_MS;
+  const oldKeys: string[] = [];
+  for (const id of [1, 2]) {
+    const expired: Line & { install: string; receivedAt: string } = {
+      ...ROW,
+      id,
+      mergeKey: `urn:uuid:legacy-old-${id}`,
+      at: new Date(oldAt + id * 1_000).toISOString(),
+      install: INSTALL,
+      receivedAt: new Date(oldAt + id * 1_000).toISOString(),
+    };
+    const lKey = `line:${String(oldAt + id * 1_000).padStart(14, "0")}:${INSTALL}:row:${String(id).padStart(12, "0")}`;
+    oldKeys.push(lKey);
+    await storage.put(lKey, expired);
+    for (const term of termsOf(expired)) {
+      await storage.put(`term:${encodeURIComponent(term)}:${String(oldAt + id * 1_000).padStart(14, "0")}:${INSTALL}:row:${String(id).padStart(12, "0")}`, lKey);
+    }
+  }
+
+  // Upload a newer batched line plus a duplicate of the legacy line.
+  const newerRow: Line = { ...ROW, id: 42, mergeKey: "urn:uuid:batched-new", at: ago(30 * 60 * 1000) };
+  const duplicateLegacy: Line = { ...ROW, id: 41, mergeKey: "urn:uuid:legacy-fresh", at: new Date(legacyFreshAt).toISOString() };
+  const up = await worker.fetch(await uploadRequest(env, key, 1, { token: paired, upload: { ...UPLOAD, lines: [duplicateLegacy, newerRow] } }), env);
+  assert.equal(up.status, 200);
+  assert.deepEqual(await up.json(), { stored: 1, repeated: 1, skipped: 0 });
+
+  // Search returns both batched and legacy lines newest-first, by term too.
+  assert.deepEqual((await found(env)).lines.map((line) => line.id), [42, 41]);
+  assert.deepEqual((await found(env, `?q=${encodeURIComponent(ADDRESS)}`)).lines.map((line) => line.id), [42, 41]);
+
+  // Leave room for only one expired legacy line in today's delete cap.
+  const today = new Date().toISOString().slice(0, 10);
+  const perLineKeys = 1 + termsOf(ROW).length;
+  await storage.put(`legacy_del:${today}`, LEGACY_DELETE_DAILY_LIMIT - perLineKeys);
+  await diagnostics.fireAlarm("diagnostics");
+  assert.equal(oldKeys.filter((name) => storage.map.has(name)).length, 1, "second expired legacy line waits for the next UTC day");
+  assert.ok(storage.alarm.at !== null && storage.alarm.at > Date.now() + 60_000, "next alarm waits for next UTC day");
+
+  // Next UTC day finishes deleting the second expired legacy line and cleans up yesterday's counter.
+  const realNow = Date.now;
+  Date.now = () => realNow() + 25 * HOUR_MS;
+  try {
+    await diagnostics.fireAlarm("diagnostics");
+  } finally {
+    Date.now = realNow;
+  }
+  assert.equal(oldKeys.filter((name) => storage.map.has(name)).length, 0);
+  assert.equal(storage.map.has(`legacy_del:${today}`), false);
 });
 
 // Pairing by claim: an install names its iCloud account, and the key
