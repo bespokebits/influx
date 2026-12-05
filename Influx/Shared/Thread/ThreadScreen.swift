@@ -1,6 +1,7 @@
 // A post's thread: the posts it answers above it, then the post, then the
 // replies, indented by depth. Opened from the "Replying to" chip or by
-// tapping a post; it is fetched when it opens and never stored. It is an
+// tapping a post; it is fetched when it opens and never stored. A post with
+// no thread to open shows on its own, from the store, the same way. It is an
 // ordinary SwiftUI list: threads are short, so the timeline's bitmap rows
 // aren't needed here.
 import SwiftUI
@@ -13,6 +14,8 @@ enum ReaderDestination: Hashable {
     case article(ArticleDestination)
     case quote(Item.Quote)
     case thread(Item)
+    /// A post with no thread to open, on its own.
+    case post(Item)
 }
 
 struct ReaderSheet: View {
@@ -42,6 +45,7 @@ struct ReaderSheet: View {
         switch destination {
         case .article(let article): ArticlePage(page: article, library: interactions.articles)
         case .thread(let post): ThreadPage(post: post, interactions: interactions)
+        case .post(let post): ThreadPage(post: post, interactions: interactions, alone: true)
         case .quote(let quote):
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -69,6 +73,8 @@ struct ReaderSheet: View {
 private struct ThreadPage: View {
     let post: Item
     let interactions: RowInteractions
+    /// The post has no thread to fetch: it shows on its own.
+    var alone = false
     @State private var thread: PostThread?
     @State private var failure: String?
     /// The latest state of each post the reader acted on here.
@@ -100,7 +106,9 @@ private struct ThreadPage: View {
                         if let note = thread.missingNote(at: .replies) { ThreadMissingNoteView(note: note, wholeThread: thread.wholeThread) }
                     } else {
                         entry(for: post, depth: 0, isFocus: true).id("focus")
-                        if let failure {
+                        if alone {
+                            EmptyView()
+                        } else if let failure {
                             Text(failure)
                                 .font(.callout)
                                 .foregroundStyle(Color.paint(Broadsheet.ink2))
@@ -119,7 +127,7 @@ private struct ThreadPage: View {
             .onChange(of: thread?.ancestors.count) { scroller.scrollTo("focus", anchor: .top) }
         }
         .background(Color.paint(Broadsheet.paper))
-        .navigationTitle("Thread")
+        .navigationTitle(alone ? "Post" : "Thread")
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
@@ -230,6 +238,7 @@ private struct ThreadPage: View {
 
     private func load(refresh: Bool = false) async {
         await findOwnBookmarks(of: [post])
+        guard !alone else { return }
         guard thread == nil || refresh, let connector = interactions.connector(forSource: post.sourceID) else {
             if thread == nil { failure = "Sign in to this account on this device to see the thread." }
             return

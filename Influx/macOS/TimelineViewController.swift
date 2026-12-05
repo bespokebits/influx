@@ -335,7 +335,9 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     private func perform(_ hit: RowHit) {
         switch hit {
         case .action(.thread, let row), .thread(let row):
-            openThread(row)
+            openPost(row, withThread: true)
+        case .post(let row):
+            openPost(row, withThread: false)
         case .action(let action, let row):
             guard let toggle = action.toggle else { return }
             Task {
@@ -358,14 +360,15 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
         presentSheet(ReaderSheet(root: destination, interactions: interactions) { [weak self] in self?.closeSheet() })
     }
 
-    private func openThread(_ row: TimelineRow) {
+    /// The row's post in the Reader: with its thread, or on its own.
+    private func openPost(_ row: TimelineRow, withThread: Bool) {
         Task { [weak self] in
             guard let self else { return }
             guard let post = await interactions.threadPost(for: row) else {
                 showNotice("This post is no longer on this device.")
                 return
             }
-            openReader(.thread(post))
+            openReader(withThread ? .thread(post) : .post(post))
         }
     }
 
@@ -432,7 +435,7 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
                 NSWorkspace.shared.open(url)
             }
         case .openThread:
-            openThread(row)
+            openPost(row, withThread: true)
         case .openAuthor:
             if let url = RowText.profileURL(row) { NSWorkspace.shared.open(url) }
         case .bookmark:

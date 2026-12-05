@@ -122,7 +122,7 @@ struct ReaderExternalLinks: View {
     var body: some View {
         HStack(spacing: 18) {
             if bluesky { Link("Open in Bluesky ↗", destination: url) }
-            Button("Open in Safari ↗", action: openWebsite)
+            Button("Open in Web ↗", action: openWebsite)
                 .buttonStyle(.plain)
         }
         .font(.callout.weight(.medium))

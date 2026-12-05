@@ -77,20 +77,28 @@ import InfluxKit
         }
     }
 
-    /// A Sammy feed's posts have no thread to open: the rest of the post
-    /// opens its own page, and the reply chip and thread icon do nothing.
-    @Test func aPostWithoutAThreadOpensItsOriginal() async throws {
+    /// A post with no thread to open (a rich post that names none) opens on
+    /// its own in the Reader; the reply chip and thread icon do nothing, and
+    /// its original still opens outside the app.
+    @Test func aPostWithoutAThreadOpensOnItsOwnInTheReader() async throws {
         let row = try await row(post(replyTo: "@bo@example.social"), source: .sammyFeed)
         #expect(!row.hasThread)
         #expect(!RowAction.available(for: row).contains(.thread))
         let geometry = RowLayout.geometry(for: row, in: environment)
-        guard case .link(let url) = hit(CGPoint(x: geometry.body.midX, y: geometry.body.midY), row) else {
-            Issue.record("body tap didn't open the original")
+        guard case .post(let opened) = hit(CGPoint(x: geometry.body.midX, y: geometry.body.midY), row) else {
+            Issue.record("body tap didn't open the post in the Reader")
+            return
+        }
+        #expect(opened.id == row.id)
+        let chip = try #require(geometry.context)
+        #expect(hit(CGPoint(x: chip.midX, y: chip.midY), row) == nil, "the reply chip opened something")
+        let names = RowHit.accessibilityActions(for: row).map(\.name)
+        #expect(names.contains("Open post") && !names.contains("Open thread"))
+        guard case .link(let url) = ItemMenu.original(of: row) else {
+            Issue.record("the original no longer opens outside the app")
             return
         }
         #expect(url.absoluteString == "https://example.social/@ana/1")
-        let chip = try #require(geometry.context)
-        #expect(hit(CGPoint(x: chip.midX, y: chip.midY), row) == nil, "the reply chip opened something")
     }
 
     @Test func aRichPostWithAThreadOpensTheReader() async throws {
@@ -192,7 +200,7 @@ import InfluxKit
 
     /// A rich post's media is references, not URLs: each is laid out at its
     /// own size, an image opens the viewer, a video or GIF plays on a tap,
-    /// and the text still opens the post's own page.
+    /// and the text opens the post in the Reader.
     @Test func aRichPostsMediaOpensAndPlaysFromItsReferences() async throws {
         let base = "sammy-media:abc@example.com/feed-1/"
         var item = post(viewer: nil)
@@ -214,11 +222,10 @@ import InfluxKit
             }
         }
         #expect(hits == ["image \(base)i", "play \(base)v", "play \(base)g"])
-        guard case .link(let url) = hit(CGPoint(x: geometry.body.midX, y: geometry.body.midY), row) else {
-            Issue.record("the text didn't open the original")
+        guard case .post = hit(CGPoint(x: geometry.body.midX, y: geometry.body.midY), row) else {
+            Issue.record("the text didn't open the post in the Reader")
             return
         }
-        #expect(url.absoluteString == "https://example.social/@ana/1")
         // Anything that isn't a reference or https still doesn't play.
         #expect(!VideoPlayback.canPlay(Item.Media(kind: .video, url: "sammy-media:not-one", width: 1, height: 1)!))
     }

@@ -10,6 +10,9 @@ enum RowHit {
     /// The "Replying to" chip, or the rest of a post: its thread, where
     /// its service has threads.
     case thread(TimelineRow)
+    /// The rest of a post with no thread to open: the post on its own in
+    /// the Reader, with its media, bookmark and a way to its original.
+    case post(TimelineRow)
     /// A video or gif tile the system player can play.
     case video(Item.Media)
     case image(Item.Media)
@@ -58,7 +61,7 @@ enum RowHit {
     static func opening(_ row: TimelineRow) -> RowHit? {
         switch row.kind {
         case .post:
-            return row.hasThread ? .thread(row) : originalLink(row)
+            return row.hasThread ? .thread(row) : .post(row)
         case .article:
             return .article(row, ItemMenu.originalURL(row))
         }
@@ -75,10 +78,6 @@ enum RowHit {
         return quote.url.flatMap(URL.init(string:)).map { .link($0) }
     }
 
-    private static func originalLink(_ row: TimelineRow) -> RowHit? {
-        ItemMenu.originalURL(row).map { .link($0) }
-    }
-
     /// The row's actions as VoiceOver lists them.
     static func accessibilityActions(for row: TimelineRow) -> [(name: String, hit: RowHit)] {
         var actions: [(name: String, hit: RowHit)] = []
@@ -90,6 +89,8 @@ enum RowHit {
             // A rich post's icons are only its bookmark, but it may have a
             // thread.
             actions.append(("Open thread", .thread(row)))
+        } else if row.kind == .post, !row.hasThread {
+            actions.append(("Open post", .post(row)))
         }
         if let card = row.linkCard, let hit = cardHit(card, row: row) {
             actions.append(("Open link: \(card.title)", hit))
