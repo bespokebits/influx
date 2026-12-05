@@ -29,6 +29,21 @@ InfluxKit/Tests/InfluxKitTests/MediaTests.swift | private-ipv4 | 10[.]0[.]0[.]1
 InfluxKit/Tests/InfluxKitTests/MediaTests.swift | private-ipv4 | 192[.]168[.]1[.]1
 InfluxKit/Tests/InfluxKitTests/SammyDirectMediaTests.swift | private-network-name | nas[.]local
 
+# The feed address rule and the sync server's address guard: private names
+# and addresses, and the cloud metadata address, are the inputs they must
+# refuse (influx-dev#385).
+InfluxKit/Tests/InfluxKitTests/SyncServiceFeedAddressTests.swift | private-network-name | nas[.]local
+InfluxKit/Tests/InfluxKitTests/SyncServiceFeedAddressTests.swift | private-network-name | router[.]home[.]arpa
+InfluxKit/Tests/InfluxKitTests/SyncServiceFeedAddressTests.swift | private-ipv4 | 10[.]0[.]0[.]1
+InfluxKit/Tests/InfluxKitTests/SyncServiceFeedAddressTests.swift | ipv6-ula | fd00[:]ec2[:][:]254
+server/sync-server/Tests/InfluxSyncServerTests/AddressGuardTests.swift | private-network-name | instance-data[.]internal
+server/sync-server/Tests/InfluxSyncServerTests/AddressGuardTests.swift | private-network-name | nas[.]local
+server/sync-server/Tests/InfluxSyncServerTests/AddressGuardTests.swift | private-ipv4 | 10[.]0[.]0[.]1
+server/sync-server/Tests/InfluxSyncServerTests/AddressGuardTests.swift | private-ipv4 | 100[.]64[.]0[.]1
+server/sync-server/Tests/InfluxSyncServerTests/AddressGuardTests.swift | ipv6-ula | fd00[:]ec2[:][:]254
+server/sync-server/Tests/InfluxSyncServerTests/FeedAPITests.swift | private-network-name | nas[.]local
+server/sync-server/Tests/InfluxSyncServerTests/FeedAPITests.swift | private-ipv4 | 192[.]168[.]1[.]2
+
 # Placeholder Mastodon handles (user@instance), not email addresses.
 InfluxKit/Sources/InfluxKit/Mastodon/MastodonOAuth.swift | email-address | me[@]mastodon[.]social
 InfluxKit/Sources/InfluxKit/Mastodon/MastodonSignIn.swift | email-address | me[@]mastodon[.]social
