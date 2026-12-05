@@ -59,6 +59,11 @@ The answer holds the device's session and the reader it belongs to:
 
 The answer is 204 with no body. A feed the list no longer names stops being served to this reader.
 
+- **At most 500 feeds.** A longer list is refused whole with `too_large` (413), and so is a body over 2 MiB.
+- **Each address is at most 2,048 bytes** of UTF-8. A longer one, or one that isn't an `http` or `https` address with a host, refuses the whole list with `bad_request` (400), and nothing changes.
+- **The server fetches only feeds at a public name**: no user or password in the address, the scheme's own port, and a host that is a dotted public name, not an IP address in any spelling and not a local name (`localhost`, `.local`, `.internal`, `.home.arpa` and the like). A well-formed address the server doesn't fetch is left out and the rest of the list is taken; the device goes on fetching that feed itself. A device can tell which these are before it sends the list: `SyncServiceFeedAddress.normalized` in InfluxKit applies the same rule.
+- **Each address is kept in one form**, the one a device keeps for a new subscription: https, scheme and host in lower case, no fragment, `/` for an empty path, and neither a final dot on the host nor the scheme's own port. `http://Example.com:80/feed.xml` becomes `https://example.com/feed.xml`. Articles name their feed in this form.
+
 **`GET /v1/articles?after=<cursor>&limit=<n>`** reads the articles of the reader's feeds that the server stored after `cursor`, oldest first. Without `after`, it reads from the start. `limit` caps how many come back; the server may send fewer.
 
 ```json
@@ -91,8 +96,11 @@ The answer is 204 with no body. A feed the list no longer names stops being serv
 }
 ```
 
-- `next` is the cursor for the next request. Cursors are opaque: the app only ever sends one back as `after`. When nothing newer is stored, `articles` is empty and `next` is the cursor the request sent.
-- `feed` is the feed's address. It names the source the article is shown under.
+- `next` is the cursor for the next request. Cursors are opaque: the app only ever sends one back as `after`. When nothing newer is stored, `articles` is empty and `next` is the cursor the request sent. A cursor the server didn't write is `bad_request` (400).
+- `limit` is 100 when the request gives none, and at most 500: a larger one reads 500 articles. A limit below 1 is `bad_request` (400).
+- `feed` is the feed's address, in the form the server keeps it (see `PUT /v1/feeds`). It names the source the article is shown under.
+- **Kept 30 days.** The server keeps an article for 30 days after its `arrivedAt`, and a feed nobody follows for 7 days.
+- **A feed added later.** When a reader starts to follow a feed the server already holds for someone else, the articles the server keeps for it come after the reader's cursor, once on each device, at their own `arrivedAt`. A feed followed, dropped and followed again sends them again; a device already has them by merge key.
 - `arrivedAt` is the article's **position**: the time the server first stored it. Every device places the article there. The articles of a feed's first fetch keep their own time instead (their publish date, never later than the fetch), so adding a feed doesn't put its whole history at the bottom.
 - `item` is InfluxKit's `Item` as the server's feed reader made it: its merge key, its dates and its media with their pixel sizes. Its JSON is `Item`'s own coding, so `remoteID`, `kind`, `mergeKey`, `authorName`, `authorHandle`, `body`, `publishedAt`, `fetchedAt`, `sortDate`, `media`, `links` and `onlyInBookmarks` are always present, and an optional member is left out rather than sent as `null`. The server leaves out `id` and sets `sourceID` to the feed's address; a device files the item under its own source for that feed.
 - The server holds no reading position and no read state. Those stay with the reader's devices and their iCloud data.
@@ -115,7 +123,9 @@ data: {"feed":"https://example.com/feed.xml"}
 ```
 
 - `ready` comes once, when the stream is subscribed. The server doesn't replay what happened while a device had no stream, so the device reads after its cursor on every `ready`.
-- `feed.changed` names a feed of the reader that gained articles.
+- `feed.changed` names a feed of the reader that gained articles, or one a device of the reader just started to follow.
+- A keepalive comes at least every 30 seconds.
+- A reader can hold 4 streams at once. Another is refused with `rate_limited` (429) and `Retry-After`.
 - A line starting with `:` is a keepalive. Unknown events and unknown members of an event's data are ignored.
 
 ## Not yet

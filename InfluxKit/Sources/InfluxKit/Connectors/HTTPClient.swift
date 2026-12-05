@@ -337,14 +337,15 @@ final class FeedLoader: NSObject, URLSessionDataDelegate, @unchecked Sendable {
 
 /// The redirects of one feed fetch. The real session's delegate and the
 /// tests' client both ask it, so its rules are tested where there is no
-/// network.
-struct FeedRedirects: Sendable {
+/// network. Public so a client of another platform (the sync server's)
+/// follows a feed's redirects by the same rules.
+public struct FeedRedirects: Sendable {
     private let allowed: @Sendable (URL, URL) async throws -> Bool
     /// Where the permanent redirects that began the chain lead.
-    private(set) var movedTo: URL?
+    public private(set) var movedTo: URL?
     private var stillPermanent = true
 
-    init(allowed: @escaping @Sendable (_ from: URL, _ to: URL) async throws -> Bool) {
+    public init(allowed: @escaping @Sendable (_ from: URL, _ to: URL) async throws -> Bool) {
         self.allowed = allowed
     }
 
@@ -354,7 +355,7 @@ struct FeedRedirects: Sendable {
     /// request that goes on to another origin leaves its validators
     /// behind: `If-None-Match` and `If-Modified-Since` repeat what the
     /// first server said, and are no other server's to see.
-    mutating func next(after response: HTTPURLResponse, proposed: URLRequest) async throws -> URLRequest? {
+    public mutating func next(after response: HTTPURLResponse, proposed: URLRequest) async throws -> URLRequest? {
         guard let from = response.url, let named = proposed.url else { return nil }
         let to = HTTPRedirects.upgraded(named) ?? named
         guard try await allowed(from, to) else { return nil }

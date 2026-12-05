@@ -7,13 +7,14 @@ import Glibc
 
 /// Whether an address is on the public internet. Lookups are started by
 /// whatever links a post contains, so they must never reach the reader's
-/// own device or network.
-enum PublicAddress {
+/// own device or network. Public so the sync server judges the addresses it
+/// fetches by the same table (its `AddressGuard`).
+public enum PublicAddress {
     /// A host name that could be public: dotted, plain ASCII, ending in an
     /// alphabetic top-level label, and not a reserved local name. IP
     /// literals in any spelling fail this, since their last label is
     /// numeric or they contain a colon.
-    static func isPublicName(_ host: String) -> Bool {
+    public static func isPublicName(_ host: String) -> Bool {
         let name = (host.hasSuffix(".") ? String(host.dropLast()) : host).lowercased()
         guard name.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" || $0 == ".") }) else { return false }
         let labels = name.split(separator: ".", omittingEmptySubsequences: false)
@@ -27,7 +28,7 @@ enum PublicAddress {
     /// Whether a resolved IPv4 (4 bytes) or IPv6 (16 bytes) address is
     /// public: not loopback, private, link-local, shared, multicast or
     /// otherwise reserved.
-    static func isPublic(_ address: [UInt8]) -> Bool {
+    public static func isPublic(_ address: [UInt8]) -> Bool {
         switch address.count {
         case 4:
             return isPublicV4(address)
@@ -104,7 +105,7 @@ enum PublicAddress {
 
     /// The addresses `host` resolves to, or nil when it doesn't resolve.
     /// Blocks while it waits for DNS.
-    static func addresses(of host: String) -> [[UInt8]]? {
+    public static func addresses(of host: String) -> [[UInt8]]? {
         var hints = addrinfo()
         hints.ai_family = AF_UNSPEC
         var result: UnsafeMutablePointer<addrinfo>?
