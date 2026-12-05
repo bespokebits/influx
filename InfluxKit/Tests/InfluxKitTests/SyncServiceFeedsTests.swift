@@ -1,0 +1,958 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+import GRDB
+import Testing
+@testable import InfluxKit
+
+// The reader's feeds read from Influx Sync (ADR 0045): the client against
+// the contract's files, the change stream, where each served article goes,
+// the switch, and the read's cursor and feed list.
+
+/// The device session the tests hand out, and what the server refused.
+final class FakeSyncSessions: SyncServiceSessionProvider, @unchecked Sendable {
+    static let session = SyncServiceSession(token: "session-0123456789", readerID: "reader-0001")
+    private let lock = NSLock()
+    private var current: SyncServiceSession?
+    private var _refused: [SyncServiceSession] = []
+
+    init(_ session: SyncServiceSession? = FakeSyncSessions.session) {
+        current = session
+    }
+
+    var refusals: [SyncServiceSession] { lock.withLock { _refused } }
+    func set(_ session: SyncServiceSession?) { lock.withLock { current = session } }
+
+    func session() async -> SyncServiceSession? { lock.withLock { current } }
+
+    func refused(_ session: SyncServiceSession) async {
+        lock.withLock {
+            _refused.append(session)
+            if current == session { current = nil }
+        }
+    }
+}
+
+/// A server that keeps the contract: the articles in the order it stored
+/// them, read after a cursor (`seq:<n>`), and the feed list each `PUT`
+/// sent.
+final class FakeSyncServer: @unchecked Sendable {
+    static let origin = URL(string: "https://sync.example.com")!
+    private let lock = NSLock()
+    private var articles: [Served] = []
+    private var _puts: [[String]] = []
+    private var _gets: [String?] = []
+    private var _failAfterGets: Int?
+
+    var puts: [[String]] { lock.withLock { _puts } }
+    /// The `after` of each `GET /v1/articles`, nil for none.
+    var gets: [String?] { lock.withLock { _gets } }
+    /// Answers every `GET /v1/articles` after this many with a 500.
+    func fail(afterGets count: Int?) { lock.withLock { _failAfterGets = count } }
+    func store(_ served: [Served]) { lock.withLock { articles += served } }
+
+    var http: FakeHTTPClient {
+        FakeHTTPClient { [self] request in try answer(request) }
+    }
+
+    private func answer(_ request: URLRequest) throws -> FakeHTTPClient.Response {
+        guard request.value(forHTTPHeaderField: "Authorization") == "Bearer \(FakeSyncSessions.session.token)" else {
+            return .init(status: 401, text: #"{"error":"unauthorized"}"#)
+        }
+        let components = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
+        switch (request.httpMethod ?? "GET", components.path) {
+        case ("PUT", SyncServiceContract.Path.feeds):
+            let list = try SyncServiceCoding.decoder().decode(FeedList.self, from: request.httpBody ?? Data())
+            lock.withLock { _puts.append(list.feeds) }
+            return .init(status: 204)
+        case ("GET", SyncServiceContract.Path.articles):
+            let after = components.queryItems?.first { $0.name == "after" }?.value
+            let limit = components.queryItems?.first { $0.name == "limit" }?.value.flatMap(Int.init) ?? 100
+            return try lock.withLock {
+                _gets.append(after)
+                if let fail = _failAfterGets, _gets.count > fail { return .init(status: 500, text: #"{"error":"server_error"}"#) }
+                let start = after.flatMap { Int($0.dropFirst("seq:".count)) } ?? 0
+                let page = Array(articles.dropFirst(start).prefix(limit))
+                let next = page.isEmpty ? (after ?? "seq:0") : "seq:\(start + page.count)"
+                return .init(status: 200, headers: ["Content-Type": "application/json"],
+                             body: try SyncServiceCoding.encoder().encode(ArticlePage(articles: page, next: next)))
+            }
+        default:
+            return .init(status: 404, text: #"{"error":"not_found"}"#)
+        }
+    }
+}
+
+/// The feeds, articles and stores the tests use.
+private enum Rig {
+    static let t0 = Date(timeIntervalSince1970: 1_793_000_000)
+    static let feedURL = "https://example.com/feed.xml"
+    static let otherURL = "https://example.org/atom.xml"
+    static let feed = Source(id: "rss:" + feedURL, kind: .rss, title: "Example", url: feedURL, colorIndex: 0)
+    static let other = Source(id: "rss:" + otherURL, kind: .rss, title: "Other", url: otherURL, colorIndex: 2)
+    static let social = Source(id: "social", kind: .mastodonHome, title: "Social", colorIndex: 1)
+    static let key = "test reader"
+
+    /// An article as a feed's own fetch makes it, in `sourceID`.
+    static func article(_ name: String, published: Date, fetched: Date? = nil, sourceID: String = feed.id,
+                        site: String = "https://example.com") -> Item {
+        Item(sourceID: sourceID, remoteID: "\(site)/\(name)", kind: .article, mergeKey: "\(site)/\(name)",
+             authorName: "Example", authorHandle: "example.com", title: name, body: name, url: "\(site)/\(name)",
+             publishedAt: published, fetchedAt: fetched ?? published)
+    }
+
+    /// The same article as the server serves it: filed under the feed's
+    /// address, first stored at `arrived`.
+    static func served(_ name: String, published: Date, arrived: Date, feed address: String = feedURL) -> Served {
+        let site = address == feedURL ? "https://example.com" : "https://example.org"
+        return Served(item: article(name, published: published, fetched: arrived, sourceID: address, site: site),
+                      feed: address, arrivedAt: arrived)
+    }
+
+    static func post(_ id: String, at date: Date) -> Item {
+        Item(sourceID: social.id, remoteID: id, kind: .post, mergeKey: "social/\(id)", authorName: "Friend",
+             authorHandle: "@friend", body: id, publishedAt: date, fetchedAt: date)
+    }
+
+    static func store(_ sources: [Source] = [feed, social]) async throws -> InfluxStore {
+        let store = try InfluxStore.inMemory()
+        try await store.save(sources: sources)
+        return store
+    }
+
+    /// A fetch of the device's own: one page of `source`.
+    static func fetch(_ store: InfluxStore, _ source: Source, _ items: [Item], at now: Date) async throws {
+        let state = try await store.fetchState(sourceID: source.id)
+        let request = FetchRequest(direction: .newer, cursor: state?.newerCursor, notBefore: now.addingTimeInterval(-30 * 86_400), now: now)
+        let page = FetchedPage(items: items, newer: Cursor(rawValue: "n\(now.timeIntervalSince1970)"), older: nil)
+        _ = try await store.record(page, for: request, sourceID: source.id)
+    }
+
+    /// Stores a page the server served, as a read does.
+    @discardableResult
+    static func serve(_ store: InfluxStore, _ articles: [Served], at now: Date, after cursor: String? = nil, next: String = "next")
+        async throws -> Int? {
+        try await Refresher(store: store).recordServed(ArticlePage(articles: articles, next: next), after: cursor, key: key, now: now)
+    }
+
+    static func row(_ store: InfluxStore, _ body: String) async throws -> TimelineRow {
+        try #require(try await store.rows().first { $0.body == body })
+    }
+
+    static func events(_ store: InfluxStore) async throws -> [RowEvent] {
+        try await store.writer.read { db in try RowEvent.order(Column("id")).fetchAll(db) }
+    }
+
+    /// How many row positions wait to go to iCloud.
+    static func offers(_ store: InfluxStore) async throws -> Int {
+        try await store.writer.read { db in try SyncRecordState.fetchAll(db).filter { $0.type == .timelinePosition }.count }
+    }
+
+    static func feeds(_ store: InfluxStore, server: FakeSyncServer, sessions: FakeSyncSessions = FakeSyncSessions(),
+                      pageLimit: Int = 200, freshFor: TimeInterval = 30) -> SyncServiceFeeds {
+        let client = SyncServiceClient(server: FakeSyncServer.origin, sessions: sessions, http: server.http)
+        return SyncServiceFeeds(store: store, client: client, pageLimit: pageLimit, freshFor: freshFor, now: { t0 + 3_600 })
+    }
+}
+
+/// Polls `condition` until it holds, for at most two seconds.
+private func eventually(_ condition: () async throws -> Bool) async throws {
+    for _ in 0..<400 {
+        if try await condition() { return }
+        try await Task.sleep(for: .milliseconds(5))
+    }
+    Issue.record("timed out")
+}
+
+// MARK: - The client
+
+@Suite struct SyncServiceClientRequests {
+    static func fixture(_ name: String) throws -> Data {
+        let url = try #require(Bundle.module.url(forResource: name, withExtension: nil, subdirectory: "Fixtures/SyncContract"))
+        return try Data(contentsOf: url)
+    }
+
+    static func client(_ http: any HTTPClient, sessions: FakeSyncSessions = FakeSyncSessions()) -> SyncServiceClient {
+        SyncServiceClient(server: FakeSyncServer.origin, sessions: sessions, http: http, now: { Rig.t0 })
+    }
+
+    @Test func readsAPageAfterACursorWithTheSession() async throws {
+        let body = try Self.fixture("article-page.json")
+        let http = FakeHTTPClient { _ in .init(status: 200, headers: ["Content-Type": "application/json"], body: body) }
+        let page = try await Self.client(http).articles(after: "c2VxOjQx", limit: 50)
+        #expect(page == (try SyncServiceCoding.decoder().decode(ArticlePage.self, from: body)))
+        #expect(page.articles.count == 2)
+        let request = try #require(http.requests.first)
+        #expect(request.httpMethod == nil || request.httpMethod == "GET")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer session-0123456789")
+        let sent = try #require(request.url)
+        let components = try #require(URLComponents(url: sent, resolvingAgainstBaseURL: false))
+        #expect(components.host == "sync.example.com")
+        #expect(components.path == "/v1/articles")
+        #expect(components.queryItems == [URLQueryItem(name: "after", value: "c2VxOjQx"), URLQueryItem(name: "limit", value: "50")])
+
+        // From the start, there is no cursor to send.
+        _ = try await Self.client(http).articles(after: nil)
+        let first = try #require(http.requests.last?.url)
+        #expect(URLComponents(url: first, resolvingAgainstBaseURL: false)?.queryItems?.map(\.name) == ["limit"])
+    }
+
+    @Test func membersItDoesNotKnowAreIgnored() async throws {
+        var object = try #require(try JSONSerialization.jsonObject(with: Self.fixture("article-page.json")) as? [String: Any])
+        var articles = try #require(object["articles"] as? [[String: Any]])
+        articles[0]["rank"] = 3
+        var item = try #require(articles[0]["item"] as? [String: Any])
+        item["laterMember"] = ["a": 1]
+        articles[0]["item"] = item
+        object["articles"] = articles
+        object["total"] = 99
+        let body = try JSONSerialization.data(withJSONObject: object)
+        let http = FakeHTTPClient { _ in .init(status: 200, body: body) }
+        let page = try await Self.client(http).articles(after: nil)
+        #expect(page == (try SyncServiceCoding.decoder().decode(ArticlePage.self, from: Self.fixture("article-page.json"))))
+    }
+
+    @Test func sendsTheFeedListAsTheContractWritesIt() async throws {
+        let http = FakeHTTPClient { _ in .init(status: 204) }
+        try await Self.client(http).putFeeds(["https://example.com/feed.xml", "https://example.com/blog/atom.xml"])
+        let request = try #require(http.requests.first)
+        #expect(request.httpMethod == "PUT")
+        #expect(request.url?.path == "/v1/feeds")
+        #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
+        let canonical = { (data: Data) throws -> Data in
+            try JSONSerialization.data(withJSONObject: try JSONSerialization.jsonObject(with: data), options: [.sortedKeys])
+        }
+        #expect(try canonical(try #require(request.httpBody)) == canonical(Self.fixture("feed-list.json")))
+    }
+
+    @Test func aRefusedSessionIsSignedOutAndTheProviderIsTold() async throws {
+        let sessions = FakeSyncSessions()
+        let body = try Self.fixture("error-unauthorized.json")
+        let http = FakeHTTPClient { _ in .init(status: 401, body: body) }
+        await #expect(throws: SyncServiceError.signedOut) {
+            _ = try await Self.client(http, sessions: sessions).articles(after: nil)
+        }
+        #expect(sessions.refusals == [FakeSyncSessions.session])
+        // With no session left, nothing more is sent.
+        await #expect(throws: SyncServiceError.signedOut) {
+            try await Self.client(http, sessions: sessions).putFeeds([])
+        }
+        #expect(http.requests.count == 1)
+    }
+
+    @Test func aCodeItDoesNotKnowIsHandledByItsStatus() async throws {
+        let body = try Self.fixture("error-unknown.json")
+        let busy = FakeHTTPClient { _ in .init(status: 503, headers: ["Retry-After": "120"], body: body) }
+        await #expect(throws: SyncServiceError.retryLater(Rig.t0.addingTimeInterval(120))) {
+            _ = try await Self.client(busy).articles(after: nil)
+        }
+        let limited = FakeHTTPClient { _ in .init(status: 429, body: body) }
+        await #expect(throws: SyncServiceError.retryLater(nil)) {
+            _ = try await Self.client(limited).articles(after: nil)
+        }
+        let refused = FakeHTTPClient { _ in .init(status: 418, body: body) }
+        await #expect(throws: SyncServiceError.refused(status: 418, code: "a_code_from_a_later_server")) {
+            _ = try await Self.client(refused).articles(after: nil)
+        }
+        let failed = FakeHTTPClient { _ in .init(status: 502, text: "<html>bad gateway</html>") }
+        await #expect(throws: SyncServiceError.serverError(status: 502)) {
+            _ = try await Self.client(failed).articles(after: nil)
+        }
+        let garbled = FakeHTTPClient { _ in .init(status: 200, text: "{\"articles\": 3}") }
+        await #expect(throws: SyncServiceError.badResponse("not an article page")) {
+            _ = try await Self.client(garbled).articles(after: nil)
+        }
+    }
+
+    /// Answers every request as if it came from somewhere else.
+    final class Elsewhere: HTTPClient, @unchecked Sendable {
+        func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+            let url = URL(string: "https://elsewhere.example.com/v1/articles")!
+            return (Data(#"{"articles":[],"next":"x"}"#.utf8), HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        func send(_ request: URLRequest, upTo limit: Int, at address: [UInt8]) async throws -> (Data, HTTPURLResponse) {
+            try await send(request)
+        }
+        func send(_ request: URLRequest, followingRedirectsOnlyTo allowed: @escaping @Sendable (URL) -> Bool) async throws -> (Data, HTTPURLResponse) {
+            try await send(request)
+        }
+        func sendRefusingRedirects(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+            try await send(request)
+        }
+    }
+
+    @Test func anAnswerFromAnotherAddressIsRefused() async throws {
+        await #expect(throws: SyncServiceError.badResponse("answered from another address")) {
+            _ = try await Self.client(Elsewhere()).articles(after: nil)
+        }
+    }
+
+    @Test func aRedirectIsNeverFollowed() async throws {
+        let http = FakeHTTPClient { _ in .init(status: 302, headers: ["Location": "https://elsewhere.example.com/v1/articles"]) }
+        await #expect(throws: SyncServiceError.self) {
+            _ = try await Self.client(http).articles(after: nil)
+        }
+        #expect(http.requests.count == 1)
+    }
+}
+
+// MARK: - The change stream
+
+@Suite struct SyncServiceChangeStream {
+    static let eventsURL = FakeSyncServer.origin.appending(path: "v1/events")
+
+    static func response(_ status: Int, headers: [String: String] = ["Content-Type": "text/event-stream"]) -> EventStreamChunk {
+        .response(HTTPURLResponse(url: eventsURL, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!)
+    }
+
+    static func bytes(_ text: String) -> EventStreamChunk { .bytes(Data(text.utf8)) }
+
+    final class Log: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _reads = 0
+        private var _sleeps: [TimeInterval] = []
+        private var _live: [Bool] = []
+        var reads: Int { lock.withLock { _reads } }
+        var sleeps: [TimeInterval] { lock.withLock { _sleeps } }
+        var live: [Bool] { lock.withLock { _live } }
+        func read() { lock.withLock { _reads += 1 } }
+        func slept(_ seconds: TimeInterval) { lock.withLock { _sleeps.append(seconds) } }
+        func note(_ live: Bool) { lock.withLock { _live.append(live) } }
+    }
+
+    struct Setup {
+        let transport = ScriptedEventTransport()
+        let log = Log()
+        let sessions = FakeSyncSessions()
+
+        func stream() -> SyncServiceEventStream {
+            let log = log
+            let client = SyncServiceClient(server: FakeSyncServer.origin, sessions: sessions, http: FakeHTTPClient { _ in .init(status: 404) })
+            return SyncServiceEventStream(client: client, transport: transport, read: { log.read() }, live: { log.note($0) },
+                                          sleep: { duration in
+                                              log.slept(TimeInterval(duration.components.seconds))
+                                              try Task.checkCancellation()
+                                          },
+                                          jitter: { 1 })
+        }
+    }
+
+    @Test func theContractStreamReadsOnReadyAndOnEachChange() async throws {
+        let setup = Setup()
+        let running = Task { await setup.stream().run() }
+        let connection = try await setup.transport.connection(0)
+        let request = try #require(setup.transport.requests.first)
+        #expect(request.url == Self.eventsURL)
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer session-0123456789")
+        #expect(request.value(forHTTPHeaderField: "Accept") == "text/event-stream")
+
+        connection.yield(Self.response(200))
+        let url = try #require(Bundle.module.url(forResource: "events", withExtension: "txt", subdirectory: "Fixtures/SyncContract"))
+        connection.yield(.bytes(try Data(contentsOf: url)))
+        // `ready`, then `feed.changed` before that read began, which
+        // covers it: one read. The keepalive is none.
+        try await eventually { setup.log.reads == 1 }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(setup.log.reads == 1)
+        #expect(setup.log.live == [true])
+        connection.yield(Self.bytes("event: feed.changed\ndata: {\"feed\":\"https://example.com/feed.xml\"}\n\n"))
+        try await eventually { setup.log.reads == 2 }
+
+        // Unknown events, data that isn't a feed, and comments read nothing.
+        connection.yield(Self.bytes("event: feed.removed\ndata: {\"feed\":\"x\"}\n\n"))
+        connection.yield(Self.bytes("event: feed.changed\ndata: {\"other\":1}\n\n"))
+        connection.yield(Self.bytes(": keepalive\n\n"))
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(setup.log.reads == 2)
+        // A change with members this build doesn't know still reads.
+        connection.yield(Self.bytes("event: feed.changed\ndata: {\"feed\":\"https://example.com/feed.xml\",\"count\":2}\n\n"))
+        try await eventually { setup.log.reads == 3 }
+
+        running.cancel()
+        #expect(await running.value == .cancelled)
+        #expect(setup.log.live == [true, false])
+    }
+
+    @Test func itConnectsAgainAndReadsOnEveryReady() async throws {
+        let setup = Setup()
+        let running = Task { await setup.stream().run() }
+        let first = try await setup.transport.connection(0)
+        first.yield(Self.response(200))
+        first.yield(Self.bytes("retry: 3000\n\nevent: ready\ndata: {}\n\n"))
+        try await eventually { setup.log.reads == 1 }
+        first.finish()
+        let second = try await setup.transport.connection(1)
+        // The server's retry, longer than the first back-off.
+        #expect(setup.log.sleeps == [3])
+        second.yield(Self.response(200))
+        second.yield(Self.bytes("event: ready\ndata: {}\n\n"))
+        try await eventually { setup.log.reads == 2 }
+        running.cancel()
+        _ = await running.value
+    }
+
+    @Test func aRefusedSessionEndsTheStream() async throws {
+        let setup = Setup()
+        let running = Task { await setup.stream().run() }
+        let connection = try await setup.transport.connection(0)
+        connection.yield(Self.response(401, headers: ["Content-Type": "application/json"]))
+        #expect(await running.value == .signedOut)
+        #expect(setup.sessions.refusals == [FakeSyncSessions.session])
+        #expect(setup.log.reads == 0)
+    }
+
+    @Test func noStreamOnTheServerEndsIt() async throws {
+        for status in [403, 404, 410] {
+            let setup = Setup()
+            let running = Task { await setup.stream().run() }
+            try await setup.transport.connection(0).yield(Self.response(status))
+            #expect(await running.value == .unavailable)
+        }
+        let setup = Setup()
+        let running = Task { await setup.stream().run() }
+        try await setup.transport.connection(0).yield(Self.response(200, headers: ["Content-Type": "text/html"]))
+        #expect(await running.value == .unavailable)
+    }
+
+    @Test func withoutASessionThereIsNoStream() async throws {
+        let setup = Setup()
+        setup.sessions.set(nil)
+        #expect(await setup.stream().run() == .signedOut)
+        #expect(setup.transport.requests.isEmpty)
+    }
+
+    @Test func aBusyServerIsAskedAgainWhenItSays() async throws {
+        let setup = Setup()
+        let running = Task { await setup.stream().run() }
+        try await setup.transport.connection(0).yield(Self.response(429, headers: ["Retry-After": "30"]))
+        _ = try await setup.transport.connection(1)
+        #expect(setup.log.sleeps.count == 1)
+        #expect((setup.log.sleeps.first ?? 0) >= 29)
+        running.cancel()
+        _ = await running.value
+    }
+}
+
+// MARK: - Where a served article goes
+
+@Suite struct ServedArticlePlacement {
+    let t0 = Rig.t0
+
+    @Test func aServedArticleGoesWhereTheServerStoredItAndIsNotOffered() async throws {
+        let store = try await Rig.store()
+        // Published at t0, stored by the server ten minutes later, read by
+        // the device an hour after that.
+        let new = try await Rig.serve(store, [Rig.served("a", published: t0, arrived: t0 + 600)], at: t0 + 4_200)
+        #expect(new == 1)
+        let row = try await Rig.row(store, "a")
+        #expect(row.sortDate == t0 + 600)
+        #expect(row.servedAt == t0 + 600)
+        #expect(row.sourceID == Rig.feed.id)
+        #expect(row.mergeKey == "https://example.com/a")
+        let event = try #require(try await Rig.events(store).last)
+        #expect(event.how == .server)
+        #expect(event.via == .server)
+        #expect(!event.offered)
+        #expect(try await Rig.offers(store) == 0)
+    }
+
+    @Test func aPositionFromICloudStillWins() async throws {
+        let store = try await Rig.store()
+        try await store.writer.write { db in
+            try PendingTimelinePosition(mergeKey: "https://example.com/a", sortDate: Rig.t0 + 30, receivedAt: Rig.t0).insert(db)
+        }
+        try await Rig.serve(store, [Rig.served("a", published: t0, arrived: t0 + 600)], at: t0 + 700)
+        #expect(try await Rig.row(store, "a").sortDate == t0 + 30)
+        #expect(try await Rig.events(store).last?.how == .iCloud)
+    }
+
+    @Test func twoDevicesGiveTheSameTwoArticlesOnePositionEach() async throws {
+        // influx-dev#369, with the feed on the server. The Mac reads both
+        // articles as the server stores them; the phone sleeps, keeps the
+        // Mac's marker from iCloud, and reads both two hours later.
+        let published = (tc: t0, deadline: t0 + 907)
+        let arrived = (tc: t0 + 667, deadline: t0 + 1_627)
+        let page = [Rig.served("techcrunch", published: published.tc, arrived: arrived.tc),
+                    Rig.served("deadline", published: published.deadline, arrived: arrived.deadline)]
+
+        let mac = try await Rig.store()
+        try await Rig.fetch(mac, Rig.social, [Rig.post("p0", at: t0 + 600)], at: t0 + 600)
+        let macScreen = mac.timelineOnScreen(viewID: SavedView.allID)
+        macScreen.show(downTo: t0 + 600)
+        try await Rig.serve(mac, [page[0]], at: arrived.tc + 2, next: "1")
+        try await Rig.serve(mac, [page[1]], at: arrived.deadline + 2, after: "1", next: "2")
+        let macDeadline = try await Rig.row(mac, "deadline")
+        #expect(try await mac.moveLastReadMarker(viewID: SavedView.allID, to: (macDeadline.sortDate, macDeadline.mergeKey)))
+
+        let phone = try await Rig.store()
+        try await Rig.fetch(phone, Rig.social, [Rig.post("p0", at: t0 + 600), Rig.post("p1", at: t0 + 7_200)], at: t0 + 7_200)
+        let read = try await Rig.row(phone, "p1")
+        #expect(try await phone.moveLastReadMarker(viewID: SavedView.allID, to: (read.sortDate, read.mergeKey)))
+        let phoneScreen = phone.timelineOnScreen(viewID: SavedView.allID)
+        phoneScreen.show(downTo: read.sortDate)
+        try await Rig.serve(phone, page, at: t0 + 7_860)
+
+        for name in ["techcrunch", "deadline"] {
+            let onMac = try await Rig.row(mac, name), onPhone = try await Rig.row(phone, name)
+            #expect(onMac.sortDate == onPhone.sortDate)
+            // Above the phone's marker: read, not unread rows below it.
+            #expect(onPhone.sortDate < read.sortDate)
+        }
+        #expect(try await Rig.row(phone, "techcrunch").sortDate == arrived.tc)
+        #expect(try await Rig.row(phone, "deadline").sortDate == arrived.deadline)
+        #expect(try await Rig.offers(mac) == 0)
+        #expect(try await Rig.offers(phone) == 0)
+        withExtendedLifetime((macScreen, phoneScreen)) {}
+    }
+
+    /// A store whose screen shows down to a post 30 seconds after the
+    /// server stored the article at t0, which it reads `age` seconds after.
+    func placed(age: TimeInterval) async throws -> (TimelineRow, RowEvent, Int) {
+        let store = try await Rig.store()
+        try await Rig.fetch(store, Rig.social, [Rig.post("p", at: t0 + 30)], at: t0 + 30)
+        let screen = store.timelineOnScreen(viewID: SavedView.allID)
+        screen.show(downTo: t0 + 30)
+        try await Rig.serve(store, [Rig.served("a", published: t0 - 300, arrived: t0)], at: t0 + age)
+        let row = try await Rig.row(store, "a")
+        let event = try #require(try await Rig.events(store).last)
+        let offers = try await Rig.offers(store)
+        withExtendedLifetime(screen) {}
+        return (row, event, offers)
+    }
+
+    @Test func anArticleLessThanAMinuteOldIsHeldBelowTheScreen() async throws {
+        let (row, event, offers) = try await placed(age: 59)
+        #expect(row.sortDate == t0 + 30.001)
+        #expect(row.servedAt == t0)
+        #expect(event.how == .belowScreen)
+        #expect(event.lineBound == PlacementLine.Bound.Kind.screen.rawValue)
+        // This device's alone.
+        #expect(!event.offered)
+        #expect(offers == 0)
+    }
+
+    @Test func anArticleOlderThanAMinuteGoesWhereTheServerStoredIt() async throws {
+        let (row, event, offers) = try await placed(age: 61)
+        #expect(row.sortDate == t0)
+        #expect(event.how == .server)
+        #expect(offers == 0)
+    }
+
+    @Test func onlyTheScreenHoldsAFreshArticle() async throws {
+        // The reader's marker is past where the server stored it, but no
+        // timeline is on screen: it goes where the server stored it.
+        let store = try await Rig.store()
+        try await Rig.fetch(store, Rig.social, [Rig.post("p", at: t0 + 30)], at: t0 + 30)
+        let post = try await Rig.row(store, "p")
+        #expect(try await store.moveLastReadMarker(viewID: SavedView.allID, to: (post.sortDate, post.mergeKey)))
+        try await Rig.serve(store, [Rig.served("a", published: t0 - 300, arrived: t0)], at: t0 + 10)
+        #expect(try await Rig.row(store, "a").sortDate == t0)
+
+        // A screen that ends before where the server stored it holds nothing.
+        let other = try await Rig.store()
+        let screen = other.timelineOnScreen(viewID: SavedView.allID)
+        screen.show(downTo: t0 - 60)
+        try await Rig.serve(other, [Rig.served("a", published: t0 - 300, arrived: t0)], at: t0 + 10)
+        #expect(try await Rig.row(other, "a").sortDate == t0)
+        withExtendedLifetime(screen) {}
+    }
+
+    @Test func aDateAheadOfThisClockCountsAsNow() async throws {
+        let store = try await Rig.store()
+        let now = t0 + 3_600
+        try await Rig.serve(store, [
+            // A server clock an hour ahead.
+            Rig.served("ahead", published: t0, arrived: now + 3_600),
+            // One a little ahead keeps the date every device shares.
+            Rig.served("slightly", published: t0, arrived: now + 30),
+        ], at: now)
+        #expect(try await Rig.row(store, "ahead").sortDate == now)
+        #expect(try await Rig.row(store, "slightly").sortDate == now + 30)
+        let fetched = try await store.writer.read { db in try Date.fetchAll(db, sql: "SELECT fetchedAt FROM item") }
+        #expect(fetched.allSatisfy { $0 <= now })
+    }
+
+    @Test func startingSyncOverOffersNoServedPosition() async throws {
+        let store = try await Rig.store()
+        try await Rig.serve(store, [Rig.served("a", published: t0, arrived: t0 + 600)], at: t0 + 700)
+        // A row this device held below its line is offered, as before.
+        try await Rig.fetch(store, Rig.social, [Rig.post("p", at: t0)], at: t0 + 30)
+        let post = try await Rig.row(store, "p")
+        #expect(try await store.moveLastReadMarker(viewID: SavedView.allID, to: (post.sortDate, post.mergeKey)))
+        try await Rig.fetch(store, Rig.social, [Rig.post("late", at: t0 - 60)], at: t0 + 800)
+        #expect(try await Rig.row(store, "late").sortDate != t0 - 60)
+        try await store.resetSync(uploadingEverything: true, at: t0 + 900)
+        let offered = try await store.writer.read { db in
+            try SyncRecordState.fetchAll(db).filter { $0.type == .timelinePosition }.map(\.key)
+        }
+        #expect(offered == ["social/late"])
+    }
+
+    @Test func aServedCopyOfARowHereJoinsItWhereItIs() async throws {
+        let store = try await Rig.store([Rig.feed, Rig.other, Rig.social])
+        // The other feed carries the same article, fetched here first.
+        try await Rig.fetch(store, Rig.other, [Rig.article("a", published: t0, sourceID: Rig.other.id)], at: t0 + 100)
+        let before = try await Rig.row(store, "a")
+        let offers = try await Rig.offers(store)
+        // A new copy, under its own feed, that joins the row.
+        let new = try await Rig.serve(store, [Rig.served("a", published: t0, arrived: t0 + 600)], at: t0 + 700)
+        #expect(new == 1)
+        let rows = try await store.rows()
+        #expect(rows.count == 1)
+        #expect(rows.first?.sortDate == before.sortDate)
+        #expect(rows.first?.id == before.id)
+        // A fetch here placed the row: the served rules don't apply to it.
+        #expect(rows.first?.servedAt == nil)
+        #expect(try await Rig.offers(store) == offers)
+    }
+
+    /// A position as another device sends it to iCloud.
+    func position(_ key: String, sortDate: Date, placedAt: Date) throws -> FetchedSyncRecord {
+        let payload = try SyncCoding.encode(TimelinePositionPayload(mergeKey: key, sortDate: sortDate, placedAt: placedAt),
+                                            for: .timelinePosition)
+        return FetchedSyncRecord(record: SyncRecord(type: .timelinePosition, key: key, payload: payload), systemFields: Data("1".utf8))
+    }
+
+    @Test func aDeviceThatFetchesItselfSettlesOnOnePositionWithAServedOne() async throws {
+        // The served device placed the row where the server stored it,
+        // and claims it from then: before a device that fetched the feed
+        // itself afterwards. Its position goes up, so both settle on it.
+        let served = try await Rig.store()
+        try await Rig.serve(served, [Rig.served("a", published: t0, arrived: t0 + 600)], at: t0 + 700)
+        let later = try await served.mergeSyncRecords([position("https://example.com/a", sortDate: t0 + 900, placedAt: t0 + 1_000)])
+        #expect(try await Rig.row(served, "a").sortDate == t0 + 600)
+        #expect(later.toSend.map(\.type) == [.timelinePosition])
+
+        // A device that placed it first wins, as for any row.
+        let other = try await Rig.store()
+        try await Rig.serve(other, [Rig.served("a", published: t0, arrived: t0 + 600)], at: t0 + 700)
+        let earlier = try await other.mergeSyncRecords([position("https://example.com/a", sortDate: t0 + 450, placedAt: t0 + 500)])
+        #expect(try await Rig.row(other, "a").sortDate == t0 + 450)
+        #expect(earlier.toSend.isEmpty)
+    }
+
+    @Test func aRowHeldBelowTheScreenNeverGoesUp() async throws {
+        // Held below this device's screen: its place alone. Any position
+        // another device sends wins over it, however late it was placed.
+        let store = try await Rig.store()
+        try await Rig.fetch(store, Rig.social, [Rig.post("p", at: t0 + 30)], at: t0 + 30)
+        let screen = store.timelineOnScreen(viewID: SavedView.allID)
+        screen.show(downTo: t0 + 30)
+        try await Rig.serve(store, [Rig.served("a", published: t0 - 300, arrived: t0)], at: t0 + 10)
+        #expect(try await Rig.row(store, "a").sortDate == t0 + 30.001)
+        let merged = try await store.mergeSyncRecords([position("https://example.com/a", sortDate: t0 + 900, placedAt: t0 + 1_000)])
+        #expect(try await Rig.row(store, "a").sortDate == t0 + 900)
+        #expect(merged.toSend.isEmpty)
+        withExtendedLifetime(screen) {}
+    }
+
+    @Test func theLateMarkShowsOnlyForAnArticleLaterThanOnePoll() async throws {
+        let store = try await Rig.store()
+        try await Rig.serve(store, [
+            Rig.served("on time", published: t0, arrived: t0 + 600),
+            Rig.served("late", published: t0, arrived: t0 + 1_200),
+            Rig.served("first fetch", published: t0 - 86_400, arrived: t0 - 86_400),
+        ], at: t0 + 1_300)
+        #expect(try await Rig.row(store, "on time").receivedAt == nil)
+        #expect(try await Rig.row(store, "late").receivedAt == t0 + 1_200)
+        #expect(try await Rig.row(store, "first fetch").receivedAt == nil)
+        #expect(TimelineRow.servedLateAfter > 600 && TimelineRow.servedLateAfter < 1_200)
+    }
+}
+
+// MARK: - Filing and the merge key
+
+@Suite struct ServedArticleFiling {
+    /// The merge key a fetch of `Rig.feed` here gives an entry.
+    static func direct(id: String?, url: String?, remoteID: String) -> String {
+        ArticleMapper.mergeKey(id: id, url: url.flatMap(URL.init(string:)), source: Rig.feed, remoteID: remoteID)
+    }
+
+    static func served(remoteID: String, url: String?, serverKey: String) -> Served {
+        let item = Item(sourceID: Rig.feedURL, remoteID: remoteID, kind: .article, mergeKey: serverKey, authorName: "Example",
+                        authorHandle: "example.com", body: "body", url: url, publishedAt: Rig.t0, fetchedAt: Rig.t0)
+        return Served(item: item, feed: Rig.feedURL, arrivedAt: Rig.t0)
+    }
+
+    @Test func eachArticleGetsTheKeyAFetchHereGivesIt() {
+        // The entry's own ID, which the feed may name.
+        let tag = "tag:example.com,2026:x"
+        #expect(InfluxStore.filed(Self.served(remoteID: tag, url: nil, serverKey: tag), under: Rig.feed).mergeKey
+            == Self.direct(id: tag, url: nil, remoteID: tag))
+        // An ID the feed may not name, and its link, which it may.
+        let link = "https://example.com/x"
+        #expect(InfluxStore.filed(Self.served(remoteID: "urn:x:1", url: link, serverKey: link), under: Rig.feed).mergeKey
+            == Self.direct(id: "urn:x:1", url: link, remoteID: "urn:x:1"))
+        // Neither: the key names the source, the device's own, not the
+        // server's.
+        let fallback = InfluxStore.filed(Self.served(remoteID: "entry-1", url: nil, serverKey: "rss:server-feed#entry-1"), under: Rig.feed)
+        #expect(fallback.mergeKey == "rss:https://example.com/feed.xml#entry-1")
+        #expect(fallback.mergeKey == Self.direct(id: "entry-1", url: nil, remoteID: "entry-1"))
+        // A key on another site is never taken from the server.
+        let elsewhere = "https://elsewhere.example.net/x"
+        #expect(InfluxStore.filed(Self.served(remoteID: elsewhere, url: elsewhere, serverKey: elsewhere), under: Rig.feed).mergeKey
+            == Self.direct(id: elsewhere, url: elsewhere, remoteID: elsewhere))
+        let filed = InfluxStore.filed(Self.served(remoteID: tag, url: nil, serverKey: tag), under: Rig.feed)
+        #expect(filed.sourceID == Rig.feed.id)
+        #expect(filed.id == nil)
+    }
+
+    @Test func anArticleOfAFeedWithNoSourceHereIsLeftOut() async throws {
+        let store = try await Rig.store()
+        let new = try await Rig.serve(store, [Rig.served("o", published: Rig.t0, arrived: Rig.t0, feed: Rig.otherURL)], at: Rig.t0 + 60)
+        #expect(new == 0)
+        #expect(try await store.rows().isEmpty)
+    }
+
+    @Test func aStalePageStoresNothing() async throws {
+        let store = try await Rig.store()
+        try await Rig.serve(store, [Rig.served("a", published: Rig.t0, arrived: Rig.t0)], at: Rig.t0 + 60, next: "1")
+        let stale = try await Rig.serve(store, [Rig.served("b", published: Rig.t0, arrived: Rig.t0)], at: Rig.t0 + 60, after: nil, next: "2")
+        #expect(stale == nil)
+        #expect(try await store.rows().map(\.body) == ["a"])
+        #expect(try await store.servedCursor(key: Rig.key) == "1")
+    }
+}
+
+// MARK: - The switch
+
+@Suite struct SyncServiceSwitch {
+    let t0 = Rig.t0
+
+    @Test func turningItOnWithAFullStoreDoublesAndMovesNothing() async throws {
+        let store = try await Rig.store()
+        try await Rig.fetch(store, Rig.feed, [Rig.article("a", published: t0), Rig.article("b", published: t0 + 60)], at: t0 + 120)
+        try await Rig.fetch(store, Rig.feed, [Rig.article("c", published: t0 + 200)], at: t0 + 900)
+        let before = try await store.rows()
+        let events = try await Rig.events(store).count
+        let offers = try await Rig.offers(store)
+
+        try await store.setSyncServiceFeeds(on: true)
+        let new = try await Rig.serve(store, [
+            Rig.served("a", published: t0, arrived: t0 + 300),
+            Rig.served("b", published: t0 + 60, arrived: t0 + 300),
+            Rig.served("c", published: t0 + 200, arrived: t0 + 600),
+            Rig.served("d", published: t0 + 1_000, arrived: t0 + 1_200),
+        ], at: t0 + 1_300)
+        #expect(new == 1)
+        let after = try await store.rows()
+        #expect(after.count == 4)
+        for row in before {
+            let now = try #require(after.first { $0.mergeKey == row.mergeKey })
+            #expect(now.sortDate == row.sortDate)
+            #expect(now.id == row.id)
+            #expect(now.servedAt == nil)
+        }
+        #expect(try await Rig.row(store, "d").sortDate == t0 + 1_200)
+        // Only d's placing; nothing for the rows already here.
+        #expect(try await Rig.events(store).count == events + 1)
+        #expect(try await Rig.offers(store) == offers)
+    }
+
+    @Test func turningItOffDoublesAndMovesNothing() async throws {
+        let store = try await Rig.store([Rig.feed, Rig.other, Rig.social])
+        try await store.setSyncServiceFeeds(on: true)
+        // The other feed was added while the switch was on: this device
+        // never fetched it.
+        try await Rig.serve(store, [
+            Rig.served("a", published: t0, arrived: t0 + 300),
+            Rig.served("o", published: t0, arrived: t0 + 300, feed: Rig.otherURL),
+        ], at: t0 + 400)
+        #expect(try await store.fetchState(sourceID: Rig.other.id)?.hasFetchedItems == true)
+        let before = try await store.rows()
+        let read = try await Rig.row(store, "a")
+        #expect(try await store.moveLastReadMarker(viewID: SavedView.allID, to: (read.sortDate, read.mergeKey)))
+
+        try await store.setSyncServiceFeeds(on: false)
+        // The device's own fetch brings what it already has, and one more,
+        // dated before the reader's marker.
+        try await Rig.fetch(store, Rig.feed, [Rig.article("a", published: t0), Rig.article("b", published: t0 + 100)], at: t0 + 2_000)
+        try await Rig.fetch(store, Rig.other, [Rig.article("o", published: t0, sourceID: Rig.other.id, site: "https://example.org"),
+                                               Rig.article("p", published: t0 + 100, sourceID: Rig.other.id, site: "https://example.org")],
+                            at: t0 + 2_000)
+        let after = try await store.rows()
+        #expect(after.count == 4)
+        for row in before {
+            #expect(after.first { $0.mergeKey == row.mergeKey }?.sortDate == row.sortDate)
+        }
+        // A refresh, not a first fetch: the new articles stay below the
+        // reader's marker, as ADR 0041 holds them.
+        for name in ["b", "p"] {
+            #expect(try await Rig.row(store, name).sortDate > read.sortDate)
+        }
+        let placings = try await Rig.events(store).filter { $0.kind == .placed && ($0.remoteID?.hasSuffix("/b") == true || $0.remoteID?.hasSuffix("/p") == true) }
+        #expect(placings.map(\.via) == [.refresh, .refresh])
+        #expect(placings.map(\.how) == [.belowLine, .belowLine])
+    }
+
+    @Test func itIsOnOnlyWithTheSettingAndASession() async throws {
+        let store = try await Rig.store()
+        let sessions = FakeSyncSessions()
+        let feeds = Rig.feeds(store, server: FakeSyncServer(), sessions: sessions)
+        let direct = RSSConnector(client: FakeHTTPClient { _ in .init(status: 404) })
+        #expect(try await !feeds.isOn())
+        #expect(try await feeds.feedConnector(direct: direct) is RSSConnector)
+        try await store.setSyncServiceFeeds(on: true)
+        #expect(try await store.isSyncServiceFeedsOn())
+        #expect(try await store.setting(InfluxStore.syncServiceFeedsSettingKey) == Data("on".utf8))
+        #expect(try await feeds.isOn())
+        #expect(try await feeds.feedConnector(direct: direct) is SyncServiceConnector)
+        // A device not signed in to the server fetches its feeds itself.
+        sessions.set(nil)
+        #expect(try await !feeds.isOn())
+        try await store.setSyncServiceFeeds(on: false)
+        #expect(try await store.setting(InfluxStore.syncServiceFeedsSettingKey) == nil)
+    }
+}
+
+// MARK: - The read
+
+@Suite struct SyncServiceReading {
+    let t0 = Rig.t0
+
+    func articles(_ count: Int, from start: Int = 0, feed: String = Rig.feedURL) -> [Served] {
+        (start..<(start + count)).map { Rig.served("n\($0)", published: t0 + TimeInterval($0), arrived: t0 + TimeInterval($0) + 60, feed: feed) }
+    }
+
+    @Test func theCursorSurvivesACrashBetweenPages() async throws {
+        let store = try await Rig.store()
+        let server = FakeSyncServer()
+        server.store(articles(5))
+        server.fail(afterGets: 2)
+        await #expect(throws: SyncServiceError.serverError(status: 500)) {
+            try await Rig.feeds(store, server: server, pageLimit: 2).read()
+        }
+        // Each page went in with its cursor.
+        #expect(try await store.rows().count == 4)
+        #expect(try await store.servedCursor(key: SyncServiceFeeds.stateKey(server: FakeSyncServer.origin, readerID: "reader-0001")) == "seq:4")
+
+        // As after a relaunch: a new reader on the same store.
+        server.fail(afterGets: nil)
+        let gets = server.gets.count
+        let new = try await Rig.feeds(store, server: server, pageLimit: 2).read()
+        #expect(new == 1)
+        #expect(Array(server.gets.dropFirst(gets)) == ["seq:4", "seq:5"])
+        let rows = try await store.rows()
+        #expect(rows.count == 5)
+        #expect(Set(rows.map(\.mergeKey)).count == 5)
+    }
+
+    @Test func aDeviceThatNeverSentAListSendsNoEmptyOne() async throws {
+        // A new install with the switch from iCloud and no feeds yet.
+        let store = try await Rig.store([Rig.social])
+        let server = FakeSyncServer()
+        server.store(articles(2))
+        let feeds = Rig.feeds(store, server: server)
+        try await feeds.read()
+        #expect(server.puts.isEmpty)
+        // Nothing could be filed, so nothing was read past.
+        #expect(server.gets.isEmpty)
+        try await store.save(sources: [Rig.feed])
+        try await feeds.read()
+        #expect(server.puts == [[Rig.feedURL]])
+        #expect(try await store.rows().map(\.body) == ["n0", "n1"])
+        // The reader removes every feed: that list goes.
+        try await store.delete(sourceID: Rig.feed.id)
+        try await feeds.read()
+        #expect(server.puts == [[Rig.feedURL], []])
+    }
+
+    @Test func theFeedListGoesWhenItChanges() async throws {
+        let store = try await Rig.store()
+        let server = FakeSyncServer()
+        let feeds = Rig.feeds(store, server: server)
+        try await feeds.read()
+        #expect(server.puts == [[Rig.feedURL]])
+        try await feeds.read()
+        #expect(server.puts.count == 1)
+
+        // A feed added here, on this device or through iCloud: the list
+        // goes, and the read starts from the start of the server's.
+        server.store(articles(2))
+        try await feeds.read()
+        let cursorBefore = server.gets.last ?? nil
+        #expect(cursorBefore != nil)
+        try await store.save(sources: [Rig.other])
+        let gets = server.gets.count
+        try await feeds.read()
+        #expect(server.puts.last == [Rig.otherURL, Rig.feedURL].sorted())
+        #expect(server.gets.dropFirst(gets).first == .some(nil))
+
+        // A feed removed: the list goes; the cursor stays.
+        try await store.delete(sourceID: Rig.other.id)
+        let kept = server.gets.count
+        try await feeds.read()
+        #expect(server.puts.count == 3)
+        #expect(server.puts.last == [Rig.feedURL])
+        #expect(server.gets.dropFirst(kept).first != .some(nil))
+    }
+
+    @Test func aFeedThatArrivesLaterGetsWhatTheServerHadForIt() async throws {
+        let store = try await Rig.store()
+        let server = FakeSyncServer()
+        let feeds = Rig.feeds(store, server: server)
+        // The other device added the feed; this one hasn't heard yet.
+        server.store(articles(1, feed: Rig.otherURL) + articles(1, from: 1))
+        try await feeds.read()
+        #expect(try await store.rows().map(\.body) == ["n1"])
+        try await store.save(sources: [Rig.other])
+        try await feeds.read()
+        let rows = try await store.rows()
+        #expect(rows.map(\.body) == ["n0", "n1"])
+        #expect(try await Rig.row(store, "n0").sortDate == t0 + 60)
+    }
+
+    @Test func readingFromTheStartAgainChangesNothing() async throws {
+        let store = try await Rig.store()
+        let server = FakeSyncServer()
+        server.store(articles(3))
+        let feeds = Rig.feeds(store, server: server)
+        try await feeds.read()
+        let rows = try await store.rows()
+        let events = try await Rig.events(store)
+        let states = try await store.observeFetchStatesOnce()
+        let key = SyncServiceFeeds.stateKey(server: FakeSyncServer.origin, readerID: "reader-0001")
+        try await store.notePushedFeeds([Rig.feedURL], key: key, readingFromStart: true)
+        #expect(try await feeds.read() == 0)
+        #expect(try await store.rows() == rows)
+        #expect(try await Rig.events(store) == events)
+        #expect(try await Rig.offers(store) == 0)
+        #expect(try await store.observeFetchStatesOnce() == states)
+    }
+
+    @Test func theConnectorReadsTheServerAndLeavesEachFeedItsCursor() async throws {
+        let store = try await Rig.store([Rig.feed, Rig.other, Rig.social])
+        let server = FakeSyncServer()
+        server.store(articles(2) + articles(1, from: 2, feed: Rig.otherURL))
+        let feeds = Rig.feeds(store, server: server)
+        let refresher = Refresher(store: store)
+        let outcomes = try await refresher.refreshAll([Rig.feed, Rig.other], with: feeds.connector, now: t0 + 600)
+        #expect(outcomes == [Rig.feed.id: .fetched(newItems: 0), Rig.other.id: .fetched(newItems: 0)])
+        #expect(try await store.rows().count == 3)
+        // One read answered both feeds' fetches.
+        #expect(server.gets == [nil, "seq:3"])
+        #expect(try await store.fetchState(sourceID: Rig.feed.id)?.newerCursor == nil)
+    }
+
+    @Test func theConnectorShowsAFailureButNotARefusedSession() async throws {
+        let store = try await Rig.store()
+        let server = FakeSyncServer()
+        server.fail(afterGets: 0)
+        let failing = Rig.feeds(store, server: server)
+        let outcome = try await Refresher(store: store).refresh(Rig.feed, with: failing.connector, now: t0)
+        #expect(outcome == .failed(.badResponse("Influx Sync: HTTP 500")))
+
+        let other = try await Rig.store()
+        let signedOut = Rig.feeds(other, server: FakeSyncServer(), sessions: FakeSyncSessions(nil))
+        #expect(try await Refresher(store: other).refresh(Rig.feed, with: signedOut.connector, now: t0) == .cancelled)
+        #expect(try await other.fetchState(sourceID: Rig.feed.id)?.problem == nil)
+    }
+}
+
+extension InfluxStore {
+    /// Every source's fetch state, once.
+    fileprivate func observeFetchStatesOnce() async throws -> [SourceFetchState] {
+        try await writer.read { db in try SourceFetchState.order(Column("sourceID")).fetchAll(db) }
+    }
+}

@@ -196,6 +196,32 @@ private func row(_ key: String, at minutes: Double) -> TimelineRow {
         #expect(kept.kept.isEmpty)
     }
 
+    @Test func aServedRowThatWouldSplitTheScreenWaitsUntilItWouldNot() {
+        // Influx Sync stored an article a minute late, where the server
+        // first stored it: between c and d, both on the screen.
+        var served = row("served", at: 2.5)
+        served.servedAt = served.sortDate
+        var changed = rows + [served]
+        changed.sort { ReadingPosition.comesBefore($0, $1) }
+        let previous = Dictionary(uniqueKeysWithValues: rows.map { ($0.mergeKey, $0) })
+        let held = HeldRow.keepingMovesOffScreen(changed, onScreen: onScreen) { previous[$0] }
+        #expect(held.rows == rows)
+        #expect(held.kept == ["served"])
+        // Once the reader has scrolled past it, it shows.
+        let released = HeldRow.keepingMovesOffScreen(changed, onScreen: [rows[5], rows[6]]) { previous[$0] }
+        #expect(released.rows == changed)
+        #expect(released.kept.isEmpty)
+        // A row that wasn't served shows at once, as before.
+        var fetched = served
+        fetched.servedAt = nil
+        var arrived = rows + [fetched]
+        arrived.sort { ReadingPosition.comesBefore($0, $1) }
+        #expect(HeldRow.keepingMovesOffScreen(arrived, onScreen: onScreen) { previous[$0] }.rows == arrived)
+        // So does a served row already shown.
+        let shown = Dictionary(uniqueKeysWithValues: changed.map { ($0.mergeKey, $0) })
+        #expect(HeldRow.keepingMovesOffScreen(changed, onScreen: onScreen) { shown[$0] }.rows == changed)
+    }
+
     @Test func nothingOnTheScreenKeepsNothing() {
         let moved = store(moving: ["d": -30])
         #expect(HeldRow.keepingMovesOffScreen(moved, onScreen: []).rows == moved)

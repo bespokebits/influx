@@ -108,23 +108,30 @@ struct PlacementLine {
     /// feeds that date an article by its day, or by when it was written.
     static let relistedAfter: TimeInterval = 12 * 3_600
 
-    init(_ db: Database, onScreen: [ScreenBottom], placing items: [Item], sourceKinds: [String: Source.Kind]) throws {
+    /// With `screenOnly`, the line is only the last row on each screen,
+    /// and no article counts as listed again: the guard that holds an
+    /// article Influx Sync stored moments ago below the screen (ADR 0045),
+    /// which neither the reader's markers nor places hold.
+    init(_ db: Database, onScreen: [ScreenBottom], placing items: [Item], sourceKinds: [String: Source.Kind],
+         screenOnly: Bool = false) throws {
         var furthest: [String: Bound] = [:]
         func reach(_ viewID: String, _ position: Date, _ kind: Bound.Kind) {
             if let held = furthest[viewID], held.date >= position { return }
             furthest[viewID] = Bound(viewID: viewID, kind: kind, date: position)
         }
-        // A marker always carries this store's date for its row.
-        for row in try Row.fetchAll(db, sql: "SELECT viewID, sortDate FROM lastReadMarker") {
-            reach(row["viewID"], row["sortDate"], .marker)
-        }
-        // A place whose row isn't here names somewhere this device hasn't
-        // caught up to: the rows on the way to it keep their own times.
-        for row in try Row.fetchAll(db, sql: """
-            SELECT readingPlace.viewID, timelinePosition.sortDate FROM readingPlace
-            JOIN timelinePosition ON timelinePosition.mergeKey = readingPlace.mergeKey
-            """) {
-            reach(row["viewID"], row["sortDate"], .place)
+        if !screenOnly {
+            // A marker always carries this store's date for its row.
+            for row in try Row.fetchAll(db, sql: "SELECT viewID, sortDate FROM lastReadMarker") {
+                reach(row["viewID"], row["sortDate"], .marker)
+            }
+            // A place whose row isn't here names somewhere this device hasn't
+            // caught up to: the rows on the way to it keep their own times.
+            for row in try Row.fetchAll(db, sql: """
+                SELECT readingPlace.viewID, timelinePosition.sortDate FROM readingPlace
+                JOIN timelinePosition ON timelinePosition.mergeKey = readingPlace.mergeKey
+                """) {
+                reach(row["viewID"], row["sortDate"], .place)
+            }
         }
         for bottom in onScreen {
             reach(bottom.viewID, bottom.position, .screen)
@@ -137,7 +144,7 @@ struct PlacementLine {
             newestArticles = [:]
             return
         }
-        let feeds = Array(Set(items.map(\.sourceID).filter { sourceKinds[$0] == .rss }))
+        let feeds = screenOnly ? [] : Array(Set(items.map(\.sourceID).filter { sourceKinds[$0] == .rss }))
         var newestArticles: [String: Date] = [:]
         if !feeds.isEmpty {
             // Each article's own time, never later than its fetch, as

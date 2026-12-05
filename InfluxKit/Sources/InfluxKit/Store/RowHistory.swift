@@ -37,6 +37,14 @@ public struct RowEvent: Codable, Sendable, Hashable, FetchableRecord, Persistabl
         /// At a position another device gave through iCloud, which arrived
         /// before the row did.
         case iCloud
+        /// At the time Influx Sync first stored the article (`arrivedAt`),
+        /// the one position every device gives it (ADR 0045).
+        case server
+        /// Directly below the last row on a screen that shows it: an
+        /// article Influx Sync stored less than a minute before it got
+        /// here, whose `arrivedAt` was at or above that row. This device's
+        /// position only (ADR 0045).
+        case belowScreen
     }
 
     /// What brought the item.
@@ -53,6 +61,8 @@ public struct RowEvent: Codable, Sendable, Hashable, FetchableRecord, Persistabl
         case bookmarks
         /// Stored directly, as the seed feed does.
         case direct
+        /// Read from Influx Sync, the optional server (ADR 0045).
+        case server
     }
 
     public var id: Int64?

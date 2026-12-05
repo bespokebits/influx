@@ -67,6 +67,9 @@ public struct TimelineRow: Sendable, Hashable, Identifiable {
     /// A rich feed's post (ADR 0031): its only timeline action is
     /// Influx's own bookmark.
     public var isRich: Bool = false
+    /// When Influx Sync first stored the article the row is shown from,
+    /// for one the server served (ADR 0045); nil for every other row.
+    public var servedAt: Date? = nil
 }
 
 extension TimelineRow {
@@ -92,12 +95,30 @@ extension TimelineRow {
     /// after the row the reader had reached, so its `sortDate` is that
     /// other row's time. That is close to the fetch only when the reader
     /// was at the bottom (#282).
+    ///
+    /// A row Influx Sync served sits where the server first stored it,
+    /// which is after its own time by up to one of the server's polls for
+    /// every article. So it is late only when the server stored it more
+    /// than one poll after its own time (`servedLateAfter`), and the time
+    /// shown is when the server stored it, the same on every device.
     public var receivedAt: Date? {
         let own = boostedBy.isEmpty ? postedAt : (boostedAt ?? postedAt)
+        if let servedAt {
+            guard let own, servedAt.timeIntervalSince(own) > Self.servedLateAfter else { return nil }
+            return servedAt
+        }
         guard let own, let fetchedAt, sortDate.timeIntervalSince(own) >= 60,
               fetchedAt.timeIntervalSince(own) >= 60 else { return nil }
         return fetchedAt
     }
+}
+
+extension TimelineRow {
+    /// How long after its own time Influx Sync can store an article that
+    /// was on time: one poll of its feed, with the poll's jitter. The
+    /// contract doesn't fix how often the server polls; this takes the
+    /// interval a device polls a feed at (`RefreshCadence.feeds`).
+    public static let servedLateAfter: TimeInterval = RefreshCadence.feeds * (1 + RefreshCadence.jitter)
 }
 
 extension TimelineRow {
@@ -253,6 +274,7 @@ extension TimelineRow: FetchableRecord {
         // a row that fails.
         let badge: String? = row["badge"]
         self.badge = badge.flatMap { try? JSONDecoder().decode(Item.Badge.self, from: Data($0.utf8)) }
+        servedAt = row["servedAt"]
         isRich = kind == .post && sourceKind == .sammyFeed
         threadItemID = isRich ? row["threadItemID"] : nil
         hasThread = kind == .post && (sourceKind?.hasThreads == true || threadItemID != nil)

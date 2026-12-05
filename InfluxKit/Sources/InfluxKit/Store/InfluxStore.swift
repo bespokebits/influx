@@ -39,7 +39,7 @@ public final class InfluxStore: Sendable {
     let keepsRefreshLog = Mutex<Bool>(false)
     /// What each timeline on a screen shows last, which new rows stay
     /// below (`PlacementLine`).
-    private let onScreen = OnScreenTimelines()
+    let onScreen = OnScreenTimelines()
 
     /// A store in a file, for the app.
     public convenience init(path: String) throws {
@@ -178,9 +178,11 @@ public final class InfluxStore: Sendable {
 
     /// `belowTheLine` is what each timeline on a screen shows last, when
     /// new rows are to stay below their line; nil places every row by its
-    /// own time.
-    private static func insert(_ items: [Item], identities: [String: [String]] = [:], belowTheLine: [ScreenBottom]? = nil,
-                               catchUpFrom: Date? = nil, via: RowEvent.Via, _ db: Database) throws -> Int {
+    /// own time. `served` places the articles Influx Sync served at their
+    /// `arrivedAt` instead (ADR 0045); nil, as for every other caller, and
+    /// nothing below changes.
+    static func insert(_ items: [Item], identities: [String: [String]] = [:], belowTheLine: [ScreenBottom]? = nil,
+                       catchUpFrom: Date? = nil, served: ServedPlacement? = nil, via: RowEvent.Via, _ db: Database) throws -> Int {
         var joined = try joiningCopies(items, identities: identities, db)
         if let catchUpFrom {
             joined = try keepingCatchUp(joined, from: catchUpFrom, db)
@@ -201,6 +203,11 @@ public final class InfluxStore: Sendable {
         var inserted = 0
         let now = Date()
         var line = try belowTheLine.map { try PlacementLine(db, onScreen: $0, placing: ordered, sourceKinds: sourceKinds) }
+        // Only the screen holds a served article, and only one that arrived
+        // here moments after the server stored it.
+        var screen = try served.map {
+            try PlacementLine(db, onScreen: $0.onScreen, placing: ordered, sourceKinds: sourceKinds, screenOnly: true)
+        }
         for var item in ordered {
             item.id = nil
             item.viewerFetchedAt = item.viewer == nil ? nil : item.fetchedAt
@@ -240,11 +247,20 @@ public final class InfluxStore: Sendable {
                 try PostIdentity.record(item, id: id, sourceKind: kind, identities: identities, db)
             }
             let synced = try PendingTimelinePosition.fetchOne(db, key: item.mergeKey)
+            // When Influx Sync first stored this article, for one it served.
+            let arrivedAt = served?.arrivedAt(of: item)
             // A position agreed through iCloud wins over the line and reply order.
             var position: PlacementLine.Position?
             var placedAt: Date
             if let synced {
                 placedAt = synced.sortDate
+            } else if let arrivedAt, let served {
+                // Where the server first stored it, as on every device
+                // (ADR 0045), unless it got here moments after that and the
+                // screen already shows a later row: then directly below
+                // that row, on this device only.
+                position = served.isFresh(arrivedAt) ? screen?.position(of: item, at: arrivedAt) : nil
+                placedAt = position?.date ?? arrivedAt
             } else {
                 let ownDate = try replyOrder.beforeStoredChild(for: item, db)
                 position = line?.position(of: item, at: ownDate)
@@ -258,17 +274,29 @@ public final class InfluxStore: Sendable {
                 INSERT OR IGNORE INTO timelinePosition (mergeKey, sortDate, itemID)
                 VALUES (\(item.mergeKey), \(placedAt), \(id))
                 """)
+            let isPlaced = db.changesCount > 0
+            if let arrivedAt {
+                try db.execute(literal: "UPDATE item SET servedAt = \(arrivedAt) WHERE id = \(id)")
+            }
             var event = RowEvent(mergeKey: item.mergeKey, at: now, kind: .placed, sortDate: placedAt, sourceID: item.sourceID,
                                  remoteID: item.remoteID, publishedAt: item.publishedAt, fetchedAt: item.fetchedAt, via: via)
-            if db.changesCount > 0 {
-                if let position { line?.placed(at: position) }
+            if isPlaced {
+                if let position {
+                    if arrivedAt != nil { screen?.placed(at: position) } else { line?.placed(at: position) }
+                }
                 replyOrder.notePlaced(item, at: placedAt, booster: ReplyOrder.booster(of: item))
-                event.how = synced != nil ? .iCloud : position?.below != nil ? .belowLine : position?.relisted == true ? .relisted : .ownTime
+                event.how = synced != nil ? .iCloud
+                    : arrivedAt != nil ? (position?.below != nil ? .belowScreen : .server)
+                    : position?.below != nil ? .belowLine : position?.relisted == true ? .relisted : .ownTime
                 event.lineView = position?.line?.viewID
                 event.lineBound = position?.line?.kind.rawValue
                 event.lineDate = position?.line?.date
                 if let synced {
                     try synced.delete(db)
+                } else if arrivedAt != nil {
+                    // Not offered: the server is the record of a served
+                    // article's position, and a row held below the screen
+                    // is this device's alone (ADR 0045).
                 } else if placedAt != item.publishedAt {
                     // Placed by a boost's date, the fetch time, reply order
                     // or below the reader's line, which another device may
@@ -309,7 +337,7 @@ public final class InfluxStore: Sendable {
                 }
                 event.kind = .joined
                 event.sortDate = held ?? placedAt
-                if held != item.placement {
+                if held != item.placement, arrivedAt == nil {
                     // A copy that would have placed the row elsewhere: devices
                     // that saw it first can disagree, so offer this position.
                     event.offered = try SyncLog.offerPosition(db, mergeKey: item.mergeKey, at: now)
@@ -1062,6 +1090,9 @@ public final class InfluxStore: Sendable {
                     ELSE (SELECT MIN(fetchedAt) FROM item WHERE mergeKey = i.mergeKey)
                 END AS fetchedAt,
                 i.replyToHandle, i.linkCard, i.media, i.quote, i.viewer, i.links, i.badge,
+                -- Served only when the server's copy placed the row, not
+                -- when it joined a row a fetch here placed (ADR 0045).
+                CASE WHEN i.id = p.itemID THEN i.servedAt END AS servedAt,
                 -- A rich post's thread: from any of its rich copies in scope
                 -- that names one, its own first (TimelineRow.threadItemID).
                 CASE

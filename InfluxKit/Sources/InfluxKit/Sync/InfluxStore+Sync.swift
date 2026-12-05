@@ -300,12 +300,16 @@ enum SyncLog {
     /// The rows that aren't simply at their publish date, which is where
     /// every device would put them without being told. By the position
     /// held, so a row that arrived late and went below the reader's line
-    /// (ADR 0041) counts.
+    /// (ADR 0041) counts. A row placed by Influx Sync doesn't: the server
+    /// is the record of its position, and every device has it from there
+    /// (ADR 0045).
     private static func placedPositionKeys(_ db: Database) throws -> [String] {
-        try String.fetchAll(db, sql: """
+        // From v32; v8 and v10 run this before the column exists.
+        let served = try db.columns(in: Item.databaseTableName).contains { $0.name == "servedAt" } ? "AND item.servedAt IS NULL" : ""
+        return try String.fetchAll(db, sql: """
             SELECT timelinePosition.mergeKey FROM timelinePosition
             JOIN item ON item.id = timelinePosition.itemID
-            WHERE timelinePosition.sortDate != item.publishedAt
+            WHERE timelinePosition.sortDate != item.publishedAt \(served)
             """)
     }
 
@@ -406,15 +410,21 @@ struct PositionClaim: Hashable {
     /// timeline under ADR 0022). Claiming the date sent iCloud a position
     /// this device never gave the row, and the next merge of that record
     /// moved the row up to it, hours above the reader (influx-dev #125).
+    ///
+    /// A row Influx Sync served and this device held below its screen
+    /// (ADR 0045) is this device's alone, so it claims no time of its own:
+    /// any position another device sends wins over it.
     static func current(_ mergeKey: String, state: SyncRecordState?, _ db: Database) throws -> PositionClaim? {
         guard let row = try Row.fetchOne(db, sql: """
-            SELECT timelinePosition.sortDate AS held, item.fetchedAt AS fetchedAt
+            SELECT timelinePosition.sortDate AS held, item.fetchedAt AS fetchedAt, item.servedAt AS servedAt
             FROM timelinePosition LEFT JOIN item ON item.id = timelinePosition.itemID
             WHERE timelinePosition.mergeKey = ?
             """, arguments: [mergeKey]) else { return nil }
+        let held: Date = row["held"]
         var placedAt = state?.modifiedAt ?? .distantFuture
-        if let fetchedAt: Date = row["fetchedAt"] { placedAt = min(placedAt, fetchedAt) }
-        return PositionClaim(sortDate: row["held"], placedAt: placedAt)
+        let servedAt: Date? = row["servedAt"]
+        if let fetchedAt: Date = row["fetchedAt"], servedAt == nil || servedAt == held { placedAt = min(placedAt, fetchedAt) }
+        return PositionClaim(sortDate: held, placedAt: placedAt)
     }
 }
 

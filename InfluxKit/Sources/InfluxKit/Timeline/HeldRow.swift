@@ -49,6 +49,13 @@ public enum HeldRow {
     /// it whatever the screen was holding. So the move waits until the row
     /// is off the screen, as a change of height on the screen does, and the
     /// timeline asks again once the reader has scrolled.
+    ///
+    /// A new row that Influx Sync served waits the same way when it would
+    /// split two rows on the screen: a device reading the server puts an
+    /// article where the server first stored it, which can be among the
+    /// rows the reader is looking at (ADR 0045). It is left out of `rows`
+    /// and named in `kept` until it would land off the screen. A new row
+    /// from anywhere else shows at once, as before.
     public static func keepingMovesOffScreen(_ rows: [TimelineRow],
                                              onScreen: [TimelineRow],
                                              previous: (String) -> TimelineRow? = { _ in nil }) -> (rows: [TimelineRow], kept: [String]) {
@@ -57,9 +64,14 @@ public enum HeldRow {
         shown.reserveCapacity(onScreen.count)
         for row in onScreen { shown[row.mergeKey] = row }
         var kept: [TimelineRow] = []
+        var withheld: [String] = []
         var others: [TimelineRow] = []
         others.reserveCapacity(rows.count)
         for row in rows {
+            if row.servedAt != nil, shown[row.mergeKey] == nil, landsBetween(row, first, last), previous(row.mergeKey) == nil {
+                withheld.append(row.mergeKey)
+                continue
+            }
             // An offscreen row can also move *into* the middle of the
             // viewport, displacing the posts below it. Hold its old slot.
             let was = shown[row.mergeKey] ?? (landsBetween(row, first, last) ? previous(row.mergeKey) : nil)
@@ -69,7 +81,7 @@ public enum HeldRow {
                 others.append(row)
             }
         }
-        guard !kept.isEmpty else { return (rows, []) }
+        guard !kept.isEmpty || !withheld.isEmpty else { return (rows, []) }
         for row in kept {
             // After every row that comes before it, so the rows stay in
             // timeline order.
@@ -85,7 +97,7 @@ public enum HeldRow {
             }
             others.insert(row, at: low)
         }
-        return (others, kept.map(\.mergeKey))
+        return (others, kept.map(\.mergeKey) + withheld)
     }
     /// Whether a row would split two posts that are on the screen.
     public static func landsBetween(_ row: TimelineRow, _ first: TimelineRow, _ last: TimelineRow) -> Bool {

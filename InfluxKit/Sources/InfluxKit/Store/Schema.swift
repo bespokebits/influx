@@ -506,6 +506,21 @@ enum Schema {
                 t.column("fetchedAt", .datetime).notNull()
             }
         }
+        // Articles that Influx Sync serves (ADR 0045): when the server
+        // first stored each one (`item.servedAt`, its position), and how far
+        // this device has read the server's list (`ServedFeedState`). Both
+        // are local, never synced. An older build ignores the column and the
+        // table.
+        migrator.registerMigration("v32: served articles") { db in
+            try db.alter(table: Item.databaseTableName) { t in
+                t.add(column: "servedAt", .datetime)
+            }
+            try db.create(table: ServedFeedState.databaseTableName) { t in
+                t.primaryKey("key", .text)
+                t.column("cursor", .text)
+                t.column("pushedFeeds", .text)
+            }
+        }
         return migrator
     }
 }
