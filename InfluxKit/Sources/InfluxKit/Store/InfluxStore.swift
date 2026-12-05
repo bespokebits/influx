@@ -802,6 +802,12 @@ public final class InfluxStore: Sendable {
             // A synced marker or position whose row never turned up within
             // the longest retention window never will.
             let longAgo = now.addingTimeInterval(-Self.articleRetention)
+            try db.execute(literal: """
+                DELETE FROM readerArticle WHERE fetchedAt < \(longAgo) AND NOT EXISTS (
+                    SELECT 1 FROM item JOIN articleBookmark USING (mergeKey)
+                    WHERE item.url = readerArticle.url AND articleBookmark.isBookmarked AND item.kind = \(Item.Kind.article.rawValue)
+                )
+                """)
             try PendingLastReadMarker.filter(Column("updatedAt") < longAgo).deleteAll(db)
             let unplaced = try PendingTimelinePosition.select(Column("mergeKey"), as: String.self).filter(Column("receivedAt") < longAgo).fetchAll(db)
             try PendingTimelinePosition.filter(keys: unplaced).deleteAll(db)
@@ -898,6 +904,13 @@ public final class InfluxStore: Sendable {
             let inserted = try Self.insert(page.items.filter { $0.sourceID == sourceID }, identities: page.identities,
                                            belowTheLine: belowTheLine ? onScreen.bottoms : nil, catchUpFrom: page.catchUpFrom,
                                            via: via, db)
+            for (remoteID, article) in page.feedArticles {
+                let body = try JSONEncoder().encode(article)
+                try db.execute(sql: """
+                    INSERT OR IGNORE INTO feedArticle (itemID, body)
+                    SELECT id, ? FROM item WHERE sourceID = ? AND remoteID = ? AND kind = ?
+                    """, arguments: [body, sourceID, remoteID, Item.Kind.article.rawValue])
+            }
             let next = state.recording(page, direction: request.direction, at: request.now)
             // A state that moved only its times is left for a while, so a
             // page of posts already stored wakes nothing that observes it.

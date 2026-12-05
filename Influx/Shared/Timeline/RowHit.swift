@@ -16,7 +16,8 @@ enum RowHit {
     /// A link in the text, the link card, or the author.
     case link(URL)
     /// Anywhere on an article: its page, which also marks it read.
-    case article(TimelineRow, URL)
+    case article(TimelineRow, URL?)
+    case reader(ReaderDestination)
 
     /// `point` is measured from the row's top left. The icons come first,
     /// since their tap targets reach a little past the icons themselves.
@@ -28,12 +29,11 @@ enum RowHit {
             if VideoPlayback.canPlay(media) { return .video(media) }
             if media.kind == .image { return .image(media) }
         }
-        if let frame = geometry.link, frame.contains(point), let url = row.linkCard.flatMap({ URL(string: $0.url) }) {
-            // An article's card opens the article, which marks it read.
-            return row.kind == .article ? .article(row, url) : .link(url)
+        if let frame = geometry.link, frame.contains(point), let card = row.linkCard, let hit = cardHit(card, row: row) {
+            return hit
         }
-        if let frame = geometry.quote, frame.contains(point), let url = row.quote?.url.flatMap({ URL(string: $0) }) {
-            return .link(url)
+        if let frame = geometry.quote, frame.contains(point), let quote = row.quote, let hit = quoteHit(quote) {
+            return hit
         }
         if geometry.body.contains(point),
            let url = RowText.link(at: CGPoint(x: point.x - geometry.body.minX, y: point.y - geometry.body.minY),
@@ -58,13 +58,21 @@ enum RowHit {
     static func opening(_ row: TimelineRow) -> RowHit? {
         switch row.kind {
         case .post:
-            // Without a thread, the post's own page has the rest of it. A
-            // rich post always opens its original; its thread, where it
-            // has one, is in the item menu.
-            return row.hasThread && !row.isRich ? .thread(row) : originalLink(row)
+            return row.hasThread ? .thread(row) : originalLink(row)
         case .article:
-            return row.url.flatMap { URL(string: $0) }.map { .article(row, $0) }
+            return .article(row, ItemMenu.originalURL(row))
         }
+    }
+
+    private static func cardHit(_ card: Item.LinkCard, row: TimelineRow) -> RowHit? {
+        guard let url = URL(string: card.url), ["https", "http"].contains(url.scheme?.lowercased()) else { return nil }
+        if row.kind == .article, row.url == card.url { return .article(row, url) }
+        return .reader(.article(ArticleDestination(card: card, url: url)))
+    }
+
+    private static func quoteHit(_ quote: Item.Quote) -> RowHit? {
+        if !quote.isUnavailable { return .reader(.quote(quote)) }
+        return quote.url.flatMap(URL.init(string:)).map { .link($0) }
     }
 
     private static func originalLink(_ row: TimelineRow) -> RowHit? {
@@ -83,11 +91,11 @@ enum RowHit {
             // thread.
             actions.append(("Open thread", .thread(row)))
         }
-        if let card = row.linkCard, let url = URL(string: card.url) {
-            actions.append(("Open link: \(card.title)", row.kind == .article ? .article(row, url) : .link(url)))
+        if let card = row.linkCard, let hit = cardHit(card, row: row) {
+            actions.append(("Open link: \(card.title)", hit))
         }
-        if let quote = row.quote, let url = quote.url.flatMap({ URL(string: $0) }) {
-            actions.append((quote.isUnavailable ? "Open quoted post's address" : "Open quoted post by \(quote.authorName)", .link(url)))
+        if let quote = row.quote, let hit = quoteHit(quote) {
+            actions.append((quote.isUnavailable ? "Open quoted post's address" : "Open quoted post by \(quote.authorName)", hit))
         }
         for link in row.links {
             guard let url = URL(string: link.url), let range = Range(NSRange(location: link.start, length: link.length), in: row.body) else { continue }
@@ -103,8 +111,8 @@ enum RowHit {
         if let profile = RowText.profileURL(row) {
             actions.append(("Open \(row.authorName)'s profile", .link(profile)))
         }
-        if row.kind == .article, let url = row.url.flatMap({ URL(string: $0) }) {
-            actions.append(("Open article", .article(row, url)))
+        if row.kind == .article {
+            actions.append(("Open article", .article(row, ItemMenu.originalURL(row))))
         } else if let original = ItemMenu.original(of: row) {
             actions.append(("Open original", original))
         }

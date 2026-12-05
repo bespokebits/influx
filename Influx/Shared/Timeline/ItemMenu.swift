@@ -1,7 +1,5 @@
 // The item menu: what a right-click on the Mac, a long press on iOS and
-// the Item menu offer on a row. Opening the original is the same open a
-// tap on an article makes, so an article opened from here is marked read
-// too.
+// the Item menu offer on a row. Opening the original uses its web address.
 import Foundation
 import SwiftUI
 import InfluxKit
@@ -88,9 +86,9 @@ enum ItemMenu {
         return url
     }
 
-    /// Opening the original as a tap would: an article's also marks it read.
+    /// The original always opens outside the Reader.
     static func original(of row: TimelineRow) -> RowHit? {
-        originalURL(row).map { row.kind == .article ? .article(row, $0) : .link($0) }
+        originalURL(row).map { .link($0) }
     }
 
     /// The row's words: an article's title and summary, or a post's text.

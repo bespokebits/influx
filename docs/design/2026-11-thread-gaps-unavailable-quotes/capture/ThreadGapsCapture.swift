@@ -605,7 +605,7 @@ private func writePNG(_ image: CGImage, to url: URL) throws {
             // case: it is captured once, for the first.
             if name == Fixture.gapCases[0].0 {
                 SampleConnector.captureThread = thread
-                try await shoot(AnyView(ThreadScreen(post: thread.post, interactions: interactions) {}), dark: dark,
+                try await shoot(AnyView(ReaderSheet(root: .thread(thread.post), interactions: interactions) {}), dark: dark,
                                 to: folder.appending(path: "\(platform)-gaps-current-\(name)-\(look).png"))
             }
             for treatment in Treatment.allCases {
@@ -616,7 +616,7 @@ private func writePNG(_ image: CGImage, to url: URL) throws {
 
         // The thread with an unavailable quote.
         SampleConnector.captureThread = Fixture.quoteThread
-        try await shoot(AnyView(ThreadScreen(post: Fixture.quoteThread.post, interactions: interactions) {}), dark: dark,
+        try await shoot(AnyView(ReaderSheet(root: .thread(Fixture.quoteThread.post), interactions: interactions) {}), dark: dark,
                         to: folder.appending(path: "\(platform)-thread-quote-current-\(look).png"))
         for treatment in Treatment.allCases {
             try await shoot(AnyView(MockThreadScreen(thread: Fixture.quoteThread, quotes: treatment)), dark: dark,

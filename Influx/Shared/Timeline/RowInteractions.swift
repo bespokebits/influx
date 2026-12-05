@@ -88,19 +88,20 @@ final class RowInteractions {
         try? await app.store.ownBookmark(of: item)
     }
 
-    /// What a thread view opens with: the row's stored post (for a rich
-    /// post, its copy that names the thread), and the connector to fetch
-    /// the rest through. Nil when the post has gone or its account isn't
-    /// signed in here.
-    func thread(for row: TimelineRow) async -> (post: Item, connector: any Connector)? {
-        guard let item = try? await app.store.item(id: row.threadItemID ?? row.id),
-              let connector = app.connector(forSource: item.sourceID) else { return nil }
-        return (item, connector)
+    /// A signed-out Reader still opens the post already on this device.
+    func threadPost(for row: TimelineRow) async -> Item? {
+        try? await app.store.item(id: row.threadItemID ?? row.id)
     }
 
     func markRead(_ row: TimelineRow) {
         let store = app.store
         Task { try? await store.setArticle(mergeKey: row.mergeKey, read: true) }
+    }
+
+    var articles: ArticleLibrary { app.feeds.articles }
+
+    func replyConnector(for post: Item) -> (any ReplyConnector)? {
+        connector(forSource: post.sourceID) as? any ReplyConnector
     }
 
     var actions: PostActions { app.postActions }

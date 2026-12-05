@@ -242,3 +242,39 @@ public struct BlueskyConnector: Connector {
         return Cursor(rawValue: next)
     }
 }
+
+extension BlueskyConnector: ReplyConnector {
+    public func replyOptions(for item: ItemReference) async throws -> ReplyOptions {
+        guard let ref = BlueskyMapping.ActionRef(item.actionRef),
+              case .post(let view, _, _) = try await account.postThread(ref.uri).thread,
+              view.uri == ref.uri else { throw ConnectorError.notFound }
+        let parent = ["uri": view.uri, "cid": view.cid]
+        var root = parent
+        if let reply = view.record.reply {
+            guard let first = reply.root, let cid = first.cid else { throw ConnectorError.badResponse("missing thread root") }
+            root = ["uri": first.uri, "cid": cid]
+        }
+        let name = await account.session.identity.handle.map { "@" + $0 } ?? account.accountID
+        return ReplyOptions(account: name, limit: 300, visibilities: [], initialVisibility: nil,
+                            parent: parent, root: root, mention: ("@" + view.author.handle, view.author.did))
+    }
+
+    public func reply(to item: ItemReference, text: String, options: ReplyOptions, visibility: ReplyVisibility?, draft: ReplyDraftID) async throws {
+        guard let ref = BlueskyMapping.ActionRef(item.actionRef), let parent = options.parent, parent["uri"] == ref.uri,
+              let root = options.root, text.utf8.count <= 3000, options.remaining(text) >= 0,
+              !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw ConnectorError.badResponse("invalid reply") }
+        var record: [String: any Sendable] = ["text": text, "reply": ["parent": parent, "root": root]]
+        if let mention = options.mention, text.hasPrefix(mention.handle + " ") {
+            let facet: [String: any Sendable] = [
+                "index": ["byteStart": 0, "byteEnd": mention.handle.utf8.count],
+                "features": [["$type": "app.bsky.richtext.facet#mention", "did": mention.did]],
+            ]
+            record["facets"] = [facet]
+        }
+        do {
+            _ = try await account.createRecord(collection: "app.bsky.feed.post", record: record, key: draft.recordKey)
+        } catch {
+            guard await account.hasReply(key: draft.recordKey, text: text, parent: parent, root: root) else { throw error }
+        }
+    }
+}

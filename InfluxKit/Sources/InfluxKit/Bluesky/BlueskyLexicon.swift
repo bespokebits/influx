@@ -128,8 +128,9 @@ indirect enum ThreadNode: Decodable, Sendable {
 /// The parts of an `app.bsky.feed.post` record Influx shows.
 struct PostRecord: Decodable, Sendable {
     struct Reply: Decodable, Sendable {
-        struct StrongRef: Decodable, Sendable { var uri: String }
+        struct StrongRef: Decodable, Sendable { var uri: String; var cid: String? }
         var parent: StrongRef
+        var root: StrongRef?
     }
 
     var text: String

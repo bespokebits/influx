@@ -107,7 +107,18 @@ final class TimelineTests: XCTestCase {
         XCTAssertTrue(thread["thread-missing-ancestors"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Some earlier posts were deleted by their authors."].exists)
         XCTAssertTrue(thread["thread-whole-ancestors"].exists)
-        XCTAssertTrue(thread["thread-quote"].exists)
+        let quote = thread["thread-quote"].firstMatch
+        let navigationBottom = app.navigationBars["Thread"].frame.maxY
+        for _ in 0..<3 where !quote.exists || quote.frame.minY < navigationBottom {
+            app.scrollViews.firstMatch.swipeDown()
+        }
+        XCTAssertGreaterThanOrEqual(quote.frame.minY, navigationBottom)
+        XCTAssertTrue(quote.isHittable)
+        quote.tap()
+        let quotePage = app.navigationBars["Quoted post"]
+        XCTAssertTrue(quotePage.waitForExistence(timeout: 5))
+        quotePage.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(app.buttons["thread-done"].waitForExistence(timeout: 5))
         // The post that opens its own thread takes on the card's identifier
         // too, so the card is the one that reads as the card.
         let unavailable = thread.matching(NSPredicate(format: "identifier == %@ AND label == %@", "thread-quote-unavailable",

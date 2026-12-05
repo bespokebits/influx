@@ -764,3 +764,28 @@ private func json(_ value: Any) -> FakeHTTPClient.Response {
         #expect(MastodonHTML.textAndLinks("<a href=\"mailto:a@b\">mail</a>").links.isEmpty)
     }
 }
+
+@Test func aReplyUsesTheOriginalStatusAndNeverWidensItsAudience() async throws {
+    let known = try fixture("home-timeline")
+    var parent = try #require((JSONSerialization.jsonObject(with: known) as? [[String: Any]])?.first)
+    parent["visibility"] = "private"
+    let parentData = try JSONSerialization.data(withJSONObject: parent)
+    let http = replay([
+        "/api/v1/statuses/123": .init(body: parentData),
+        "/api/v2/instance": .init(text: #"{"configuration":{"statuses":{"max_characters":550,"characters_reserved_per_url":23}}}"#),
+        "/api/v1/accounts/verify_credentials": .init(body: try fixture("verify-credentials")),
+        "/api/v1/statuses": .init(body: parentData),
+    ])
+    let connector = MastodonConnector(accountID: "@me@example.social", instance: instance, accessToken: "test", http: http)
+    let post = ItemReference(sourceID: home.id, remoteID: "boost", actionRef: "123")
+    let options = try await connector.replyOptions(for: post)
+    #expect(options.limit == 550)
+    #expect(options.visibilities == [.followers, .mentioned])
+    let draft = ReplyDraftID()
+    try await connector.reply(to: post, text: "@ana Hello", options: options, visibility: .followers, draft: draft)
+    let request = try #require(http.requests.last)
+    #expect(request.httpMethod == "POST")
+    #expect(request.value(forHTTPHeaderField: "Idempotency-Key") == draft.key)
+    let body = try JSONDecoder().decode([String: String].self, from: #require(request.httpBody))
+    #expect(body == ["in_reply_to_id": "123", "status": "@ana Hello", "visibility": "private"])
+}

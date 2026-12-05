@@ -204,3 +204,30 @@ public struct MastodonConnector: Connector {
         a.count != b.count ? a.count < b.count : a < b
     }
 }
+
+extension MastodonConnector: ReplyConnector {
+    public func replyOptions(for item: ItemReference) async throws -> ReplyOptions {
+        async let status = client.status(item.actionRef ?? item.remoteID)
+        async let config = client.replyConfiguration()
+        async let profile = client.verifyCredentials()
+        let (parent, limits, owner) = try await (status, config, profile)
+        guard let maximum = parent.visibility.flatMap(ReplyVisibility.init(rawValue:)),
+              let index = ReplyVisibility.allCases.firstIndex(of: maximum) else {
+            throw ConnectorError.badResponse("unknown post visibility")
+        }
+        let choices = Array(ReplyVisibility.allCases[index...])
+        let preferred = owner.source?.privacy.flatMap(ReplyVisibility.init(rawValue:))
+        let initial = preferred.map { choices.contains($0) ? $0 : maximum }
+        return ReplyOptions(account: accountID, limit: limits.limit,
+                            visibilities: choices, initialVisibility: initial,
+                            reservedURLLength: limits.reserved)
+    }
+
+    public func reply(to item: ItemReference, text: String, options: ReplyOptions, visibility: ReplyVisibility?, draft: ReplyDraftID) async throws {
+        guard options.account == accountID, let visibility, options.visibilities.contains(visibility),
+              options.remaining(text) >= 0, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw ConnectorError.badResponse("invalid reply")
+        }
+        try await client.sendReply(id: item.actionRef ?? item.remoteID, text: text, visibility: visibility, key: draft.key)
+    }
+}

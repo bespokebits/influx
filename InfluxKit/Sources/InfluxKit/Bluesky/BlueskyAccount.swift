@@ -164,13 +164,24 @@ public actor BlueskyAccount {
     }
 
     /// Writes a record (a like or a repost) to the reader's own repository.
-    func createRecord(collection: String, record: [String: any Sendable]) async throws -> CreatedRecord {
+    func createRecord(collection: String, record: [String: any Sendable], key: String? = nil) async throws -> CreatedRecord {
         var record = record
         record["$type"] = collection
         record["createdAt"] = ATDate.format(oauth.now())
-        return try await procedure("com.atproto.repo.createRecord", [
-            "repo": accountID, "collection": collection, "record": record,
-        ], viaAppView: false)
+        var input: [String: any Sendable] = ["repo": accountID, "collection": collection, "record": record]
+        input["rkey"] = key
+        return try await procedure("com.atproto.repo.createRecord", input, viaAppView: false)
+    }
+
+    /// A lost createRecord response can leave the reply published. Read the
+    /// draft's own key on the PDS before asking the reader to try again.
+    func hasReply(key: String, text: String, parent: [String: String], root: [String: String]) async -> Bool {
+        struct Stored: Decodable { var value: PostRecord }
+        guard let stored: Stored = try? await get("com.atproto.repo.getRecord", [
+            ("repo", accountID), ("collection", "app.bsky.feed.post"), ("rkey", key),
+        ], viaAppView: false), let reply = stored.value.reply else { return false }
+        return stored.value.text == text && reply.parent.uri == parent["uri"] && reply.parent.cid == parent["cid"]
+            && reply.root?.uri == root["uri"] && reply.root?.cid == root["cid"]
     }
 
     /// Deletes one of the reader's records by its `at://` URI. Only records
@@ -201,13 +212,13 @@ public actor BlueskyAccount {
 
     // MARK: Requests
 
-    private func get<Value: Decodable>(_ method: String, _ parameters: [(String, String?)]) async throws -> Value {
+    private func get<Value: Decodable>(_ method: String, _ parameters: [(String, String?)], viaAppView: Bool = true) async throws -> Value {
         var parts = URLComponents(url: session.identity.pds.appending(path: "xrpc/\(method)"), resolvingAgainstBaseURL: false)!
         let items = parameters.compactMap { name, value in value.map { URLQueryItem(name: name, value: $0) } }
         parts.queryItems = items.isEmpty ? nil : items
         var request = URLRequest(url: parts.url!)
         // The PDS forwards app.bsky calls to this app view.
-        request.setValue(Self.appView, forHTTPHeaderField: "atproto-proxy")
+        if viaAppView { request.setValue(Self.appView, forHTTPHeaderField: "atproto-proxy") }
         return try await call(method, request)
     }
 

@@ -494,6 +494,18 @@ enum Schema {
                 CREATE INDEX item_on_replyToKey ON item (replyToKey) WHERE replyToKey IS NOT NULL
                 """)
         }
+        migrator.registerMigration("v31: Reader articles") { db in
+            try db.execute(sql: "CREATE INDEX item_on_article_id ON item(id) WHERE kind = 'article'")
+            try db.create(table: "feedArticle") { t in
+                t.primaryKey("itemID", .integer).references("item", onDelete: .cascade)
+                t.column("body", .blob).notNull()
+            }
+            try db.create(table: "readerArticle") { t in
+                t.primaryKey("url", .text)
+                t.column("body", .blob)
+                t.column("fetchedAt", .datetime).notNull()
+            }
+        }
         return migrator
     }
 }

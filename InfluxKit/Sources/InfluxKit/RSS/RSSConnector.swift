@@ -136,15 +136,17 @@ public struct RSSConnector: Connector {
         if ArticleMapper.feedIcon(feed, feedURL: feedURL) == nil, let page = ArticleMapper.sitePage(feed, feedURL: feedURL) {
             siteIcon = await resolver.siteIcon(for: page)
         }
-        let items = await ArticleMapper.items(from: feed, feedURL: feedURL, source: source, fetchedAt: fetchedAt, stored: stored,
+        let entries = await ArticleMapper.items(from: feed, feedURL: feedURL, source: source, fetchedAt: fetchedAt, stored: stored,
                                               notBefore: notBefore, siteIcon: siteIcon, resolver: resolver)
         // The validators are kept only when they came from the origin the
         // next fetch goes to, the subscription's own: after a redirect
         // they are another server's.
         let address = source.url.flatMap(URL.init(string:)).map { HTTPRedirects.upgraded($0) ?? $0 }
         let validators = Validators(response: response).flatMap { validators in address.map(validators.came(from:)) == true ? validators : nil }
-        return FetchedPage(items: items, newer: validators?.cursor, older: nil,
+        var page = FetchedPage(items: entries.map(\.item), newer: validators?.cursor, older: nil,
                            articleIcon: ArticleMapper.declaredIcon(feed, siteIcon: siteIcon, feedURL: feedURL))
+        for entry in entries { page.feedArticles[entry.item.remoteID] = entry.article }
+        return page
     }
 
     /// What a conditional request sends back: the `ETag` and
@@ -209,29 +211,33 @@ enum ArticleMapper {
     /// a host the feed names, so an entry that would be dropped unstored,
     /// and so looked up again at every refresh, gets none.
     static func items(from feed: ParsedFeed, feedURL: URL?, source: Source, fetchedAt: Date, stored: Set<String>,
-                      notBefore: Date = .distantPast, siteIcon: String? = nil, resolver: MediaResolver) async -> [Item] {
+                      notBefore: Date = .distantPast, siteIcon: String? = nil, resolver: MediaResolver) async -> [(item: Item, article: ReaderArticle?)] {
         let daylight = labelsDaylightTimeAsStandard(source.url.flatMap(URL.init(string:)))
         let dated = feed.entries.enumerated().map { (index: $0.offset, entry: $0.element, date: date(of: $0.element, daylight: daylight, fetchedAt: fetchedAt)) }
         let kept = newest(RSSConnector.entryLimit, of: dated.filter {
             Refresher.keeps(.article, from: Item.retainedFrom(publishedAt: $0.date, fetchedAt: fetchedAt), notBefore: notBefore, now: fetchedAt)
         })
-        return await withTaskGroup(of: (Int, Item).self) { group in
+        return await withTaskGroup(of: (Int, Item, ReaderArticle?).self) { group in
             for (index, entry, _) in kept {
                 guard let item = item(from: entry, feed: feed, feedURL: feedURL, source: source, fetchedAt: fetchedAt,
                                       daylight: daylight, siteIcon: siteIcon) else { continue }
                 group.addTask {
-                    guard !stored.contains(item.remoteID) else { return (index, item) }
+                    let article = entry.content.flatMap { content in
+                        ReaderArticle.extract(feed.format == .json ? content : HTMLText.unescapingDoubleEscapedMarkup(content),
+                                              base: item.url.flatMap(URL.init(string:)) ?? feedURL)
+                    }
+                    guard !stored.contains(item.remoteID) else { return (index, item, article) }
                     var withImage = item
                     withImage.media = await media(for: entry, feedURL: feedURL, resolver: resolver)
                     if withImage.media.isEmpty {
                         withImage.linkCard = await videoCard(for: entry, resolver: resolver)
                     }
-                    return (index, withImage)
+                    return (index, withImage, article)
                 }
             }
-            var mapped: [(Int, Item)] = []
+            var mapped: [(Int, Item, ReaderArticle?)] = []
             for await entry in group { mapped.append(entry) }
-            return mapped.sorted { $0.0 < $1.0 }.map(\.1)
+            return mapped.sorted { $0.0 < $1.0 }.map { ($0.1, $0.2) }
         }
     }
 

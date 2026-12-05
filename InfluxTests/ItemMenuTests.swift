@@ -60,8 +60,8 @@ import InfluxKit
     @Test func articlesOpenTheirPageAndAreMarkedRead() async throws {
         let row = try await row(article(), source: .rss)
         #expect(ItemAction.available(for: row) == [.openOriginal, .bookmark, .copyLink, .copyText, .share, .details])
-        // The same open as a tap on the article, which marks it read.
-        guard case .article(_, let url) = ItemMenu.original(of: row) else {
+        // Open Original leaves the Reader.
+        guard case .link(let url) = ItemMenu.original(of: row) else {
             Issue.record("an article's original doesn't open the article")
             return
         }

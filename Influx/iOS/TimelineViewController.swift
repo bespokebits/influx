@@ -334,22 +334,27 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
             UIApplication.shared.open(url)
         case .article(let row, let url):
             interactions.markRead(row)
-            UIApplication.shared.open(url)
+            openReader(.article(ArticleDestination(row: row, url: url)))
+        case .reader(let destination): openReader(destination)
         }
+    }
+
+    private func openReader(_ destination: ReaderDestination) {
+        guard presentedViewController == nil else { return }
+        let screen = ReaderSheet(root: destination, interactions: interactions) { [weak self] in self?.dismiss(animated: true) }
+        let host = UIHostingController(rootView: screen)
+        host.modalPresentationStyle = .pageSheet
+        present(host, animated: true)
     }
 
     private func openThread(_ row: TimelineRow) {
         Task { [weak self] in
             guard let self else { return }
-            guard let (post, _) = await interactions.thread(for: row) else {
-                showNotice("Sign in to this account on this device to see the thread.")
+            guard let post = await interactions.threadPost(for: row) else {
+                showNotice("This post is no longer on this device.")
                 return
             }
-            guard presentedViewController == nil else { return }
-            let screen = ThreadScreen(post: post, interactions: interactions) { [weak self] in self?.dismiss(animated: true) }
-            let host = UIHostingController(rootView: screen)
-            host.modalPresentationStyle = .pageSheet
-            present(host, animated: true)
+            openReader(.thread(post))
         }
     }
 
@@ -417,7 +422,10 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
     private func perform(_ action: ItemAction, on row: TimelineRow) {
         switch action {
         case .openOriginal:
-            if let hit = ItemMenu.original(of: row) { perform(hit) }
+            if let url = ItemMenu.originalURL(row) {
+                if row.kind == .article { interactions.markRead(row) }
+                UIApplication.shared.open(url)
+            }
         case .openThread:
             openThread(row)
         case .openAuthor:

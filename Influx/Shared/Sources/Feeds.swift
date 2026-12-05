@@ -37,6 +37,9 @@ final class Feeds {
     /// The fetch under way, which overlapping calls join.
     @ObservationIgnored private var pass: Task<Void, Never>?
 
+    @ObservationIgnored lazy var articles = ArticleLibrary(store: store)
+    @ObservationIgnored private var caching: Task<Void, Never>?
+
     init(store: InfluxStore, isSample: Bool) {
         self.store = store
         self.isSample = isSample
@@ -61,6 +64,14 @@ final class Feeds {
             } catch {}
         }
         guard !isSample else { return }
+        caching = Task(priority: .utility) { [weak self, store] in
+            do {
+                for try await _ in store.observeNewestArticleID() {
+                    guard let self, !Task.isCancelled else { return }
+                    await articles.fill()
+                }
+            } catch {}
+        }
         loop = Task { [weak self] in
             await self?.refresh()
             while !Task.isCancelled, let feeds = self {
@@ -116,6 +127,7 @@ final class Feeds {
         guard force || prunedAt.map({ now.timeIntervalSince($0) >= RefreshCadence.feeds }) ?? true else { return }
         prunedAt = now
         _ = try? await store.prune()
+        Task(priority: .utility) { await articles.fill() }
     }
 
     /// Subscribes to a feed or site address; throws for the sheet to show.

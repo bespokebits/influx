@@ -64,9 +64,8 @@ public struct TimelineRow: Sendable, Hashable, Identifiable {
     /// item when it names one, else another rich copy of the post that
     /// does. Nil for every other row, whose thread opens from `id`.
     public var threadItemID: Int64? = nil
-    /// A rich feed's post (ADR 0031): its only action is Influx's own
-    /// bookmark, and a tap on it opens its original page, even where it
-    /// has a thread.
+    /// A rich feed's post (ADR 0031): its only timeline action is
+    /// Influx's own bookmark.
     public var isRich: Bool = false
 }
 

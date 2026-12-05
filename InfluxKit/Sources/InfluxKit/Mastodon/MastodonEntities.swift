@@ -16,6 +16,8 @@ extension Mastodon {
         /// The profile picture, and a still of it for an animated one.
         public var avatar: String?
         public var avatarStatic: String?
+        public struct Preferences: Codable, Sendable, Hashable { public var privacy: String? }
+        public var source: Preferences?
     }
 
     public struct Status: Codable, Sendable, Hashable {
@@ -28,6 +30,7 @@ extension Mastodon {
         public var account: Account
         /// HTML.
         public var content: String
+        public var visibility: String?
         public var spoilerText: String
         public var inReplyToId: String?
         public var inReplyToAccountId: String?
@@ -53,7 +56,7 @@ extension Mastodon {
         private var _reblog: Box?
 
         enum CodingKeys: String, CodingKey {
-            case id, uri, url, createdAt, account, content, spoilerText, inReplyToId, inReplyToAccountId
+            case id, uri, url, createdAt, account, content, visibility, spoilerText, inReplyToId, inReplyToAccountId
             case mentions, mediaAttachments, card, quote, filtered, favourited, reblogged, bookmarked
             case _reblog = "reblog"
         }

@@ -158,6 +158,8 @@ public struct FetchedPage: Sendable, Hashable {
     /// that join a row the timeline already has (`InfluxStore.record`). Nil
     /// for every other page, whose new items are all stored.
     public var catchUpFrom: Date?
+    /// Full content supplied inline by the feed, by remote ID. Kept outside timeline rows.
+    var feedArticles: [String: ReaderArticle] = [:]
 
     public init(items: [Item], identities: [String: [String]] = [:], newer: Cursor?, older: Cursor?, movedTo: String? = nil,
                 articleIcon: String? = nil, catchUpFrom: Date? = nil) {

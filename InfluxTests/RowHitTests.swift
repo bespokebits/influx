@@ -93,21 +93,17 @@ import InfluxKit
         #expect(hit(CGPoint(x: chip.midX, y: chip.midY), row) == nil, "the reply chip opened something")
     }
 
-    /// A rich post that names a thread offers it in the item menu, but a
-    /// tap on the post still opens its original, and its one icon is
-    /// Influx's own bookmark (ADR 0031).
-    @Test func aRichPostWithAThreadStillOpensItsOriginal() async throws {
+    @Test func aRichPostWithAThreadOpensTheReader() async throws {
         var item = post(viewer: nil)
         item.actionRef = "thread:contract-thread-1"
         let row = try await row(item, source: .sammyFeed)
         #expect(row.hasThread && row.isRich)
         #expect(RowAction.available(for: row) == [.bookmark])
         let geometry = RowLayout.geometry(for: row, in: environment)
-        guard case .link(let url) = hit(CGPoint(x: geometry.body.midX, y: geometry.body.midY), row) else {
-            Issue.record("body tap didn't open the original")
+        guard case .thread = hit(CGPoint(x: geometry.body.midX, y: geometry.body.midY), row) else {
+            Issue.record("body tap did not open the Reader")
             return
         }
-        #expect(url.absoluteString == "https://example.social/@ana/1")
         let icon = try #require(geometry.actions.first)
         guard case .action(.bookmark, _) = hit(CGPoint(x: icon.midX, y: icon.midY), row) else {
             Issue.record("the icon isn't the bookmark")
@@ -154,7 +150,7 @@ import InfluxKit
         item.url = "https://blog.example/post"
         let row = try await row(item, source: .rss)
         let geometry = RowLayout.geometry(for: row, in: environment)
-        guard case .article(_, let url) = hit(CGPoint(x: geometry.body.midX, y: geometry.body.midY), row) else {
+        guard case .article(_, let url?) = hit(CGPoint(x: geometry.body.midX, y: geometry.body.midY), row) else {
             Issue.record("article tap didn't open it")
             return
         }
@@ -244,6 +240,18 @@ import InfluxKit
         #expect(small.linkSummary == nil)
     }
 
+    @Test func postLinkCardsOpenArticlesInsideTheReader() async throws {
+        var item = post()
+        item.linkCard = .init(url: "https://example.com/story", site: "Example", title: "Headline")
+        let row = try await row(item)
+        let frame = try #require(RowLayout.geometry(for: row, in: environment).link)
+        guard case .reader(.article(let page)) = hit(CGPoint(x: frame.midX, y: frame.midY), row) else {
+            Issue.record("the link card did not open an article")
+            return
+        }
+        #expect(page.title == "Headline" && page.url?.absoluteString == item.linkCard?.url)
+    }
+
     @Test func aQuotedPostIsDrawnAndOpens() async throws {
         var item = post()
         item.quote = Item.Quote(mergeKey: "q", url: "https://example.social/@wnba/9", authorName: "WNBA", authorHandle: "@wnba@example.social",
@@ -252,11 +260,11 @@ import InfluxKit
         let geometry = RowLayout.geometry(for: row, in: environment)
         let quote = try #require(geometry.quote)
         #expect(quote.minY > geometry.body.maxY && geometry.quoteBody != nil)
-        guard case .link(let url) = hit(CGPoint(x: quote.midX, y: quote.midY), row) else {
+        guard case .reader(.quote(let opened)) = hit(CGPoint(x: quote.midX, y: quote.midY), row) else {
             Issue.record("quote didn't open")
             return
         }
-        #expect(url.absoluteString == "https://example.social/@wnba/9")
+        #expect(opened == item.quote)
     }
 
     @Test func aQuotedPostsPictureTopsItsCard() async throws {

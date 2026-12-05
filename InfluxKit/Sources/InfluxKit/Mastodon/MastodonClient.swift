@@ -160,13 +160,39 @@ public struct MastodonClient: Sendable {
         try await send(path, query: query)
     }
 
-    private func send(_ path: String, method: String = "GET", query: [URLQueryItem] = []) async throws(ConnectorError) -> Response {
+    func replyConfiguration() async throws -> (limit: Int, reserved: Int) {
+        struct Instance: Decodable {
+            struct Configuration: Decodable {
+                struct Statuses: Decodable { var maxCharacters: Int; var charactersReservedPerUrl: Int }
+                var statuses: Statuses
+            }
+            var configuration: Configuration
+        }
+        let instance: Instance = try await get("/api/v2/instance").decoded()
+        let statuses = instance.configuration.statuses
+        guard statuses.maxCharacters > 0, (0...1024).contains(statuses.charactersReservedPerUrl) else {
+            throw ConnectorError.badResponse("invalid reply limits")
+        }
+        return (statuses.maxCharacters, statuses.charactersReservedPerUrl)
+    }
+
+    func sendReply(id: String, text: String, visibility: ReplyVisibility, key: String) async throws {
+        let body = try JSONEncoder().encode(["status": text, "in_reply_to_id": id, "visibility": visibility.rawValue])
+        _ = try await send("/api/v1/statuses", method: "POST", body: body, key: key)
+    }
+
+    private func send(_ path: String, method: String = "GET", query: [URLQueryItem] = [], body: Data? = nil, key: String? = nil) async throws(ConnectorError) -> Response {
         var components = URLComponents(url: instance.appending(path: path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty {
             components.queryItems = query
         }
         var request = URLRequest(url: components.url!)
         request.httpMethod = method
+        if let body {
+            request.httpBody = body
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue(key, forHTTPHeaderField: "Idempotency-Key")
+        }
         request.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
 

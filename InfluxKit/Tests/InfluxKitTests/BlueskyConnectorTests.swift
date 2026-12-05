@@ -1004,3 +1004,47 @@ private func node(_ rkey: String, parent: [String: Any]? = nil, replies: [[Strin
         #expect(post.facets.isEmpty)
     }
 }
+
+@Test func aNestedReplyNamesTheOriginalRootAndTheSelectedParent() async throws {
+    let uri = "at://did:plc:ana/app.bsky.feed.post/parent"
+    let root = "at://did:plc:bo/app.bsky.feed.post/root"
+    let http = FakeHTTPClient { request in
+        if request.url?.lastPathComponent == "app.bsky.feed.getPostThread" {
+            return .init(text: """
+                {"thread":{"post":{"uri":"\(uri)","cid":"parent-cid","author":{"did":"did:plc:ana","handle":"ana.test"},
+                "record":{"text":"Earlier reply","reply":{"root":{"uri":"\(root)","cid":"root-cid"},"parent":{"uri":"\(root)","cid":"root-cid"}}},
+                "indexedAt":"2026-01-01T00:00:00Z"}}}
+                """)
+        }
+        return .init(text: #"{"uri":"at://did:plc:me/app.bsky.feed.post/reply","cid":"new-cid"}"#)
+    }
+    let connector = try makeConnector(http)
+    let post = ItemReference(sourceID: following.id, remoteID: uri, actionRef: BlueskyMapping.actionRef(uri: uri, cid: "parent-cid"))
+    let options = try await connector.replyOptions(for: post)
+    let draft = ReplyDraftID()
+    try await connector.reply(to: post, text: "@ana.test Hello", options: options, visibility: nil, draft: draft)
+    let request = try #require(http.requests.last)
+    let data = try #require(request.httpBody)
+    let body = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+    let record = try #require(body["record"] as? [String: Any])
+    let reply = try #require(record["reply"] as? [String: [String: String]])
+    #expect(reply["root"] == ["uri": root, "cid": "root-cid"])
+    #expect(reply["parent"] == ["uri": uri, "cid": "parent-cid"])
+    #expect(body["repo"] as? String == did)
+    #expect(body["rkey"] as? String == draft.recordKey)
+
+    // The first create succeeded but the caller missed its response. A
+    // retry of this draft can confirm that very record from its own PDS.
+    http.respond { request in
+        if request.url?.lastPathComponent == "com.atproto.repo.getRecord" {
+            return .init(text: """
+                {"value":{"text":"@ana.test Hello","reply":{"root":{"uri":"\(root)","cid":"root-cid"},"parent":{"uri":"\(uri)","cid":"parent-cid"}}}}
+                """)
+        }
+        return .init(status: 400, text: #"{"error":"InvalidRequest"}"#)
+    }
+    try await connector.reply(to: post, text: "@ana.test Hello", options: options, visibility: nil, draft: draft)
+    let verification = try #require(http.requests.last)
+    #expect(query(verification, "rkey") == draft.recordKey)
+    #expect(verification.value(forHTTPHeaderField: "atproto-proxy") == nil)
+}

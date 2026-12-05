@@ -110,7 +110,7 @@ import InfluxKit
             }
             #expect(row.mergeKey == "https://example.com/b")
             #expect(views.selectedID == SavedView.allID)
-            guard case .article(_, let page) = RowHit.opening(row) else {
+            guard case .article(_, let page?) = RowHit.opening(row) else {
                 Issue.record("an article's tap opens its page")
                 return
             }

@@ -9,16 +9,21 @@ import UIKit
 #endif
 import InfluxKit
 
-struct ThreadScreen: View {
-    let post: Item
+enum ReaderDestination: Hashable {
+    case article(ArticleDestination)
+    case quote(Item.Quote)
+    case thread(Item)
+}
+
+struct ReaderSheet: View {
+    let root: ReaderDestination
     let interactions: RowInteractions
     var close: () -> Void
-    @Environment(\.openURL) private var openURL
 
     var body: some View {
         NavigationStack {
-            ThreadPage(post: post, interactions: interactions)
-                .navigationDestination(for: Item.self) { ThreadPage(post: $0, interactions: interactions) }
+            page(root)
+                .navigationDestination(for: ReaderDestination.self) { page($0) }
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Done", action: close)
@@ -29,8 +34,33 @@ struct ThreadScreen: View {
         // A video played from the thread stops with it.
         .onDisappear { VideoPlayback.stop() }
         #if os(macOS)
-        .frame(minWidth: 480, idealWidth: 560, minHeight: 520, idealHeight: 720)
+        .frame(minWidth: 480, idealWidth: 680, minHeight: 520, idealHeight: 720)
         #endif
+    }
+
+    @ViewBuilder private func page(_ destination: ReaderDestination) -> some View {
+        switch destination {
+        case .article(let article): ArticlePage(page: article, library: interactions.articles)
+        case .thread(let post): ThreadPage(post: post, interactions: interactions)
+        case .quote(let quote):
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(quote.authorName).font(.headline)
+                    Text(quote.authorHandle).font(.caption)
+                    Text(quote.body).font(.system(.title3, design: .serif)).textSelection(.enabled)
+                    if let image = quote.image { RemoteImage(media: image) }
+                    if let address = quote.url, let url = URL(string: address), ["https", "http"].contains(url.scheme?.lowercased()) {
+                        Divider()
+                        ReaderExternalLinks(url: url)
+                    }
+                }
+                .frame(maxWidth: 620, alignment: .leading)
+                .padding(20).frame(maxWidth: .infinity)
+            }
+            .background(Color.paint(Broadsheet.paper))
+            .foregroundStyle(Color.paint(Broadsheet.ink)).tint(Color.paint(Broadsheet.ink))
+            .navigationTitle("Quoted post")
+        }
     }
 }
 
@@ -48,6 +78,7 @@ private struct ThreadPage: View {
     /// only seen here has no action at all.
     @State private var ownBookmarks: Set<String> = []
     @State private var notice: String?
+    @State private var replyTarget: Item?
     @State private var shownImage: ShownImage?
 
     private struct ShownImage: Identifiable {
@@ -79,6 +110,10 @@ private struct ThreadPage: View {
                             ProgressView().frame(maxWidth: .infinity).padding(24)
                         }
                     }
+                    if let address = post.url, let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased()) {
+                        ReaderExternalLinks(url: url, bluesky: post.sourceID.hasPrefix("bluesky:"))
+                            .font(.callout).padding(20)
+                    }
                 }
             }
             .onChange(of: thread?.ancestors.count) { scroller.scrollTo("focus", anchor: .top) }
@@ -103,6 +138,14 @@ private struct ThreadPage: View {
         }
         .accessibilityIdentifier("thread")
         .task { await load() }
+        .sheet(isPresented: Binding(get: { replyTarget != nil }, set: { if !$0 { replyTarget = nil } })) {
+            if let replyTarget {
+                ReplySheet(post: replyTarget, interactions: interactions) {
+                    notice = "Reply sent."
+                    Task { await load(refresh: true) }
+                }
+            }
+        }
         // Back from a deeper thread page, where the reader may have acted
         // on the same posts: show them as they now stand.
         .onAppear {
@@ -131,7 +174,8 @@ private struct ThreadPage: View {
         // feed, the context around the post names none.
         let opensThread = interactions.connector(forSource: item.sourceID)?.offersThread(of: ItemReference(item)) ?? false
         return ThreadPostView(item: shown, depth: depth, isFocus: isFocus, opensThread: opensThread,
-                              actions: ownBookmark ? [.bookmark] : [.boost, .like, .bookmark], open: open) { toggle in
+                              actions: ownBookmark ? [.bookmark] : [.boost, .like, .bookmark],
+                              reply: interactions.replyConnector(for: item) == nil ? nil : { replyTarget = item }, open: open) { toggle in
             // Shows the change at once, as the timeline does.
             let viewer = shown.viewer ?? Item.Viewer()
             if viewer.unconfirmed != true { viewers[shown.mergeKey] = viewer.applying(viewer.action(toggle)) }
@@ -184,9 +228,9 @@ private struct ThreadPage: View {
         }
     }
 
-    private func load() async {
+    private func load(refresh: Bool = false) async {
         await findOwnBookmarks(of: [post])
-        guard thread == nil, let connector = interactions.connector(forSource: post.sourceID) else {
+        guard thread == nil || refresh, let connector = interactions.connector(forSource: post.sourceID) else {
             if thread == nil { failure = "Sign in to this account on this device to see the thread." }
             return
         }
@@ -217,6 +261,7 @@ private struct ThreadPostView: View {
     let opensThread: Bool
     /// The icons under the post, shown when it has viewer state.
     let actions: [RowAction]
+    let reply: (() -> Void)?
     let open: (Item.Media) -> Void
     let toggle: (Item.Viewer.Toggle) -> Void
 
@@ -224,25 +269,17 @@ private struct ThreadPostView: View {
     private var indent: CGFloat { CGFloat(min(depth, 4)) * 16 }
 
     var body: some View {
-        let content = VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text(item.authorName).fontWeight(.medium).foregroundStyle(Color.paint(Broadsheet.ink))
-                Text("\(item.authorHandle) · \(item.publishedAt.formatted(.dateTime.month(.abbreviated).day().hour().minute()))")
-                    .foregroundStyle(Color.paint(Broadsheet.ink2))
-                    .lineLimit(1)
+        VStack(alignment: .leading, spacing: 6) {
+            if isFocus || !opensThread {
+                postText
+            } else {
+                NavigationLink(value: ReaderDestination.thread(item)) { postText }.buttonStyle(.plain)
             }
-            .font(.caption)
-            Text(Self.attributedBody(item))
-                .font(.system(isFocus ? .title3 : .body, design: .serif))
-                .foregroundStyle(Color.paint(Broadsheet.ink))
-                .tint(Color.paint(Broadsheet.ink))
-                .textSelection(.enabled)
-                .fixedSize(horizontal: false, vertical: true)
-            if let card = item.linkCard, let url = URL(string: card.url) {
-                Link(destination: url) {
+            if let card = item.linkCard, let url = URL(string: card.url), ["https", "http"].contains(url.scheme?.lowercased()) {
+                NavigationLink(value: ReaderDestination.article(ArticleDestination(card: card, url: url))) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(card.site.uppercased()).font(.caption2).foregroundStyle(Color.paint(Broadsheet.ink2))
-                        Text(card.title).font(.system(.subheadline, design: .serif)).foregroundStyle(Color.paint(Broadsheet.ink))
+                        Text("\(card.title) ›").font(.system(.subheadline, design: .serif)).foregroundStyle(Color.paint(Broadsheet.ink))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
@@ -258,6 +295,10 @@ private struct ThreadPostView: View {
             }
             if let viewer = item.viewer {
                 HStack(spacing: 28) {
+                    if let reply {
+                        Button(action: reply) { Image(systemName: "arrowshape.turn.up.left").frame(minWidth: 32, minHeight: 32) }
+                            .buttonStyle(.plain).accessibilityLabel("Reply")
+                    }
                     ForEach(actions, id: \.self) { action in
                         let (name, on) = RowText.symbol(action, viewer)
                         Button {
@@ -288,12 +329,23 @@ private struct ThreadPostView: View {
                 Rectangle().fill(Color.paint(Broadsheet.rule)).frame(width: 1).padding(.leading, 12 + indent - 8)
             }
         }
+    }
 
-        if isFocus || !opensThread {
-            content
-        } else {
-            NavigationLink(value: item) { content }
-                .buttonStyle(.plain)
+    private var postText: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text(item.authorName).fontWeight(.medium).foregroundStyle(Color.paint(Broadsheet.ink))
+                Text("\(item.authorHandle) · \(item.publishedAt.formatted(.dateTime.month(.abbreviated).day().hour().minute()))")
+                    .foregroundStyle(Color.paint(Broadsheet.ink2))
+                    .lineLimit(1)
+            }
+            .font(.caption)
+            Text(Self.attributedBody(item))
+                .font(.system(isFocus ? .title3 : .body, design: .serif))
+                .foregroundStyle(Color.paint(Broadsheet.ink))
+                .tint(Color.paint(Broadsheet.ink))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -357,7 +409,9 @@ struct ThreadQuoteCard: View {
     let quote: Item.Quote
 
     var body: some View {
-        if let url = quote.url.flatMap({ URL(string: $0) }) {
+        if !quote.isUnavailable {
+            NavigationLink(value: ReaderDestination.quote(quote)) { card }.buttonStyle(.plain)
+        } else if let url = quote.url.flatMap({ URL(string: $0) }) {
             Link(destination: url) { card }
                 .buttonStyle(.plain)
         } else {
