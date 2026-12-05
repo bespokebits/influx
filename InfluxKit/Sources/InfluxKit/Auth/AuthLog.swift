@@ -12,8 +12,10 @@ public enum AuthLog {
     #endif
 
     /// A token endpoint's refusal: the service, the HTTP status, and the
-    /// OAuth `error` and `error_description` it sent, if any.
-    static func refused(_ service: String, account: String, status: Int, data: Data) {
+    /// OAuth `error` and `error_description` it sent, if any. Returns the
+    /// same without the account, for a diagnostics line.
+    @discardableResult
+    static func refused(_ service: String, account: String, status: Int, data: Data) -> String {
         struct Body: Decodable {
             var error: String?
             var error_description: String?
@@ -24,6 +26,7 @@ public enum AuthLog {
         #if canImport(os)
         log.error("\(service, privacy: .public) refresh refused: HTTP \(status, privacy: .public) error=\(error, privacy: .public) description=\(description, privacy: .public) account=\(account, privacy: .private(mask: .hash))")
         #endif
+        return "HTTP \(status) error=\(error) description=\(description)"
     }
 
     /// A request a service refused although its token was fresh, which

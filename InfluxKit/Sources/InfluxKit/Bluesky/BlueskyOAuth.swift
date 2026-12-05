@@ -226,6 +226,9 @@ public struct BlueskyOAuth: Sendable {
     let crypto: OAuthCrypto
     let now: @Sendable () -> Date
     var resolver: ATIdentityResolver
+    /// When a refresh token may be spent, and where a refresh's account of
+    /// itself goes. The app sets it; anything is allowed without.
+    public var refreshConditions = BlueskyRefreshConditions()
 
     /// `earlierClients` are the clients sessions stored here may have
     /// started with besides `configuration`; such a session is refreshed
@@ -403,7 +406,8 @@ public struct BlueskyOAuth: Sendable {
             client: client, issuer: session.issuer, clientKeyID: session.clientKeyID, key: key, nonce: nonce
         )
         guard response.statusCode == 200 else {
-            AuthLog.refused("Bluesky", account: session.accountID, status: response.statusCode, data: data)
+            let refusal = AuthLog.refused("Bluesky", account: session.accountID, status: response.statusCode, data: data)
+            refreshConditions.note("Bluesky refresh refused: \(refusal)")
             let error = Self.failure(data, response)
             // A spent, revoked or expired refresh token ends the session.
             if case .oauth("invalid_grant") = error { throw BlueskyError.signInRequired }

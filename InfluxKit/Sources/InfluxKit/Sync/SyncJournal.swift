@@ -26,6 +26,8 @@ public struct SyncJournalEntry: Codable, Sendable, Hashable, FetchableRecord, Pe
         case sync
         /// What the timeline did: following a place, holding its top row.
         case timeline
+        /// A sign-in renewed, refused or put off (influx-dev #372).
+        case account
     }
 
     public var id: Int64?

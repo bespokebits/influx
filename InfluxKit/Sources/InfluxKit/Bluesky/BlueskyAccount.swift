@@ -24,6 +24,10 @@ import FoundationNetworking
 /// new one. An ended session's credentials are left in place rather than
 /// deleted, because the deletion would reach the other devices too, and the
 /// one this device has may only be the old copy.
+///
+/// A refresh is only started when the app's `BlueskyRefreshConditions`
+/// allow it (influx-dev #372): an answer that never reaches the app leaves
+/// it with a spent token, and the next refresh then ends the session.
 public actor BlueskyAccount {
     public private(set) var session: BlueskySession
     /// The account's DID: what sources and the credential store call it.
@@ -48,6 +52,9 @@ public actor BlueskyAccount {
     private var endedRefreshToken: String?
     /// Set while the session in memory is newer than the stored one.
     private var unsaved = false
+    /// Set while a refresh waits for the app to be on screen, so the wait
+    /// is noted once.
+    private var putOff = false
 
     private struct Refreshed: Sendable {
         var session: BlueskySession
@@ -340,32 +347,60 @@ public actor BlueskyAccount {
 
     /// Replaces the session with a refreshed one, sharing a refresh already
     /// under way. Throws `ConnectorError.unauthorized` once the session has
-    /// ended, and then forgets the stored credentials.
+    /// ended, and then forgets the stored credentials. Throws `FetchPutOff`
+    /// while the app's conditions don't allow a refresh to start.
     func refresh() async throws {
         // After sign-out, a refresh would store a new session again.
+        try checkNotEnded()
+        let conditions = oauth.refreshConditions
+        if refreshing == nil, await !conditions.allowed() {
+            // The system may stop the app before the answer is stored, and
+            // the token would be spent for nothing (influx-dev #372). One
+            // line a wait, not one a fetch.
+            if !putOff {
+                putOff = true
+                conditions.note("Bluesky refresh put off: the app is off screen")
+            }
+            throw FetchPutOff()
+        }
+        // The wait above lets other requests in; they may have ended the
+        // session, or started the refresh this one now shares.
         try checkNotEnded()
         let generation: Int
         let task: Task<Refreshed, any Error>
         if let refreshing {
             (generation, task) = refreshing
         } else {
+            putOff = false
             refreshGeneration += 1
             generation = refreshGeneration
             task = Task { [oauth, credentials, session, authorizationNonce] in
+                // Held from before the request until the new session is
+                // stored, so leaving the app mid-refresh doesn't lose it.
+                let release = await conditions.hold()
+                defer { release() }
+                conditions.note("Bluesky refresh started")
                 do {
                     let (refreshed, nonce) = try await oauth.refresh(session, nonce: authorizationNonce)
                     // The old refresh token is spent, so a failed write
                     // must not lose the new one.
                     let saved = (try? credentials.save(refreshed, for: refreshed.accountID)) != nil
+                    conditions.note(saved ? "Bluesky refresh stored" : "Bluesky refresh not stored: the keychain refused it, kept in memory")
                     return Refreshed(session: refreshed, nonce: nonce, saved: saved)
                 } catch BlueskyError.signInRequired {
                     // Another device may have spent the token and stored
                     // the new one, which works here too.
                     if let stored = try? credentials.load(BlueskySession.self, for: session.accountID),
                        stored.refreshToken != session.refreshToken {
+                        conditions.note("Bluesky refresh: took the session another holder stored")
                         return Refreshed(session: stored, nonce: nil, saved: true)
                     }
+                    conditions.note("Bluesky session ended: sign in again")
                     throw BlueskyError.signInRequired
+                } catch {
+                    // With no answer, the token may or may not be spent.
+                    conditions.note("Bluesky refresh failed: \(BlueskyRefreshConditions.describe(error))")
+                    throw error
                 }
             }
             refreshing = (generation, task)

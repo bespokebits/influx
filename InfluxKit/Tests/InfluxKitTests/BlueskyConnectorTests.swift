@@ -22,9 +22,44 @@ private func makeSession(expiresAt: Date = now.addingTimeInterval(600)) -> Blues
     )
 }
 
-private func makeAccount(_ http: any HTTPClient, session: BlueskySession = makeSession(), credentials: any CredentialStore = InMemoryCredentialStore()) throws -> BlueskyAccount {
+private func makeAccount(
+    _ http: any HTTPClient, session: BlueskySession = makeSession(), credentials: any CredentialStore = InMemoryCredentialStore(),
+    conditions: BlueskyRefreshConditions = BlueskyRefreshConditions()
+) throws -> BlueskyAccount {
     try credentials.save(session, for: session.accountID)
-    return try BlueskyAccount(session: session, oauth: BlueskyOAuth(configuration: .influxPublic, http: http, crypto: .fake(), now: { now }), credentials: credentials)
+    var oauth = BlueskyOAuth(configuration: .influxPublic, http: http, crypto: .fake(), now: { now })
+    oauth.refreshConditions = conditions
+    return try BlueskyAccount(session: session, oauth: oauth, credentials: credentials)
+}
+
+/// A token endpoint that answers every refresh with a second session.
+private func refreshingServer() -> FakeHTTPClient {
+    FakeHTTPClient { request in
+        if request.url?.path == "/oauth/token" {
+            return .init(body: try! JSONSerialization.data(withJSONObject: [
+                "access_token": "access-2", "token_type": "DPoP", "refresh_token": "refresh-2",
+                "expires_in": 300, "scope": "atproto transition:generic", "sub": did,
+            ]))
+        }
+        return .init(body: feedPage([1], cursor: nil))
+    }
+}
+
+/// What a refresh told the app, in order, and whether the app is on screen.
+private final class RefreshWatch: Sendable {
+    let lines = Mutex<[String]>([])
+    let onScreen = Mutex(true)
+
+    var conditions: BlueskyRefreshConditions {
+        BlueskyRefreshConditions(
+            allowed: { self.onScreen.withLock { $0 } },
+            hold: {
+                self.lines.withLock { $0.append("held") }
+                return { self.lines.withLock { $0.append("released") } }
+            },
+            note: { line in self.lines.withLock { $0.append(line) } }
+        )
+    }
 }
 
 private func makeConnector(_ http: FakeHTTPClient) throws -> BlueskyConnector {
@@ -237,6 +272,104 @@ private func fetchRequest(_ direction: FetchDirection, cursor: String? = nil) ->
             try await expired.timeline(cursor: nil)
         }
         #expect(http.requests.dropFirst(sent).allSatisfy { $0.url?.path == "/oauth/token" })
+    }
+
+    @Test func aRefreshWaitsUntilTheAppIsOnScreen() async throws {
+        let http = refreshingServer()
+        let watch = RefreshWatch()
+        watch.onScreen.withLock { $0 = false }
+        let credentials = InMemoryCredentialStore()
+        let account = try makeAccount(http, session: makeSession(expiresAt: now), credentials: credentials, conditions: watch.conditions)
+
+        // Off screen, the refresh token is not spent, and the request is
+        // put off, not refused. The wait is noted once.
+        for _ in 0..<2 {
+            await #expect(throws: FetchPutOff.self) {
+                try await account.timeline(cursor: nil)
+            }
+        }
+        #expect(http.requests.isEmpty)
+        #expect(watch.lines.withLock { $0 } == ["Bluesky refresh put off: the app is off screen"])
+        #expect(try credentials.load(BlueskySession.self, for: did)?.refreshToken == "refresh-1")
+
+        // Back on screen, the next request refreshes.
+        watch.onScreen.withLock { $0 = true }
+        let page = try await account.timeline(cursor: nil)
+        #expect(page.feed.count == 1)
+        #expect(try credentials.load(BlueskySession.self, for: did)?.refreshToken == "refresh-2")
+    }
+
+    @Test func aFetchPutOffShowsNoProblemAndDoesNotBackOff() async throws {
+        let http = refreshingServer()
+        let watch = RefreshWatch()
+        watch.onScreen.withLock { $0 = false }
+        let account = try makeAccount(http, session: makeSession(expiresAt: now), conditions: watch.conditions)
+        let connector = try BlueskyConnector(account: account, resolver: .testing(http))
+        let store = try InfluxStore.inMemory()
+        try await store.save(sources: [following])
+
+        let outcome = try await Refresher(store: store).refresh(following, with: connector, now: now)
+        #expect(outcome == .cancelled)
+        #expect(try await store.fetchState(sourceID: following.id)?.problem == nil)
+        var schedule = RefreshSchedule(jitter: { 1 })
+        schedule.finish(following.id, outcome, at: now)
+        #expect(schedule.failures(of: following.id) == 0)
+        #expect(http.requests.isEmpty)
+    }
+
+    @Test func aTokenThatStillWorksIsUsedWhileARefreshIsPutOff() async throws {
+        let http = refreshingServer()
+        let watch = RefreshWatch()
+        watch.onScreen.withLock { $0 = false }
+        let account = try makeAccount(http, session: makeSession(expiresAt: now.addingTimeInterval(30)), conditions: watch.conditions)
+        let page = try await account.timeline(cursor: nil)
+        #expect(page.feed.count == 1)
+        #expect(http.requests.allSatisfy { $0.url?.path != "/oauth/token" })
+        #expect(http.requests.last?.value(forHTTPHeaderField: "Authorization") == "DPoP access-1")
+    }
+
+    @Test func aRefreshHoldsTheSystemsTimeUntilItIsStored() async throws {
+        let http = refreshingServer()
+        let watch = RefreshWatch()
+        let account = try makeAccount(http, session: makeSession(expiresAt: now), conditions: watch.conditions)
+        _ = try await account.timeline(cursor: nil)
+        #expect(watch.lines.withLock { $0 } == ["held", "Bluesky refresh started", "Bluesky refresh stored", "released"])
+    }
+
+    @Test func aRefusedRefreshSaysWhyInItsLines() async throws {
+        let http = FakeHTTPClient { request in
+            if request.url?.path == "/oauth/token" {
+                return .init(status: 400, body: try! JSONSerialization.data(withJSONObject: [
+                    "error": "invalid_grant", "error_description": "Refresh token replayed",
+                ]))
+            }
+            return .init(body: feedPage([1], cursor: nil))
+        }
+        let watch = RefreshWatch()
+        let account = try makeAccount(http, session: makeSession(expiresAt: now), conditions: watch.conditions)
+        await #expect(throws: ConnectorError.unauthorized) {
+            try await account.timeline(cursor: nil)
+        }
+        #expect(watch.lines.withLock { $0 } == [
+            "held", "Bluesky refresh started",
+            "Bluesky refresh refused: HTTP 400 error=invalid_grant description=Refresh token replayed",
+            "Bluesky session ended: sign in again", "released",
+        ])
+        // No line names the account or holds a token.
+        #expect(watch.lines.withLock { $0 }.allSatisfy { !$0.contains(did) && !$0.contains("refresh-1") })
+    }
+
+    @Test func aRefreshWithNoAnswerSaysSoInItsLines() async throws {
+        let http = FakeHTTPClient { request in
+            if request.url?.path == "/oauth/token" { throw ConnectorError.offline }
+            return .init(body: feedPage([1], cursor: nil))
+        }
+        let watch = RefreshWatch()
+        let account = try makeAccount(http, session: makeSession(expiresAt: now), conditions: watch.conditions)
+        await #expect(throws: ConnectorError.offline) {
+            try await account.timeline(cursor: nil)
+        }
+        #expect(watch.lines.withLock { $0 } == ["held", "Bluesky refresh started", "Bluesky refresh failed: offline", "released"])
     }
 
     @Test func anEndedSessionSignsOutEvenWithTimeLeft() async throws {

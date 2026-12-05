@@ -3,6 +3,14 @@ import Foundation
 import FoundationNetworking
 #endif
 
+/// A fetch the connector didn't make because now is not the time, with
+/// nothing wrong: a Bluesky account whose sign-in can only be renewed on
+/// screen (influx-dev #372). A refresh that meets it ends as cancelled:
+/// the source shows no problem, and is asked again at its next interval.
+public struct FetchPutOff: Error, Sendable, Hashable {
+    public init() {}
+}
+
 /// Why a fetch or action failed. Each case shows as a quiet state on the
 /// source (`SourceProblem`), never as a modal.
 public enum ConnectorError: Error, Sendable, Hashable {

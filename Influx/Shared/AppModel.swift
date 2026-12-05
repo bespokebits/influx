@@ -149,19 +149,6 @@ final class AppModel {
             grant.end()
         }
     }
-
-    /// Time iOS grants to finish after the app leaves the screen. Ended
-    /// once, by the work finishing or by iOS running out of patience.
-    @MainActor
-    private final class BackgroundGrant {
-        var id = UIBackgroundTaskIdentifier.invalid
-
-        func end() {
-            guard id != .invalid else { return }
-            UIApplication.shared.endBackgroundTask(id)
-            id = .invalid
-        }
-    }
     #endif
     /// Sample runs only: adds 20 newer sample rows, to try appends.
     let addSampleRows: (@MainActor () async -> Void)?

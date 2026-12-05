@@ -144,7 +144,11 @@ final class Accounts {
         // Both Bluesky clients ask the signing service as an attested
         // install (ADR 0033). Sample runs and tests never sign in for real.
         let attestation = isSample || injected ? nil : CallerAttestation.app
-        bluesky = .influx(http: URLSession.shared, crypto: .system, attestation: attestation)
+        var bluesky = BlueskyOAuth.influx(http: URLSession.shared, crypto: .system, attestation: attestation)
+        // A refresh token is only spent while iOS won't stop the app
+        // before the answer is stored (influx-dev #372).
+        if !isSample, !injected { bluesky.refreshConditions = .app(store: store) }
+        self.bluesky = bluesky
     }
 
     /// Loads the accounts and starts refreshing them now, then each source

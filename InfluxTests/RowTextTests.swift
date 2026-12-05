@@ -52,13 +52,16 @@ import InfluxKit
         try await refresh("new", posted: boosted, at: boosted + 60)
         let read = try #require(try await store.rows().last)
         #expect(try await store.moveLastReadMarker(viewID: SavedView.allID, to: (read.sortDate, read.mergeKey)))
-        try await refresh("late", posted: written, at: boosted + 120)
+        // An hour older than the article read: one more than 12 hours older
+        // counts as listed again, and goes by its own time (influx-dev #355).
+        let posted = boosted - 3_600
+        try await refresh("late", posted: posted, at: boosted + 120)
         let late = try #require(try await store.rows().last)
         #expect(late.body == "late")
         #expect(late.sortDate > read.sortDate)
         let header = RowText.header(late, Typography(scale: 1)).string
-        let received = RowText.laterText(boosted + 120, after: written)
-        #expect(header.hasSuffix("\(written.formatted(.dateTime.weekday(.abbreviated).hour().minute())) → \(received)"))
+        let received = RowText.laterText(boosted + 120, after: posted)
+        #expect(header.hasSuffix("\(posted.formatted(.dateTime.weekday(.abbreviated).hour().minute())) → \(received)"))
     }
 }
 

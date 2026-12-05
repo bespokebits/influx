@@ -13,7 +13,8 @@ public struct Refresher: Sendable {
         case reachedOldest
         /// The fetch failed; the source now shows `error` as its problem.
         case failed(ConnectorError)
-        /// The task was cancelled before the page was stored; nothing was
+        /// The task was cancelled before the page was stored, or the
+        /// connector put the fetch off (`FetchPutOff`); nothing was
         /// recorded.
         case cancelled
         /// Another refresh of the source was already running, so this one
@@ -76,6 +77,10 @@ public struct Refresher: Sendable {
         do {
             page = try await connector.fetch(request, from: source)
         } catch is CancellationError {
+            return .cancelled
+        } catch is FetchPutOff {
+            // Nothing is wrong with the source and nothing was asked of
+            // it, so it shows no problem and doesn't back off.
             return .cancelled
         } catch {
             if Task.isCancelled {
