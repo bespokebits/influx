@@ -63,6 +63,33 @@ jobs:
           APT_PACKAGES: libsqlite3-dev
         run: scripts/swift-linux-test.sh
 
+  # Influx Sync's server package, server/sync-server: built and tested on
+  # Linux in the same pinned image. Only the private repository holds it;
+  # the public copy skips, and anywhere else a missing package fails.
+  sync-server:
+    name: sync-server
+    runs-on: ${{ github.event.repository.private && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and test the sync server on Linux (Swift 6.4)
+        env:
+          REPOSITORY: ${{ github.repository }}
+          PACKAGE_DIR: server/sync-server
+          # GRDB builds against the system SQLite headers.
+          APT_PACKAGES: libsqlite3-dev
+        run: |
+          if [ -f server/sync-server/Package.swift ]; then
+            scripts/swift-linux-test.sh
+          elif [ "$REPOSITORY" = bespokebits/influx ]; then
+            echo "No sync server in the public copy; skipping."
+          else
+            echo "server/sync-server/Package.swift is missing" >&2
+            exit 1
+          fi
+
   # Package pins: every Package.resolved copy matches, every Package.swift
   # requirement is met, and every pin a change adds is at least 14 days old
   # (scripts/check-swift-pins.py explains each rule). The token is the
@@ -81,6 +108,19 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 scripts/check-swift-pins.py --base HEAD^1 --package InfluxKit --copy Package.resolved
+      - name: The sync server's pins agree, meet Package.swift and are at least 14 days old
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          if [ -f server/sync-server/Package.swift ]; then
+            python3 scripts/check-swift-pins.py --base HEAD^1 --package server/sync-server
+          elif [ "$REPOSITORY" = bespokebits/influx ]; then
+            echo "No sync server in the public copy; skipping."
+          else
+            echo "server/sync-server/Package.swift is missing" >&2
+            exit 1
+          fi
 
   # The flux.bespokebits.dev Worker's tests: Node's built-in runner, no
   # packages (server/oauth-worker/README.md).

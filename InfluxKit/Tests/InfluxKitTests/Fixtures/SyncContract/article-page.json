@@ -1,0 +1,63 @@
+{
+  "articles": [
+    {
+      "arrivedAt": "2026-11-30T21:15:00.000Z",
+      "feed": "https://example.com/feed.xml",
+      "item": {
+        "authorAvatar": "https://example.com/icon.png",
+        "authorHandle": "example.com",
+        "authorName": "Example Journal",
+        "body": "The opening of the first article, as plain text.",
+        "fetchedAt": "2026-12-01T08:00:00.000Z",
+        "kind": "article",
+        "links": [],
+        "media": [],
+        "mergeKey": "https://example.com/2026/11/first-article",
+        "onlyInBookmarks": false,
+        "publishedAt": "2026-11-30T21:15:00.000Z",
+        "remoteID": "https://example.com/2026/11/first-article",
+        "sortDate": "2026-11-30T21:15:00.000Z",
+        "sourceID": "https://example.com/feed.xml",
+        "title": "The first article",
+        "url": "https://example.com/2026/11/first-article"
+      }
+    },
+    {
+      "arrivedAt": "2026-12-01T08:15:03.417Z",
+      "feed": "https://example.com/feed.xml",
+      "item": {
+        "authorAvatar": "https://example.com/icon.png",
+        "authorHandle": "example.com",
+        "authorName": "A. Writer",
+        "body": "The opening of the second article, with a picture.",
+        "fetchedAt": "2026-12-01T08:15:03.417Z",
+        "kind": "article",
+        "links": [
+          {
+            "length": 7,
+            "start": 4,
+            "url": "https://example.com/about"
+          }
+        ],
+        "media": [
+          {
+            "altText": "A lighthouse at dusk",
+            "height": 800,
+            "kind": "image",
+            "url": "https://example.com/images/lighthouse.jpg",
+            "width": 1200
+          }
+        ],
+        "mergeKey": "tag:example.com,2026:second-article",
+        "onlyInBookmarks": false,
+        "publishedAt": "2026-12-01T08:10:00.000Z",
+        "remoteID": "tag:example.com,2026:second-article",
+        "sortDate": "2026-12-01T08:10:00.000Z",
+        "sourceID": "https://example.com/feed.xml",
+        "title": "The second article",
+        "url": "https://example.com/2026/12/second-article"
+      }
+    }
+  ],
+  "next": "c2VxOjQy"
+}

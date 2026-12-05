@@ -1,0 +1,4 @@
+{
+  "identityToken": "header.payload.signature",
+  "nonce": "nonce-0123456789"
+}

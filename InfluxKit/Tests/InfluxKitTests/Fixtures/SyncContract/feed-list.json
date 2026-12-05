@@ -1,0 +1,6 @@
+{
+  "feeds": [
+    "https://example.com/feed.xml",
+    "https://example.com/blog/atom.xml"
+  ]
+}

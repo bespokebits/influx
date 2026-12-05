@@ -5,7 +5,9 @@
 #
 #   scripts/verify.sh                 every step
 #   scripts/verify.sh rules           the repository rules and the pins
-#   scripts/verify.sh package         InfluxKit's build and tests
+#   scripts/verify.sh package         InfluxKit's build and tests, and the
+#                                     sync server's where the checkout has
+#                                     it (server/sync-server)
 #   scripts/verify.sh apps            both app schemes' tests (Mac only)
 #   scripts/verify.sh apps --print    the project generation and the two
 #                                     app-test commands, one per line,
@@ -55,6 +57,8 @@ mac_tests=("${xcodebuild_cmd[@]}" -project "$PWD/Influx.xcodeproj" -scheme Influ
 ios_tests=("${xcodebuild_cmd[@]}" -project "$PWD/Influx.xcodeproj" -scheme Influx-iOS
   -destination "$ios_destination" -only-testing:InfluxTests-iOS test)
 
+sync_server=server/sync-server
+
 rules() {
   if [ -x scripts/check-template.sh ]; then scripts/check-template.sh; fi
   python3 scripts/test_check_publication.py
@@ -64,15 +68,24 @@ rules() {
   node --test scripts/test_xcode_cloud_lane.mjs scripts/test_bluesky_scopes.mjs scripts/test_bluesky_scope_proof.mjs
   python3 scripts/check-publication.py
   python3 scripts/check-swift-pins.py --offline --package InfluxKit --copy Package.resolved
+  # The public copy has no sync server.
+  if [ -f "$sync_server/Package.swift" ]; then
+    python3 scripts/check-swift-pins.py --offline --package "$sync_server"
+  fi
 }
 
 package() {
-  if command -v swift >/dev/null 2>&1; then
-    (cd InfluxKit && swift build --build-tests && swift test)
-  else
-    echo "swift not found; running the Linux container build instead"
-    PACKAGE_DIR=InfluxKit APT_PACKAGES=libsqlite3-dev scripts/swift-linux-test.sh
-  fi
+  local dirs=(InfluxKit)
+  # The public copy has no sync server.
+  if [ -f "$sync_server/Package.swift" ]; then dirs+=("$sync_server"); fi
+  for dir in "${dirs[@]}"; do
+    if command -v swift >/dev/null 2>&1; then
+      (cd "$dir" && swift build --build-tests && swift test)
+    else
+      echo "swift not found; running the Linux container build of $dir instead"
+      PACKAGE_DIR="$dir" APT_PACKAGES=libsqlite3-dev scripts/swift-linux-test.sh
+    fi
+  done
 }
 
 apps() {

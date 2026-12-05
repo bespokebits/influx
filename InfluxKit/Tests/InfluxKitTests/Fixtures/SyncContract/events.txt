@@ -1,0 +1,8 @@
+event: ready
+data: {}
+
+: keepalive
+
+event: feed.changed
+data: {"feed":"https://example.com/feed.xml"}
+
