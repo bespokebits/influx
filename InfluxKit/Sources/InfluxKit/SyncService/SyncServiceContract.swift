@@ -15,6 +15,10 @@ public enum SyncServiceContract {
     /// `/v<version>/`.
     public static let version = 1
 
+    /// How many bytes of UTF-8 a sign-in's nonce has, in the clear
+    /// (`SessionRequest.nonce`).
+    public static let nonceLength = 16...256
+
     /// The paths of the endpoints this version defines.
     public enum Path {
         /// `POST` signs a device in; `DELETE` signs this device out.
@@ -76,15 +80,41 @@ public struct FeedList: Codable, Sendable, Hashable {
 
 /// `POST /v1/session`: a device signs in with Sign in with Apple.
 public struct SessionRequest: Codable, Sendable, Hashable {
-    /// The identity token Sign in with Apple returned to the app.
+    /// The identity token Sign in with Apple returned to the app. The
+    /// server takes each identity token once.
     public var identityToken: String
-    /// The nonce the app gave Sign in with Apple, in the clear; the token
-    /// carries its SHA-256.
+    /// The nonce, in the clear: 16 to 256 bytes of UTF-8. The app gave
+    /// Sign in with Apple the lowercase hexadecimal SHA-256 of these bytes
+    /// as the request's nonce, so the token's `nonce` claim is that hash
+    /// (`SyncServiceContract.nonceLength`).
     public var nonce: String
 
     public init(identityToken: String, nonce: String) {
         self.identityToken = identityToken
         self.nonce = nonce
+    }
+}
+
+/// The optional body of `DELETE /v1/reader`: a new Sign in with Apple
+/// result, taken just before the deletion. The server checks the token as
+/// it does at sign-in, and it must name the same Apple account as the
+/// reader. The server then uses the authorization code to end the app's
+/// authorization at Apple. Without this body, the reader is deleted all the
+/// same, but the authorization stays until the person ends it in their
+/// Apple account's settings.
+public struct ReaderDeletion: Codable, Sendable, Hashable {
+    /// The identity token of the new Sign in with Apple result.
+    public var identityToken: String
+    /// That sign-in's nonce, in the clear, as in `SessionRequest.nonce`.
+    public var nonce: String
+    /// The authorization code of the same result. Apple takes it once,
+    /// within five minutes.
+    public var authorizationCode: String
+
+    public init(identityToken: String, nonce: String, authorizationCode: String) {
+        self.identityToken = identityToken
+        self.nonce = nonce
+        self.authorizationCode = authorizationCode
     }
 }
 

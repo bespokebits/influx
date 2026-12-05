@@ -12,6 +12,7 @@ either side fails before it can break a device.
   cursor.
 - `feed-list.json`: the body of `PUT /v1/feeds`.
 - `session-request.json`, `session-response.json`: `POST /v1/session`.
+- `reader-deletion.json`: the optional body of `DELETE /v1/reader`.
 - `error-unauthorized.json`: an error answer. `error-unknown.json`: one
   with a code this build doesn't know.
 - `events.txt`: a stretch of `GET /v1/events`. `event-feed-changed.json`:

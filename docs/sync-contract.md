@@ -30,7 +30,7 @@ Version 1 covers the reader session and feeds. Accounts, posts, actions and the 
 
 A reader signs in to the server with Sign in with Apple. Each device has its own session.
 
-**`POST /v1/session`** signs a device in. The app sends the identity token Sign in with Apple gave it and the nonce it gave Sign in with Apple, in the clear (the token carries the nonce's SHA-256):
+**`POST /v1/session`** signs a device in. The app sends the identity token Sign in with Apple gave it, and the nonce of that sign-in in the clear:
 
 ```json
 {"identityToken": "header.payload.signature", "nonce": "nonce-0123456789"}
@@ -43,11 +43,35 @@ The answer holds the device's session and the reader it belongs to:
 ```
 
 - `session` is the bearer token for every later request from this device. The server keeps only its SHA-256.
-- `reader.id` is the server's own ID for the reader. It names no person.
+- `reader.id` is the server's own ID for the reader. It names no person. The same Apple account is always the same reader, whichever of the two apps (Influx or Influx Preview) signs in.
+
+**The nonce.** The app makes a new random nonce for each Sign in with Apple request: 16 to 256 bytes of UTF-8. It sets the request's `nonce` to the lowercase hexadecimal SHA-256 of those bytes, so the identity token's `nonce` claim is that hash, and it sends the nonce itself, in the clear, as `nonce`. The server takes the SHA-256 of the UTF-8 bytes of `nonce`, writes it as 64 lowercase hexadecimal digits, and compares that with the token's `nonce` claim byte for byte, in constant time. For `nonce-0123456789` the claim is `bbaa7c64cea7af5c30f5a60798e7c7bf19980712e2f60fb710f292ecc9b34221`. A token without a `nonce` claim is refused.
+
+**What the server checks.** The token's signature is RS256, made with one of the keys Apple publishes at `https://appleid.apple.com/auth/keys`; its issuer is `https://appleid.apple.com`; its audience is the bundle ID of one of the two apps; it hasn't expired and wasn't issued in the future (with a few seconds' allowance for clocks); it names an Apple account (`sub`); and its nonce agrees, as above. Each identity token signs in once: the server refuses a token it has already accepted, so a device that has to sign in again asks Sign in with Apple again.
+
+**The answers.**
+
+- A token that fails any check gets 401 `unauthorized`. The answer never says which check failed.
+- A body that isn't a `SessionRequest`, or a nonce of the wrong length, gets 400 `bad_request`. A body over 16 KiB gets 413 `too_large`.
+- Too many sign-in attempts, from one address or from everyone, get 429 `rate_limited` with `Retry-After` in seconds.
+- When the server can't read Apple's keys, it answers 503 `unavailable` with `Retry-After`. The token may be good, so the app tries again then, with a new sign-in.
+
+**A session ends** when the device signs out, when the reader is deleted, or when it goes unused for 180 days: the server then refuses it with 401 and forgets it. A device whose session gets 401 signs in again.
 
 **`DELETE /v1/session`** signs this device out: the server forgets its session. Other devices stay signed in. The answer is 204 with no body.
 
 **`DELETE /v1/reader`** deletes the reader and everything the server holds for them, and ends every device's session. The answer is 204 with no body.
+
+Before it deletes, the app should sign in with Apple once more and send that result, so the server can also end the app's authorization at Apple, as Apple asks of apps that offer Sign in with Apple:
+
+```json
+{"authorizationCode": "code-0123456789", "identityToken": "header.payload.signature", "nonce": "nonce-9876543210"}
+```
+
+- The server checks the identity token and its nonce as at sign-in, and the token must name the same Apple account as the reader; otherwise the answer is 401 and nothing is deleted.
+- It then deletes the reader and uses the authorization code to revoke the app's authorization at Apple. Apple takes a code once, within five minutes, so the app sends the result straight away. The code must come from the same Sign in with Apple result as the identity token: one for another Apple account revokes nothing.
+- The body is optional. Without it, the reader is deleted all the same, and the authorization at Apple stays until the person ends it in their Apple account's settings.
+- When a later version holds accounts for the reader, the server signs each one out at its service first. If it can't yet, the answer is 503 `unavailable` with `Retry-After`, and nothing is deleted.
 
 ## Feeds
 

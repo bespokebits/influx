@@ -1,0 +1,5 @@
+{
+  "authorizationCode": "code-0123456789",
+  "identityToken": "header.payload.signature",
+  "nonce": "nonce-9876543210"
+}

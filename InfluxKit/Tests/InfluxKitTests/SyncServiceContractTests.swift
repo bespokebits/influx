@@ -88,6 +88,12 @@ private enum SyncContract {
             identityToken: "header.payload.signature", nonce: "nonce-0123456789"))
         try SyncContract.roundTrip("session-response.json", as: SessionResponse(
             session: "session-0123456789", reader: SyncReader(id: "reader-0001")))
+        #expect(SyncServiceContract.nonceLength.contains("nonce-0123456789".utf8.count))
+    }
+
+    @Test func readerDeletion() throws {
+        try SyncContract.roundTrip("reader-deletion.json", as: ReaderDeletion(
+            identityToken: "header.payload.signature", nonce: "nonce-9876543210", authorizationCode: "code-0123456789"))
     }
 
     @Test func errors() throws {
