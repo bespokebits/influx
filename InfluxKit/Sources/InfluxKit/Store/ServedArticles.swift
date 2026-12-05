@@ -3,8 +3,10 @@ import GRDB
 
 // Articles that Influx Sync, the optional server, serves (ADR 0045). With
 // the reader's feeds on the server, a device reads the server's one list of
-// articles after a cursor instead of fetching each feed itself, and files
-// each article under its own source for that feed. Each article goes where
+// articles after a cursor instead of fetching each feed the server serves
+// itself (`ServedFeeds`), and files each article under its own source for
+// that feed. A feed the server doesn't serve is fetched here, as before.
+// Each article goes where
 // the server first stored it (`Served.arrivedAt`), the same position on
 // every device. Nothing here runs while the switch is off.
 
@@ -51,6 +53,73 @@ struct ServedPlacement {
     }
 }
 
+/// Which of this device's feeds Influx Sync serves, and under which
+/// address (ADR 0045). `PUT /v1/feeds`, the filing of a served article and
+/// the choice of connector for each feed all read this one value, so a feed
+/// is never fetched by both or by neither.
+///
+/// A feed is served when the server takes its address
+/// (`SyncServiceFeedAddress.normalized`): a feed at a private name, on
+/// another port or with a password, and an address that is malformed or too
+/// long, is fetched here, as before. The server keeps each address in one
+/// form and names each article's feed in it, so the list is in that form:
+/// sorted, once each, and at most `SyncServiceFeedAddress.maximumCount`;
+/// the feeds past that, the last in that order, are fetched here too. Every
+/// device with the same feeds sends the same list.
+///
+/// Two sources here can have one form (`http://Example.com/feed.xml` and
+/// `https://example.com/feed.xml`). Both are served: a served article is
+/// filed under each, with the merge key a fetch of each gives it, which is
+/// what fetching each would store. So when the switch goes off, a fetch of
+/// either finds its articles already there.
+struct ServedFeeds: Sendable {
+    /// What `PUT /v1/feeds` sends.
+    let addresses: [String]
+    /// The sources here the server serves, by the address it serves them
+    /// under, in source ID order.
+    private let byAddress: [String: [Source]]
+    /// The sources a source's first address names (`RSSSubscriptions
+    /// .addresses`), for an address no served source is at now: another
+    /// device of the reader can still send a feed's address from before it
+    /// moved. Only served sources are named.
+    private let byFirstAddress: [String: [Source]]
+
+    init(_ sources: [Source]) {
+        var forms: [String: [Source]] = [:]
+        for source in sources where source.kind == .rss {
+            guard let url = source.url, let address = try? SyncServiceFeedAddress.normalized(url) else { continue }
+            forms[address, default: []].append(source)
+        }
+        let addresses = Array(forms.keys.sorted().prefix(SyncServiceFeedAddress.maximumCount))
+        var byAddress: [String: [Source]] = [:]
+        for address in addresses {
+            byAddress[address] = forms[address]?.sorted { $0.id < $1.id }
+        }
+        var byFirstAddress: [String: [Source]] = [:]
+        for source in byAddress.values.joined() {
+            for address in Set(RSSSubscriptions.addresses(of: source).compactMap({ try? SyncServiceFeedAddress.normalized($0) }))
+            where byAddress[address] == nil {
+                byFirstAddress[address, default: []].append(source)
+            }
+        }
+        self.addresses = addresses
+        self.byAddress = byAddress
+        self.byFirstAddress = byFirstAddress.mapValues { $0.sorted { $0.id < $1.id } }
+    }
+
+    /// The IDs of the sources the server serves. Every other feed is
+    /// fetched here.
+    var sourceIDs: Set<String> {
+        Set(byAddress.values.joined().map(\.id))
+    }
+
+    /// The sources here an article of `feed`, an address in the server's
+    /// form, is filed under.
+    func sources(for feed: String) -> [Source] {
+        byAddress[feed] ?? byFirstAddress[feed] ?? []
+    }
+}
+
 /// Where this device's read of Influx Sync's article list got to, and the
 /// feed list it last sent, for one reader on one server. Local only, never
 /// synced: each device reads the list for itself.
@@ -61,12 +130,49 @@ struct ServedFeedState: Codable, Sendable, Hashable, FetchableRecord, Persistabl
     var key: String
     /// The cursor the last stored page gave; nil reads from the start.
     var cursor: String?
-    /// The feed addresses last sent with `PUT /v1/feeds`, sorted, as JSON;
-    /// nil before the first.
+    /// The list last sent with `PUT /v1/feeds`, and the sources it served
+    /// here, as JSON (`PushedFeeds`); nil before the first.
     var pushedFeeds: String?
 
-    var pushed: [String]? {
-        pushedFeeds.flatMap { try? JSONDecoder().decode([String].self, from: Data($0.utf8)) }
+    var pushed: PushedFeeds? {
+        pushedFeeds.flatMap { PushedFeeds(json: $0) }
+    }
+}
+
+/// The feed list a device last sent for a reader, and which of its sources
+/// that list served (`ServedFeeds.sourceIDs`). The sources tell a source
+/// that came since, whose form the list already held (a second source of
+/// one form), from none: the list doesn't change for it, but the read
+/// starts from the start so that it gets its copies of what was read.
+struct PushedFeeds: Codable, Sendable, Hashable {
+    /// The addresses sent, sorted.
+    var feeds: [String]
+    /// The IDs of the sources they served here, sorted; nil in a state
+    /// written before they were kept, which held only the addresses.
+    var sources: [String]?
+
+    init(feeds: [String], sources: [String]?) {
+        self.feeds = feeds
+        self.sources = sources
+    }
+
+    init?(json: String) {
+        let data = Data(json.utf8)
+        if let pushed = try? JSONDecoder().decode(Self.self, from: data) {
+            self = pushed
+        } else if let feeds = try? JSONDecoder().decode([String].self, from: data) {
+            self.init(feeds: feeds, sources: nil)
+        } else {
+            return nil
+        }
+    }
+
+    var json: String {
+        get throws {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            return String(decoding: try encoder.encode(self), as: UTF8.self)
+        }
     }
 }
 
@@ -102,27 +208,35 @@ extension InfluxStore {
         try await writer.read { db in try ServedFeedState.fetchOne(db, key: key)?.cursor }
     }
 
-    /// The reader's feed list as `PUT /v1/feeds` sends it: each feed
-    /// subscription's address, sorted, once each.
-    func servedFeedList() async throws -> [String] {
-        try await writer.read { db in
-            let urls = try String.fetchAll(db, Source.select(Column("url")).filter(Column("kind") == Source.Kind.rss.rawValue && Column("url") != nil))
-            return Array(Set(urls)).sorted()
-        }
+    /// Which of this device's feeds Influx Sync serves (`ServedFeeds`).
+    func servedFeeds() async throws -> ServedFeeds {
+        try await writer.read { db in try ServedFeeds(Self.feedSources(db)) }
     }
 
-    /// The feed list last sent for `key`; nil before the first.
-    func pushedFeedList(key: String) async throws -> [String]? {
+    /// The reader's feed list as `PUT /v1/feeds` sends it
+    /// (`ServedFeeds.addresses`).
+    func servedFeedList() async throws -> [String] {
+        try await servedFeeds().addresses
+    }
+
+    private static func feedSources(_ db: Database) throws -> [Source] {
+        try Source.filter(Column("kind") == Source.Kind.rss.rawValue).fetchAll(db)
+    }
+
+    /// The feed list last sent for `key`, with the sources it served; nil
+    /// before the first.
+    func pushedFeeds(key: String) async throws -> PushedFeeds? {
         try await writer.read { db in try ServedFeedState.fetchOne(db, key: key)?.pushed }
     }
 
-    /// Notes that `feeds` went to the server for `key`. With
-    /// `readingFromStart`, the next read starts from the start of the list:
-    /// a feed new to the list may have articles the server stored before
-    /// this device's cursor, for another reader or before a source reached
-    /// this device. Articles already stored are left as they are.
-    func notePushedFeeds(_ feeds: [String], key: String, readingFromStart: Bool) async throws {
-        let json = String(decoding: try JSONEncoder().encode(feeds), as: UTF8.self)
+    /// Notes that `pushed` is the list the server holds from this device
+    /// for `key`. With `readingFromStart`, the next read starts from the
+    /// start of the list: a feed new to the list, or a source new to this
+    /// device, may have articles the server stored before this device's
+    /// cursor, for another reader or before the source reached this device.
+    /// Articles already stored are left as they are.
+    func notePushedFeeds(_ pushed: PushedFeeds, key: String, readingFromStart: Bool) async throws {
+        let json = try pushed.json
         try await writer.write { db in
             var state = try ServedFeedState.fetchOne(db, key: key) ?? ServedFeedState(key: key)
             state.pushedFeeds = json
@@ -137,37 +251,32 @@ extension InfluxStore {
     /// articles it covers. Returns how many were new, or nil when the
     /// cursor has moved since the page was asked for: the page is stale.
     ///
-    /// An article of a feed with no source here is left out; the read
-    /// starts over from the start when that source arrives
-    /// (`notePushedFeeds`). An article already stored, from this server or
-    /// from a fetch of the device's own, stays as it is.
+    /// Each article goes under every source here that the server serves
+    /// under its feed's address (`ServedFeeds.sources(for:)`), each copy
+    /// with the merge key a fetch of that source gives it, as a fetch of
+    /// each would have stored it. An article of a feed with no source here
+    /// is left out; the read starts over from the start when that source
+    /// arrives (`notePushedFeeds`). An article already stored, from this
+    /// server or from a fetch of the device's own, stays as it is.
     func recordServed(_ articles: [Served], next: String, after cursor: String?, key: String, now: Date) async throws -> Int? {
         try await writer.write { [onScreen] db in
             let state = try ServedFeedState.fetchOne(db, key: key) ?? ServedFeedState(key: key)
             guard state.cursor == cursor else { return nil }
-            let feeds = try Source.filter(Column("kind") == Source.Kind.rss.rawValue).fetchAll(db)
-            var byAddress: [String: Source] = [:]
-            for source in feeds {
-                if let url = source.url { byAddress[url] = source }
-            }
-            for source in feeds {
-                for address in RSSSubscriptions.addresses(of: source) where byAddress[address] == nil {
-                    byAddress[address] = source
-                }
-            }
+            let feeds = ServedFeeds(try Self.feedSources(db))
             var items: [Item] = []
             var arrivals: [ServedPlacement.Key: Date] = [:]
             for served in articles where served.item.kind == .article {
-                guard let source = byAddress[served.feed] else { continue }
-                var item = Self.filed(served, under: source)
-                // Never later than it got here, as for a fetch of its own.
-                item.fetchedAt = min(StorableDate.clamped(item.fetchedAt), now)
-                let arrivedAt = ServedPlacement.arrival(served.arrivedAt, now: now)
-                let key = ServedPlacement.Key(sourceID: item.sourceID, remoteID: item.remoteID)
-                // The earliest, should the page name an article twice.
-                if let known = arrivals[key], known <= arrivedAt { continue }
-                if arrivals[key] == nil { items.append(item) }
-                arrivals[key] = arrivedAt
+                for source in feeds.sources(for: served.feed) {
+                    var item = Self.filed(served, under: source)
+                    // Never later than it got here, as for a fetch of its own.
+                    item.fetchedAt = min(StorableDate.clamped(item.fetchedAt), now)
+                    let arrivedAt = ServedPlacement.arrival(served.arrivedAt, now: now)
+                    let key = ServedPlacement.Key(sourceID: item.sourceID, remoteID: item.remoteID)
+                    // The earliest, should the page name an article twice.
+                    if let known = arrivals[key], known <= arrivedAt { continue }
+                    if arrivals[key] == nil { items.append(item) }
+                    arrivals[key] = arrivedAt
+                }
             }
             let placement = ServedPlacement(arrivals: arrivals, onScreen: onScreen.bottoms, now: now)
             let inserted = try Self.insert(items, served: placement, via: .server, db)

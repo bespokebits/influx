@@ -61,15 +61,16 @@ public actor SyncServiceFeeds {
         return await client.sessions.session() != nil
     }
 
-    /// The connector for the reader's feeds: this one when `isOn()`,
-    /// otherwise `direct`, the device's own (`RSSConnector`).
+    /// The connector for one pass over the reader's feeds. When `isOn()`,
+    /// it reads each feed the server serves from the server, and fetches
+    /// every other feed with `direct`, the device's own (`RSSConnector`):
+    /// one at a private name, on another port or past the list's limit
+    /// (`ServedFeeds`). Otherwise it is `direct`. The choice is made per
+    /// feed, from the feeds as they are when this is called, so ask for it
+    /// at the start of each pass.
     public func feedConnector(direct: any Connector) async throws -> any Connector {
-        try await isOn() ? connector : direct
-    }
-
-    /// The connector that reads the reader's feeds from the server.
-    public nonisolated var connector: SyncServiceConnector {
-        SyncServiceConnector(feeds: self)
+        guard try await isOn() else { return direct }
+        return SyncServiceConnector(feeds: self, direct: direct, served: try await store.servedFeeds().sourceIDs)
     }
 
     // MARK: Reading
@@ -121,8 +122,8 @@ public actor SyncServiceFeeds {
         guard let session = await client.sessions.session() else { throw SyncServiceError.signedOut }
         let key = Self.stateKey(server: client.server, readerID: session.readerID)
         try await pushFeedsIfChanged(key: key)
-        // With no feed here, nothing served could be filed: the cursor
-        // waits for the feeds.
+        // With no feed here the server serves, nothing served could be
+        // filed: the cursor waits for the feeds.
         guard try await !store.servedFeedList().isEmpty else { return 0 }
         let refresher = Refresher(store: store)
         var cursor = try await store.servedCursor(key: key)
@@ -142,11 +143,15 @@ public actor SyncServiceFeeds {
     // MARK: The feed list
 
     /// Sends the reader's feed list when it differs from the one this
-    /// device last sent to the server for this reader. When it names a
-    /// feed the last one didn't, the next read starts from the start of
-    /// the server's list: the server may have stored that feed's articles
-    /// before this device's cursor. Articles already stored stay as they
-    /// are, so the cost is only the read.
+    /// device last sent to the server for this reader: the feeds the server
+    /// serves, each in the form it keeps them (`ServedFeeds`), so the two
+    /// lists are compared in that form too. When it names a feed the last
+    /// one didn't, the next read starts from the start of the server's
+    /// list: the server may have stored that feed's articles before this
+    /// device's cursor. So does a source new to this device whose form the
+    /// list already held (a second source of one form), though nothing is
+    /// sent for it, so that it gets its copies of what was read. Articles
+    /// already stored stay as they are, so the cost is only the read.
     ///
     /// A device that has never sent a list doesn't send an empty one: a
     /// new install can have the switch from iCloud before the reader's
@@ -159,28 +164,43 @@ public actor SyncServiceFeeds {
     }
 
     private func pushFeedsIfChanged(key: String) async throws {
-        let feeds = try await store.servedFeedList()
-        let pushed = try await store.pushedFeedList(key: key)
-        guard pushed != feeds, pushed != nil || !feeds.isEmpty else { return }
-        try await client.putFeeds(feeds)
-        // The first list this device sends reads from the start too.
-        let gained = pushed.map { !Set(feeds).isSubset(of: Set($0)) } ?? true
-        try await store.notePushedFeeds(feeds, key: key, readingFromStart: gained)
+        let served = try await store.servedFeeds()
+        let now = PushedFeeds(feeds: served.addresses, sources: served.sourceIDs.sorted())
+        let last = try await store.pushedFeeds(key: key)
+        if last?.feeds != now.feeds {
+            guard last != nil || !now.feeds.isEmpty else { return }
+            try await client.putFeeds(now.feeds)
+        } else if last?.sources == now.sources {
+            return
+        }
+        // A feed new to the list, or a source new to this device, reads
+        // from the start; so does the first list this device sends. A
+        // state from before the sources were kept can't tell a new source.
+        let gainedFeed = last.map { !Set(now.feeds).isSubset(of: Set($0.feeds)) } ?? true
+        let gainedSource = last.map { $0.sources.map { !Set(now.sources ?? []).isSubset(of: Set($0)) } ?? false } ?? true
+        try await store.notePushedFeeds(now, key: key, readingFromStart: gainedFeed || gainedSource)
     }
 }
 
 /// The connector for the reader's feeds while they come from Influx Sync
-/// (`SyncServiceFeeds.feedConnector`). A fetch of a feed reads the server's
-/// one list, which brings every feed's articles at once, and gives the
-/// feed itself an empty page, so the feed keeps its own cursor for when the
-/// switch goes off. A failure shows on each feed as a fetch's would, but a
-/// refused session shows nothing: the device fetches its feeds itself again
-/// (`SyncServiceFeeds.isOn`).
+/// (`SyncServiceFeeds.feedConnector`). A fetch of a feed the server serves
+/// reads the server's one list, which brings every served feed's articles
+/// at once, and gives the feed itself an empty page, so the feed keeps its
+/// own cursor for when the switch goes off. A failure shows on each feed as
+/// a fetch's would, but a refused session shows nothing: the device fetches
+/// its feeds itself again (`SyncServiceFeeds.isOn`). A feed the server
+/// doesn't serve is fetched with `direct`, the device's own connector.
 public struct SyncServiceConnector: Connector {
     public let feeds: SyncServiceFeeds
+    /// The device's own connector, for the feeds the server doesn't serve.
+    public let direct: any Connector
+    /// The IDs of the sources the server serves (`ServedFeeds.sourceIDs`).
+    public let served: Set<String>
 
-    public init(feeds: SyncServiceFeeds) {
+    public init(feeds: SyncServiceFeeds, direct: any Connector, served: Set<String>) {
         self.feeds = feeds
+        self.direct = direct
+        self.served = served
     }
 
     public func handles(_ source: Source) -> Bool {
@@ -188,6 +208,7 @@ public struct SyncServiceConnector: Connector {
     }
 
     public func fetch(_ request: FetchRequest, from source: Source) async throws -> FetchedPage {
+        guard served.contains(source.id) else { return try await direct.fetch(request, from: source) }
         let unchanged = FetchedPage(items: [], newer: request.cursor, older: nil)
         guard request.direction == .newer else { return unchanged }
         do {

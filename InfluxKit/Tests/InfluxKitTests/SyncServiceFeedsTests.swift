@@ -64,6 +64,14 @@ final class FakeSyncServer: @unchecked Sendable {
         switch (request.httpMethod ?? "GET", components.path) {
         case ("PUT", SyncServiceContract.Path.feeds):
             let list = try SyncServiceCoding.decoder().decode(FeedList.self, from: request.httpBody ?? Data())
+            // A device sends only what the server takes, in its form, once
+            // each: anything else would be refused or changed there.
+            guard list.feeds.count <= SyncServiceFeedAddress.maximumCount else {
+                return .init(status: 413, text: #"{"error":"too_large"}"#)
+            }
+            guard Set(list.feeds).count == list.feeds.count,
+                  list.feeds.allSatisfy({ (try? SyncServiceFeedAddress.normalized($0)) == $0 })
+            else { return .init(status: 400, text: #"{"error":"bad_request"}"#) }
             lock.withLock { _puts.append(list.feeds) }
             return .init(status: 204)
         case ("GET", SyncServiceContract.Path.articles):
@@ -149,10 +157,31 @@ private enum Rig {
         try await store.writer.read { db in try SyncRecordState.fetchAll(db).filter { $0.type == .timelinePosition }.count }
     }
 
+    /// The connector a pass gets with the switch on: the server for what
+    /// it serves, `direct` for the rest.
+    static func connector(_ feeds: SyncServiceFeeds, direct: any Connector = DirectFetches()) async throws -> SyncServiceConnector {
+        SyncServiceConnector(feeds: feeds, direct: direct, served: try await feeds.store.servedFeeds().sourceIDs)
+    }
+
     static func feeds(_ store: InfluxStore, server: FakeSyncServer, sessions: FakeSyncSessions = FakeSyncSessions(),
                       pageLimit: Int = 200, freshFor: TimeInterval = 30) -> SyncServiceFeeds {
         let client = SyncServiceClient(server: FakeSyncServer.origin, sessions: sessions, http: server.http)
         return SyncServiceFeeds(store: store, client: client, pageLimit: pageLimit, freshFor: freshFor, now: { t0 + 3_600 })
+    }
+}
+
+/// The device's own feed fetcher in a test: it records which sources it
+/// was asked for and brings nothing.
+final class DirectFetches: Connector, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _fetched: [String] = []
+    var fetched: [String] { lock.withLock { _fetched } }
+
+    func handles(_ source: Source) -> Bool { source.kind == .rss }
+
+    func fetch(_ request: InfluxKit.FetchRequest, from source: Source) async throws -> FetchedPage {
+        lock.withLock { _fetched.append(source.id) }
+        return FetchedPage(items: [], newer: Cursor(rawValue: "direct"), older: nil)
     }
 }
 
@@ -913,7 +942,7 @@ private func eventually(_ condition: () async throws -> Bool) async throws {
         let events = try await Rig.events(store)
         let states = try await store.observeFetchStatesOnce()
         let key = SyncServiceFeeds.stateKey(server: FakeSyncServer.origin, readerID: "reader-0001")
-        try await store.notePushedFeeds([Rig.feedURL], key: key, readingFromStart: true)
+        try await store.notePushedFeeds(PushedFeeds(feeds: [Rig.feedURL], sources: [Rig.feed.id]), key: key, readingFromStart: true)
         #expect(try await feeds.read() == 0)
         #expect(try await store.rows() == rows)
         #expect(try await Rig.events(store) == events)
@@ -927,7 +956,7 @@ private func eventually(_ condition: () async throws -> Bool) async throws {
         server.store(articles(2) + articles(1, from: 2, feed: Rig.otherURL))
         let feeds = Rig.feeds(store, server: server)
         let refresher = Refresher(store: store)
-        let outcomes = try await refresher.refreshAll([Rig.feed, Rig.other], with: feeds.connector, now: t0 + 600)
+        let outcomes = try await refresher.refreshAll([Rig.feed, Rig.other], with: try await Rig.connector(feeds), now: t0 + 600)
         #expect(outcomes == [Rig.feed.id: .fetched(newItems: 0), Rig.other.id: .fetched(newItems: 0)])
         #expect(try await store.rows().count == 3)
         // One read answered both feeds' fetches.
@@ -940,12 +969,12 @@ private func eventually(_ condition: () async throws -> Bool) async throws {
         let server = FakeSyncServer()
         server.fail(afterGets: 0)
         let failing = Rig.feeds(store, server: server)
-        let outcome = try await Refresher(store: store).refresh(Rig.feed, with: failing.connector, now: t0)
+        let outcome = try await Refresher(store: store).refresh(Rig.feed, with: try await Rig.connector(failing), now: t0)
         #expect(outcome == .failed(.badResponse("Influx Sync: HTTP 500")))
 
         let other = try await Rig.store()
         let signedOut = Rig.feeds(other, server: FakeSyncServer(), sessions: FakeSyncSessions(nil))
-        #expect(try await Refresher(store: other).refresh(Rig.feed, with: signedOut.connector, now: t0) == .cancelled)
+        #expect(try await Refresher(store: other).refresh(Rig.feed, with: try await Rig.connector(signedOut), now: t0) == .cancelled)
         #expect(try await other.fetchState(sourceID: Rig.feed.id)?.problem == nil)
     }
 }
@@ -954,5 +983,179 @@ extension InfluxStore {
     /// Every source's fetch state, once.
     fileprivate func observeFetchStatesOnce() async throws -> [SourceFetchState] {
         try await writer.read { db in try SourceFetchState.order(Column("sourceID")).fetchAll(db) }
+    }
+}
+
+// MARK: - Which feeds the server serves
+
+/// The feed list holds what the server serves, in its form; every other
+/// feed is fetched here; and a served article finds its sources by that
+/// form (influx-dev#392).
+@Suite struct ServedFeedChoice {
+    let t0 = Rig.t0
+
+    static func source(_ address: String, id: String? = nil) -> Source {
+        Source(id: id ?? "rss:" + address, kind: .rss, title: address, url: address, colorIndex: 0)
+    }
+
+    /// The same article as `Rig.served`, with its own ID or one only its
+    /// feed knows.
+    static func served(remoteID: String, key: String, arrived: Date) -> Served {
+        let item = Item(sourceID: Rig.feedURL, remoteID: remoteID, kind: .article, mergeKey: key, authorName: "Example",
+                        authorHandle: "example.com", body: remoteID, publishedAt: arrived - 60, fetchedAt: arrived)
+        return Served(item: item, feed: Rig.feedURL, arrivedAt: arrived)
+    }
+
+    @Test func theListHoldsWhatTheServerServesInItsFormOnce() async throws {
+        let notServed = [
+            Self.source("https://nas.example.test/feed.xml"),
+            Self.source("https://example.net:8443/feed.xml"),
+            Self.source("https://example.com/" + String(repeating: "x", count: SyncServiceFeedAddress.maximumLength)),
+            Self.source("not an address"),
+        ]
+        let served = [
+            Rig.feed,
+            Self.source("http://Example.org/atom.xml"),
+            // One form with the first, under another ID.
+            Self.source("https://EXAMPLE.com/feed.xml"),
+        ]
+        let store = try await Rig.store(served + notServed)
+        try await store.setSyncServiceFeeds(on: true)
+        let server = FakeSyncServer()
+        let feeds = Rig.feeds(store, server: server)
+        let direct = DirectFetches()
+        let connector = try await feeds.feedConnector(direct: direct)
+        let outcomes = try await Refresher(store: store).refreshAll(served + notServed, with: connector, now: t0)
+        #expect(outcomes.count == 7)
+        #expect(outcomes.values.allSatisfy { $0 == .fetched(newItems: 0) }, "\(outcomes)")
+        #expect(server.puts == [["https://example.com/feed.xml", "https://example.org/atom.xml"]])
+        // Each feed the server doesn't take is fetched here, once.
+        #expect(direct.fetched.sorted() == notServed.map(\.id).sorted())
+        // One read answered the served feeds.
+        #expect(server.gets.count == 1)
+    }
+
+    @Test func aFeedPastTheLimitIsFetchedHere() async throws {
+        let sources = (0...SyncServiceFeedAddress.maximumCount).map {
+            Self.source("https://feed\(String(format: "%03d", $0)).example.com/feed.xml")
+        }
+        let store = try await Rig.store(sources)
+        try await store.setSyncServiceFeeds(on: true)
+        let server = FakeSyncServer()
+        let feeds = Rig.feeds(store, server: server)
+        try await feeds.pushFeedsIfChanged()
+        let sent = try #require(server.puts.first)
+        #expect(sent.count == SyncServiceFeedAddress.maximumCount)
+        // The last in the server's order is the one left out, on every
+        // device with these feeds.
+        let last = try #require(sources.last)
+        #expect(!sent.contains(last.url!))
+        let connector = try #require(try await feeds.feedConnector(direct: DirectFetches()) as? SyncServiceConnector)
+        #expect(connector.served == Set(sources.dropLast().map(\.id)))
+    }
+
+    @Test func aServedArticleFindsASourceStoredInAnotherForm() async throws {
+        for address in ["http://Example.com/feed.xml", "https://Example.com:443/feed.xml", "https://example.com./feed.xml"] {
+            let source = Self.source(address)
+            let store = try await Rig.store([source])
+            let new = try await Rig.serve(store, [Rig.served("a", published: t0, arrived: t0 + 60)], at: t0 + 120)
+            #expect(new == 1, "\(address)")
+            #expect(try await store.remoteIDs(sourceID: source.id) == ["https://example.com/a"], "\(address)")
+        }
+    }
+
+    /// Two sources with one form each get the article, as a fetch of each
+    /// would have stored it, so turning the switch off adds and moves
+    /// nothing.
+    @Test func twoSourcesWithOneFormEachGetTheArticle() async throws {
+        let cleartext = Self.source("http://example.com/feed.xml")
+        let store = try await Rig.store([Rig.feed, cleartext])
+        try await store.setSyncServiceFeeds(on: true)
+        let tag = "tag:example.com,2026:shared"
+        let new = try await Rig.serve(store, [
+            Self.served(remoteID: tag, key: tag, arrived: t0),
+            // The server's key names its own source; each copy here gets
+            // its source's.
+            Self.served(remoteID: "entry-1", key: "rss:https://example.com/feed.xml#entry-1", arrived: t0 + 60),
+        ], at: t0 + 600)
+        #expect(new == 4)
+        for source in [Rig.feed, cleartext] {
+            #expect(try await store.remoteIDs(sourceID: source.id) == [tag, "entry-1"])
+        }
+        // One row for the article with its own ID; one for each source's
+        // copy of the other, as two fetches here would show.
+        let rows = try await store.rows()
+        #expect(rows.map(\.mergeKey).sorted() == ["rss:http://example.com/feed.xml#entry-1", "rss:https://example.com/feed.xml#entry-1", tag])
+
+        try await store.setSyncServiceFeeds(on: false)
+        for source in [Rig.feed, cleartext] {
+            let own = [tag, "entry-1"].map { id in
+                Item(sourceID: source.id, remoteID: id, kind: .article,
+                     mergeKey: ArticleMapper.mergeKey(id: id, url: nil, source: source, remoteID: id), authorName: "Example",
+                     authorHandle: "example.com", body: id, publishedAt: t0 - 60, fetchedAt: t0 + 900)
+            }
+            let request = FetchRequest(direction: .newer, cursor: nil, notBefore: t0 - 30 * 86_400, now: t0 + 900)
+            #expect(try await store.record(FetchedPage(items: own, newer: Cursor(rawValue: "n"), older: nil), for: request, sourceID: source.id) == 0)
+        }
+        #expect(try await store.rows() == rows)
+    }
+
+    /// A source whose form the list already holds, synced here after the
+    /// read went past that feed's articles, gets them: the read starts
+    /// from the start, though the list stays as it was.
+    @Test func aSourceOfAFormAlreadySentGetsWhatWasReadBefore() async throws {
+        let store = try await Rig.store([Rig.feed])
+        let server = FakeSyncServer()
+        server.store([Rig.served("a", published: t0, arrived: t0 + 60)])
+        let feeds = Rig.feeds(store, server: server)
+        try await feeds.read()
+        let cleartext = Self.source("http://example.com/feed.xml")
+        try await store.save(sources: [cleartext])
+        var gets = server.gets.count
+        try await feeds.read()
+        #expect(server.puts.count == 1)
+        #expect(server.gets.dropFirst(gets).first == .some(nil))
+        #expect(try await store.remoteIDs(sourceID: cleartext.id) == ["https://example.com/a"])
+        #expect(try await store.rows().count == 1)
+
+        // Removing one of them reads on from the cursor.
+        try await store.delete(sourceID: cleartext.id)
+        gets = server.gets.count
+        try await feeds.read()
+        #expect(server.puts.count == 1)
+        #expect(server.gets.dropFirst(gets).first != .some(nil))
+    }
+
+    /// A state written when only the addresses were kept reads on from
+    /// its cursor, and keeps the sources from then on.
+    @Test func aStateWithoutSourcesReadsOn() async throws {
+        let store = try await Rig.store([Rig.feed])
+        let server = FakeSyncServer()
+        let key = SyncServiceFeeds.stateKey(server: FakeSyncServer.origin, readerID: "reader-0001")
+        try await store.writer.write { db in
+            try ServedFeedState(key: key, cursor: "seq:1", pushedFeeds: #"["https://example.com/feed.xml"]"#).upsert(db)
+        }
+        try await Rig.feeds(store, server: server).read()
+        #expect(server.puts.isEmpty)
+        #expect(server.gets.first == "seq:1")
+        #expect(try await store.pushedFeeds(key: key) == PushedFeeds(feeds: [Rig.feedURL], sources: [Rig.feed.id]))
+    }
+
+    /// A direct fetch moves an `http://` feed to its https address, the
+    /// form the server keeps: the list is the same, so nothing goes and
+    /// the read goes on from its cursor.
+    @Test func aMoveToTheServersFormSendsNothing() async throws {
+        let cleartext = Self.source("http://Example.org/atom.xml")
+        let store = try await Rig.store([Rig.feed, cleartext])
+        let server = FakeSyncServer()
+        server.store([Rig.served("a", published: t0, arrived: t0 + 60)])
+        let feeds = Rig.feeds(store, server: server)
+        try await feeds.read()
+        #expect(server.puts == [[Rig.feedURL, "https://example.org/atom.xml"]])
+        #expect(try await store.move(sourceID: cleartext.id, to: "https://Example.org/atom.xml"))
+        let gets = server.gets.count
+        try await feeds.read()
+        #expect(server.puts.count == 1)
+        #expect(server.gets.dropFirst(gets).first != .some(nil))
     }
 }
