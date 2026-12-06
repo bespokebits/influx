@@ -44,6 +44,7 @@ final class FakeSyncServer: @unchecked Sendable {
     private var _puts: [[String]] = []
     private var _gets: [String?] = []
     private var _failAfterGets: Int?
+    private var _lapsed = false
     private var _beforeGet: (@Sendable () -> Void)?
 
     /// Runs when a `GET /v1/articles` has arrived, before its answer.
@@ -55,6 +56,11 @@ final class FakeSyncServer: @unchecked Sendable {
     /// Answers every `GET /v1/articles` after this many with a 500.
     func fail(afterGets count: Int?) { lock.withLock { _failAfterGets = count } }
     func store(_ served: [Served]) { lock.withLock { articles += served } }
+    /// While true, the feed routes answer 403 `subscription_required`.
+    var lapsed: Bool {
+        get { lock.withLock { _lapsed } }
+        set { lock.withLock { _lapsed = newValue } }
+    }
 
     var http: FakeHTTPClient {
         FakeHTTPClient { [self] request in try answer(request) }
@@ -65,6 +71,9 @@ final class FakeSyncServer: @unchecked Sendable {
             return .init(status: 401, text: #"{"error":"unauthorized"}"#)
         }
         let components = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)!
+        if lapsed, [SyncServiceContract.Path.feeds, SyncServiceContract.Path.articles].contains(components.path) {
+            return .init(status: 403, text: #"{"error":"subscription_required"}"#)
+        }
         switch (request.httpMethod ?? "GET", components.path) {
         case ("PUT", SyncServiceContract.Path.feeds):
             let list = try SyncServiceCoding.decoder().decode(FeedList.self, from: request.httpBody ?? Data())
@@ -1282,5 +1291,104 @@ extension InfluxStore {
         try await feeds.read()
         #expect(server.puts.count == 1)
         #expect(server.gets.dropFirst(gets).first != .some(nil))
+    }
+}
+
+// MARK: - The subscription
+
+/// A clock a test moves.
+private final class MovingClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _now: Date
+    init(_ now: Date) { _now = now }
+    var now: Date { lock.withLock { _now } }
+    func advance(_ seconds: TimeInterval) { lock.withLock { _now += seconds } }
+}
+
+/// While the server refuses for want of a subscription, the device fetches
+/// the reader's feeds itself, shows no problem on them, and asks the
+/// server again an hour later.
+@Suite struct SyncServiceSubscriptionFallback {
+    let t0 = Rig.t0
+
+    @Test func aLapsedReaderFetchesHereAndTriesTheServerAgainLater() async throws {
+        let store = try await Rig.store()
+        try await store.setSyncServiceFeeds(on: true)
+        let server = FakeSyncServer()
+        let clock = MovingClock(t0)
+        let client = SyncServiceClient(server: FakeSyncServer.origin, sessions: FakeSyncSessions(), http: server.http)
+        let subscription = SyncServiceSubscription(client: client, now: { clock.now })
+        let feeds = SyncServiceFeeds(store: store, client: client, freshFor: 0, subscription: subscription, now: { clock.now })
+        try await feeds.read()
+        #expect(server.puts == [[Rig.feedURL]])
+
+        server.lapsed = true
+        let direct = DirectFetches()
+        let connector = try await Rig.connector(feeds, direct: direct)
+        // The feed is fetched here at once, and shows no problem.
+        let outcome = try await Refresher(store: store).refresh(Rig.feed, with: connector, now: t0)
+        #expect(outcome == .fetched(newItems: 0))
+        #expect(direct.fetched == [Rig.feed.id])
+        #expect(try await store.fetchState(sourceID: Rig.feed.id)?.problem == nil)
+        #expect(await subscription.isLapsed)
+        #expect(try await !feeds.isOn())
+        #expect(try await feeds.feedConnector(direct: direct) is DirectFetches)
+        await #expect(throws: SyncServiceError.refused(status: 403, code: "subscription_required")) { try await feeds.refresh() }
+
+        // An hour on, the server is asked again; once it serves, the list
+        // goes again, since the server may have dropped it meanwhile.
+        clock.advance(SyncServiceSubscription.recheckAfter)
+        #expect(try await feeds.isOn())
+        server.lapsed = false
+        try await feeds.read()
+        #expect(server.puts == [[Rig.feedURL], [Rig.feedURL]])
+        #expect(await !subscription.isLapsed)
+    }
+
+    @Test func readingTheSubscriptionSaysWhetherTheServerServes() async throws {
+        let answer = Locked(#"{"accountToken":"11111111-2222-4333-8444-555555555555","active":false,"required":true}"#)
+        let http = FakeHTTPClient { _ in .init(status: 200, headers: ["Content-Type": "application/json"], text: answer.value) }
+        let client = SyncServiceClient(server: FakeSyncServer.origin, sessions: FakeSyncSessions(), http: http)
+        let subscription = SyncServiceSubscription(client: client, now: { Rig.t0 })
+        let lapsed = try await subscription.refresh()
+        #expect(!lapsed.serves && lapsed.accountTokenUUID == UUID(uuidString: "11111111-2222-4333-8444-555555555555"))
+        #expect(await subscription.isLapsed)
+        #expect(await !subscription.allowsServedFeeds())
+
+        answer.value = #"{"accountToken":"11111111-2222-4333-8444-555555555555","active":true,"expiresAt":"2026-12-31T09:30:00.000Z","required":true}"#
+        #expect(try await subscription.submitPurchase(signedTransaction: "a.b.c").serves)
+        #expect(await !subscription.isLapsed)
+        #expect(await subscription.allowsServedFeeds())
+
+        // A server without the requirement serves a reader who never paid.
+        answer.value = #"{"accountToken":"11111111-2222-4333-8444-555555555555","active":false,"required":false}"#
+        #expect(try await subscription.refresh().serves)
+        #expect(await !subscription.isLapsed)
+
+        let request = try #require(http.requests.dropFirst().first)
+        #expect(request.httpMethod == "POST" && request.url?.path == "/v1/subscription")
+        let sent = try SyncServiceCoding.decoder().decode(PurchaseRequest.self, from: request.httpBody ?? Data())
+        #expect(sent == PurchaseRequest(signedTransaction: "a.b.c"))
+    }
+
+    @Test func aRefusedPurchaseSaysSo() async throws {
+        let http = FakeHTTPClient { _ in .init(status: 403, text: #"{"error":"purchase_refused"}"#) }
+        let client = SyncServiceClient(server: FakeSyncServer.origin, sessions: FakeSyncSessions(), http: http)
+        do {
+            _ = try await client.submitPurchase(signedTransaction: "a.b.c")
+            Issue.record("taken")
+        } catch {
+            #expect(error.isPurchaseRefused && !error.isSubscriptionRequired)
+        }
+    }
+}
+
+private final class Locked: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _value: String
+    init(_ value: String) { _value = value }
+    var value: String {
+        get { lock.withLock { _value } }
+        set { lock.withLock { _value = newValue } }
     }
 }

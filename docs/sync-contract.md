@@ -4,7 +4,7 @@ Influx Sync is an optional server. It fetches a reader's feeds and gives each of
 
 This document is the contract between the app and the server: the endpoints, the bodies and the rules. The bodies are Swift types in InfluxKit (`InfluxKit/Sources/InfluxKit/SyncService/`). The files in `InfluxKit/Tests/InfluxKitTests/Fixtures/SyncContract/` are examples of every body; the app's tests and the server's tests both read them, so the two sides agree byte for byte on what each body says. The examples here use `example.com`.
 
-Version 1 covers the reader session and feeds. Accounts, posts, actions and the subscription come later (see "Not yet").
+Version 1 covers the reader session, feeds and the subscription. Accounts, posts and actions come later (see "Not yet").
 
 ## Requests and answers
 
@@ -19,6 +19,8 @@ Version 1 covers the reader session and feeds. Accounts, posts, actions and the 
 |---|---|---|
 | `bad_request` | 400 | The body or a parameter is malformed. |
 | `unauthorized` | 401 | No session, or one the server doesn't hold. |
+| `subscription_required` | 403 | The route serves feeds only while the reader's subscription is active, and it isn't (see "The subscription"). |
+| `purchase_refused` | 403 | The server doesn't take the purchase the device handed it. |
 | `not_found` | 404 | No such endpoint or object. |
 | `method_not_allowed` | 405 | The endpoint exists, but not with this method. |
 | `too_large` | 413 | The body is larger than the endpoint takes. |
@@ -151,6 +153,39 @@ data: {"feed":"https://example.com/feed.xml"}
 - A keepalive comes at least every 30 seconds.
 - A reader can hold 4 streams at once. Another is refused with `rate_limited` (429) and `Retry-After`.
 - A line starting with `:` is a keepalive. Unknown events and unknown members of an event's data are ignored.
+- The stream ends when the reader's subscription does (see "The subscription"). A device that opens it again gets `subscription_required` (403).
+
+## The subscription
+
+The app is free. A server may serve a reader's feeds only while the reader pays for Influx Sync, an auto-renewable subscription bought in the app with StoreKit. While a subscription is required, `PUT /v1/feeds`, `GET /v1/articles` and `GET /v1/events` answer `subscription_required` (403) to a reader whose subscription isn't active. Every other route answers whatever the subscription: sign-in, sign-out, deletion and the two below. A server can run without the requirement; it then serves every reader and says so.
+
+**`GET /v1/subscription`** reads the reader's subscription:
+
+```json
+{"accountToken": "11111111-2222-4333-8444-555555555555", "active": true, "expiresAt": "2026-12-31T09:30:00.000Z", "required": true}
+```
+
+- `accountToken` is the token a purchase must carry: the app passes it to StoreKit as `Product.PurchaseOption.appAccountToken(_:)`. It is a UUID in lower case, the same on every device of the reader and in both apps, and the same again for the same Apple account after the reader is deleted and signs in anew. A purchase without it, or with another reader's, doesn't count for this reader.
+- `required` is false on a server that serves every reader.
+- `active` is whether the subscription is active now, by the App Store's account of it: a paid period, or Apple's billing grace period. A refund or a revocation ends it.
+- `expiresAt` is the end of the paid period the server knows of; it is left out when the server knows of no purchase.
+- The server serves the reader's feeds when `active` is true or `required` is false.
+- Reading a subscription that isn't active asks the server to check it with the App Store soon, so a device that just renewed finds out without handing the purchase again.
+
+**`POST /v1/subscription`** hands the server a purchase, the signed transaction StoreKit gave the app (`VerificationResult.jwsRepresentation`), as it came:
+
+```json
+{"signedTransaction": "header.payload.signature"}
+```
+
+The answer is the subscription as the server then knows it, the body of `GET /v1/subscription`. The app hands the server every transaction of the subscription it sees: after a purchase, at launch from `Transaction.currentEntitlements`, and from `Transaction.updates`.
+
+- The server takes the purchase only when the App Store signed it (the certificate chain leads to Apple's root), it is for this app and one of the server's subscription products, in an environment the server takes, and it carries this reader's `accountToken`. Otherwise the answer is `purchase_refused` (403), the same whichever check failed.
+- One purchase serves one reader. A purchase that already serves another reader is refused.
+- Handing the same purchase again changes nothing, and neither does an older copy of one the server already has.
+- A body over 32 KiB is `too_large` (413); a body that isn't the object above is `bad_request` (400).
+
+**After a subscription ends.** The server keeps the reader, their sessions and their feed list. Thirty days after the subscription stopped being active it drops the feed list; a device sends it again once the server serves the reader. A device that gets `subscription_required` fetches the reader's feeds itself, as it does without a session, and asks the server again later.
 
 ## Not yet
 
@@ -165,4 +200,3 @@ These endpoints belong to later versions of this document. They are listed so th
 | `DELETE /v1/accounts/{id}` | Remove an account: the server signs out at the service and deletes its posts. |
 | `GET /v1/posts?after=<cursor>` | The posts of the reader's held accounts. |
 | `POST /v1/actions` | Like, boost or bookmark a post through a held account. |
-| `GET /v1/subscription` | Whether the reader's Influx Sync subscription is active, and until when. |

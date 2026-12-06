@@ -91,6 +91,21 @@ private enum SyncContract {
         #expect(SyncServiceContract.nonceLength.contains("nonce-0123456789".utf8.count))
     }
 
+    @Test func subscription() throws {
+        let token = "11111111-2222-4333-8444-555555555555"
+        let active = SyncSubscription(accountToken: token, required: true, active: true, expiresAt: try SyncContract.date("2026-12-31T09:30:00.000Z"))
+        try SyncContract.roundTrip("subscription.json", as: active)
+        #expect(active.serves && active.accountTokenUUID == UUID(uuidString: token))
+        let none = SyncSubscription(accountToken: token, required: true, active: false, expiresAt: nil)
+        try SyncContract.roundTrip("subscription-none.json", as: none)
+        #expect(!none.serves)
+        try SyncContract.roundTrip("purchase-request.json", as: PurchaseRequest(
+            signedTransaction: "header.payload.signature"))
+        try SyncContract.roundTrip("error-subscription-required.json", as: SyncServiceErrorBody(error: .subscriptionRequired))
+        try SyncContract.roundTrip("error-purchase-refused.json", as: SyncServiceErrorBody(error: .purchaseRefused))
+        #expect(SyncServiceErrorCode.known.contains(.subscriptionRequired) && SyncServiceErrorCode.known.contains(.purchaseRefused))
+    }
+
     @Test func readerDeletion() throws {
         try SyncContract.roundTrip("reader-deletion.json", as: ReaderDeletion(
             identityToken: "header.payload.signature", nonce: "nonce-9876543210", authorizationCode: "code-0123456789"))

@@ -13,6 +13,16 @@ either side fails before it can break a device.
 - `feed-list.json`: the body of `PUT /v1/feeds`.
 - `session-request.json`, `session-response.json`: `POST /v1/session`.
 - `reader-deletion.json`: the optional body of `DELETE /v1/reader`.
+- `subscription.json`: `GET /v1/subscription`, and the answer to `POST
+  /v1/subscription`, for a reader whose subscription is active.
+  `subscription-none.json`: the same for a reader the server knows no
+  purchase of (no `expiresAt`).
+- `purchase-request.json`: the body of `POST /v1/subscription`. Its signed
+  transaction is a placeholder, not a real one.
+- `error-subscription-required.json`: the 403 a route that serves feeds
+  answers a reader whose subscription isn't active.
+  `error-purchase-refused.json`: the 403 a purchase the server doesn't take
+  gets.
 - `error-unauthorized.json`: an error answer. `error-unknown.json`: one
   with a code this build doesn't know.
 - `events.txt`: a stretch of `GET /v1/events`. `event-feed-changed.json`:

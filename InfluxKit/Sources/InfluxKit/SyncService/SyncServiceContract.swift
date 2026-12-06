@@ -186,7 +186,7 @@ public struct SyncServiceErrorCode: RawRepresentable, Codable, Sendable, Hashabl
     /// The codes this build knows.
     public static let known: [Self] = [
         .badRequest, .unauthorized, .notFound, .methodNotAllowed, .tooLarge,
-        .rateLimited, .serverError, .unavailable,
+        .rateLimited, .serverError, .unavailable, .subscriptionRequired, .purchaseRefused,
     ]
 }
 

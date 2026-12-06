@@ -19,6 +19,9 @@ import Foundation
 public actor SyncServiceFeeds {
     public nonisolated let store: InfluxStore
     public nonisolated let client: SyncServiceClient
+    /// What this device knows of the reader's subscription: while the
+    /// server refuses for want of one, the device fetches the feeds itself.
+    public nonisolated let subscription: SyncServiceSubscription
     private let pageLimit: Int
     private let maxPages: Int
     private let freshFor: TimeInterval
@@ -36,9 +39,11 @@ public actor SyncServiceFeeds {
     /// `freshFor` is how long a read answers the fetches of the reader's
     /// feeds that follow it; `maxPages` bounds one read.
     public init(store: InfluxStore, client: SyncServiceClient, pageLimit: Int = SyncServiceClient.pageLimit,
-                maxPages: Int = 100, freshFor: TimeInterval = 30, now: @escaping @Sendable () -> Date = { Date() }) {
+                maxPages: Int = 100, freshFor: TimeInterval = 30, subscription: SyncServiceSubscription? = nil,
+                now: @escaping @Sendable () -> Date = { Date() }) {
         self.store = store
         self.client = client
+        self.subscription = subscription ?? SyncServiceSubscription(client: client, now: now)
         self.pageLimit = pageLimit
         self.maxPages = maxPages
         self.freshFor = freshFor
@@ -58,10 +63,13 @@ public actor SyncServiceFeeds {
     /// reader turned it on (a synced setting) and this device holds a
     /// session with the server. Otherwise it fetches them itself, as
     /// before, so a device that hasn't signed in to the server, or whose
-    /// session the server refused, keeps its feeds.
+    /// session the server refused, keeps its feeds. So does a reader whose
+    /// subscription the server found lapsed, until it is time to ask again
+    /// (`SyncServiceSubscription`).
     public func isOn() async throws -> Bool {
         guard try await store.isSyncServiceFeedsOn() else { return false }
-        return await client.sessions.session() != nil
+        guard await client.sessions.session() != nil else { return false }
+        return await subscription.allowsServedFeeds()
     }
 
     /// The connector for one pass over the reader's feeds. When `isOn()`,
@@ -104,6 +112,9 @@ public actor SyncServiceFeeds {
     /// less than `freshFor` ago, the end of the read under way when there
     /// is one, else a read.
     public func refresh() async throws {
+        guard await subscription.allowsServedFeeds() else {
+            throw SyncServiceError.refused(status: 403, code: SyncServiceErrorCode.subscriptionRequired.rawValue)
+        }
         if let running {
             _ = try await running.value
             return
@@ -124,6 +135,20 @@ public actor SyncServiceFeeds {
     private func readAll() async throws -> Int {
         guard let session = await client.sessions.session() else { throw SyncServiceError.signedOut }
         let key = Self.stateKey(server: client.server, readerID: session.readerID)
+        do {
+            let stored = try await readAll(key: key, as: session)
+            await subscription.noteServed()
+            return stored
+        } catch let error as SyncServiceError where error.isSubscriptionRequired {
+            // The server may drop the list while the reader has no
+            // subscription, so it is sent again once it serves them.
+            await subscription.noteRefused()
+            try? await store.forgetPushedFeeds(key: key)
+            throw error
+        }
+    }
+
+    private func readAll(key: String, as session: SyncServiceSession) async throws -> Int {
         try await pushFeedsIfChanged(as: session)
         // With no feed here the server serves, nothing served could be
         // filed: the cursor waits for the feeds.
@@ -220,7 +245,8 @@ public actor SyncServiceFeeds {
 /// at once, and gives the feed itself an empty page, so the feed keeps its
 /// own cursor for when the switch goes off. A failure shows on each feed as
 /// a fetch's would, but a refused session shows nothing: the device fetches
-/// its feeds itself again (`SyncServiceFeeds.isOn`). A feed the server
+/// its feeds itself again (`SyncServiceFeeds.isOn`). Nor does a refusal for
+/// want of a subscription: the feed is fetched with `direct` at once. A feed the server
 /// doesn't serve is fetched with `direct`, the device's own connector.
 public struct SyncServiceConnector: Connector {
     public let feeds: SyncServiceFeeds
@@ -247,6 +273,7 @@ public struct SyncServiceConnector: Connector {
             try await feeds.refresh()
         } catch let error as SyncServiceError {
             if error == .signedOut { throw FetchPutOff() }
+            if error.isSubscriptionRequired { return try await direct.fetch(request, from: source) }
             throw error.connectorError
         }
         return unchanged
