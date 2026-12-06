@@ -326,12 +326,12 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
         unreadPill.isHidden = count == 0
     }
 
-    func showScrollBack(_ time: Date?) {
-        if let time {
-            scrollBackButton.title = ScrollBackButton.title(for: time)
-            scrollBackButton.setAccessibilityLabel(ScrollBackButton.accessibilityLabel(for: time))
+    func showScrollBack(_ label: ScrollBackButton.Label?) {
+        if let label {
+            scrollBackButton.title = ScrollBackButton.title(for: label)
+            scrollBackButton.setAccessibilityLabel(ScrollBackButton.accessibilityLabel(for: label))
         }
-        scrollBackButton.isHidden = time == nil
+        scrollBackButton.isHidden = label == nil
     }
 
     @objc private func showScrollBackPlace() {

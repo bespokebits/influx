@@ -288,12 +288,12 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
         unreadPill.isHidden = count == 0
     }
 
-    func showScrollBack(_ time: Date?) {
-        if let time {
-            scrollBackButton.configuration?.title = ScrollBackButton.title(for: time)
-            scrollBackButton.accessibilityLabel = ScrollBackButton.accessibilityLabel(for: time)
+    func showScrollBack(_ label: ScrollBackButton.Label?) {
+        if let label {
+            scrollBackButton.configuration?.title = ScrollBackButton.title(for: label)
+            scrollBackButton.accessibilityLabel = ScrollBackButton.accessibilityLabel(for: label)
         }
-        scrollBackButton.isHidden = time == nil
+        scrollBackButton.isHidden = label == nil
     }
 
     /// A wash over a Find result that fades, in the collection view's own

@@ -155,6 +155,6 @@ private final class StillSurface: TimelineSurface {
     func show(_ keys: [String], reload: Bool, reconfigure: [String]) async {}
     func refreshCell(_ key: String) {}
     func showUnread(_ count: Int) {}
-    func showScrollBack(_ time: Date?) {}
+    func showScrollBack(_ label: ScrollBackButton.Label?) {}
     func flash(_ frame: CGRect) {}
 }

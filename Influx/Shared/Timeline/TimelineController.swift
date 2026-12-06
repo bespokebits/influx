@@ -82,9 +82,8 @@ protocol TimelineSurface: AnyObject {
     func refreshCell(_ key: String)
     /// How many unread rows wait below; 0 hides the pill.
     func showUnread(_ count: Int)
-    /// Shows the scroll-back button with the time of the post it goes
-    /// back to, or hides it for nil.
-    func showScrollBack(_ time: Date?)
+    /// Shows the scroll-back button with what it says, or hides it for nil.
+    func showScrollBack(_ label: ScrollBackButton.Label?)
 }
 
 @MainActor
@@ -201,9 +200,11 @@ final class TimelineController {
     }
     var onOffersReturnChange: ((Bool) -> Void)?
     /// The furthest place the reader has been, for the scroll-back button,
-    /// and whether the button shows.
+    /// and what the button says while it shows.
     private var scrollBack = ScrollBack()
-    private var showsScrollBack = false
+    private var shownScrollBack: ScrollBackButton.Label?
+    /// The clock the scroll-back button's "today" goes by; tests set it.
+    var now: () -> Date = { .now }
     /// The row last sent to the store as the marker, and the pass that
     /// sends the next one once scrolling has paused.
     private var savedMarkerKey: String?
@@ -569,19 +570,25 @@ final class TimelineController {
                            height: { Double(model.geometries[$0].height) })
     }
 
-    /// Shows or hides the scroll-back button, telling the surface only when
-    /// that changes. Not while the timeline places the screen itself, when
-    /// the rows and the screen can be a step apart: the move's end asks
-    /// again.
+    /// Shows, changes or hides the scroll-back button, telling the surface
+    /// only when what it says changes: as the screen crosses into another
+    /// day, or the row it goes to changes. Not while the timeline places
+    /// the screen itself, when the rows and the screen can be a step
+    /// apart: the move's end asks again.
     private func updateScrollBack() {
         guard let surface, !isPlacing else { return }
         let shows = didInitialScroll && !offersReturn && model.count > 0
             && ScrollBack.shows(markTop: scrollBackTop().map { Double($0) }, top: Double(surface.viewportTop),
                                 viewportHeight: Double(surface.viewportHeight),
                                 bottom: Double(model.totalHeight - surface.viewportHeight))
-        guard shows != showsScrollBack else { return }
-        showsScrollBack = shows
-        surface.showScrollBack(shows ? scrollBackShownDate() : nil)
+        let label = shows ? scrollBackShownDate().map { time in
+            // Where the timeline is, by the time the top row is ordered by.
+            let screenTime = model.rows[model.row(at: surface.viewportTop)].sortDate
+            return ScrollBackButton.label(for: time, screenTime: screenTime, now: now())
+        } : nil
+        guard label != shownScrollBack else { return }
+        shownScrollBack = label
+        surface.showScrollBack(label)
     }
 
     /// The time the row the button goes to shows in its header, which for
@@ -1218,7 +1225,7 @@ final class TimelineController {
         if let mark = scrollBack.mark {
             probe["scrollBack"] = mark.mergeKey
             probe["scrollBackTop"] = scrollBackTop().map { Int($0) } ?? -1
-            probe["scrollBackShown"] = showsScrollBack
+            probe["scrollBackShown"] = shownScrollBack != nil
         }
         UserDefaults.standard.set(probe, forKey: "InfluxTimelineProbe")
     }

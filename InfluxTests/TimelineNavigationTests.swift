@@ -1437,6 +1437,47 @@ private func index(of key: String, in timeline: TimelineController) async throws
     #expect(surface.scrollBack == RowText.shownDate(ahead))
 }
 
+/// Once the screen is on another day than the mark's post, the button
+/// gives the day with the time, and drops it again back on that day.
+@MainActor
+@Test func theScrollBackButtonGivesTheDayOnceTheScreenIsOnAnotherDay() async throws {
+    let oldKey = "social/scroll-back-old"
+    let (timeline, surface, _) = try await openTimeline { store in
+        // A post two days before the others, at the top of the timeline.
+        let rows = try await store.rows(inView: SavedView.allID)
+        let first = try #require(rows.first)
+        let date = first.sortDate.addingTimeInterval(-2 * 86_400)
+        try await store.insert([Item(
+            sourceID: first.sourceID, remoteID: "scroll-back-old", kind: .post, mergeKey: oldKey,
+            authorName: "Ana", authorHandle: "@ana@example.social", body: "Old",
+            publishedAt: date, fetchedAt: date, sortDate: date
+        )])
+    }
+    let model = timeline.model
+    try #require(model.rows.first?.mergeKey == oldKey)
+    let bottom = model.totalHeight - surface.viewportHeight
+    let atBottom = model.rows[model.row(at: bottom)]
+    let markTime = RowText.shownDate(atBottom)
+    // Today is the mark's day, so only the screen's day can bring the day in.
+    timeline.now = { markTime }
+
+    // A couple of screens back up, the day goes with the time only if the
+    // screen has already crossed into another day.
+    surface.scroll(to: bottom - surface.viewportHeight * 2)
+    let near = model.rows[model.row(at: surface.viewportTop)]
+    let label = try #require(surface.scrollBackLabel)
+    #expect(label.time == markTime)
+    #expect(label.showsDay == !Calendar.current.isDate(markTime, inSameDayAs: near.sortDate))
+
+    // At the post two days back, it gives the day.
+    surface.scroll(to: 0)
+    #expect(surface.scrollBackLabel == ScrollBackButton.Label(time: markTime, showsDay: true))
+
+    // Back down where it was, it gives what it gave there.
+    surface.scroll(to: bottom - surface.viewportHeight * 2)
+    #expect(surface.scrollBackLabel == label)
+}
+
 private func isNear(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 1 }
 
 /// Opens the sample timeline and waits until every row is in.
@@ -1490,9 +1531,10 @@ private final class FakeSurface: TimelineSurface {
     func show(_ keys: [String], reload: Bool, reconfigure: [String]) async {}
     func refreshCell(_ key: String) {}
     func showUnread(_ count: Int) { unread = count }
-    /// The time the scroll-back button shows, or nil while it's hidden.
-    var scrollBack: Date?
-    func showScrollBack(_ time: Date?) { scrollBack = time }
+    /// What the scroll-back button says, and its time; nil while it's hidden.
+    var scrollBackLabel: ScrollBackButton.Label?
+    var scrollBack: Date? { scrollBackLabel?.time }
+    func showScrollBack(_ label: ScrollBackButton.Label?) { scrollBackLabel = label }
     var flashed: [CGRect] = []
     func flash(_ frame: CGRect) { flashed.append(frame) }
 
