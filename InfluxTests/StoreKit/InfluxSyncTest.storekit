@@ -1,0 +1,60 @@
+{
+  "identifier" : "4F1C6C1E",
+  "nonRenewingSubscriptions" : [
+
+  ],
+  "products" : [
+
+  ],
+  "settings" : {
+    "_failTransactionsEnabled" : false,
+    "_locale" : "en_US",
+    "_storefront" : "USA",
+    "_storeKitErrors" : [
+
+    ]
+  },
+  "subscriptionGroups" : [
+    {
+      "id" : "21000001",
+      "localizations" : [
+
+      ],
+      "name" : "Influx Sync",
+      "subscriptions" : [
+        {
+          "adHocOffers" : [
+
+          ],
+          "codeOffers" : [
+
+          ],
+          "displayPrice" : "2.99",
+          "familyShareable" : false,
+          "groupNumber" : 1,
+          "internalID" : "6400000001",
+          "introductoryOffer" : null,
+          "localizations" : [
+            {
+              "description" : "Your feeds, fetched once for all your devices.",
+              "displayName" : "Influx Sync Test",
+              "locale" : "en_US"
+            }
+          ],
+          "productID" : "com.example.influx.sync.monthly",
+          "recurringSubscriptionPeriod" : "P1M",
+          "referenceName" : "Influx Sync Test Monthly",
+          "subscriptionGroupID" : "21000001",
+          "type" : "RecurringSubscription",
+          "winbackOffers" : [
+
+          ]
+        }
+      ]
+    }
+  ],
+  "version" : {
+    "major" : 4,
+    "minor" : 0
+  }
+}

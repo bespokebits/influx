@@ -128,7 +128,9 @@ final class AppModel {
         #if DEBUG
         if AppSettings.seedTimeline, SyncServiceStub.isRequested {
             return SyncService(server: SyncServiceStub.server, store: store, credentials: InMemoryCredentialStore(),
-                               http: StubSyncServer(), apple: StubAppleSignIn(failure: SyncServiceStub.appleFailure), transport: nil)
+                               http: StubSyncServer(subscription: SyncServiceStub.subscription),
+                               apple: StubAppleSignIn(failure: SyncServiceStub.appleFailure), transport: nil,
+                               selling: SyncServiceStub.selling)
         }
         #endif
         guard !isSample, let server = SyncService.configuredServer else { return nil }
@@ -137,8 +139,15 @@ final class AppModel {
         #else
         let credentials = InMemoryCredentialStore()
         #endif
+        // The subscription only where the build names its product too.
+        let selling = SyncService.configuredProduct.map { product in
+            SyncService.Selling(productID: product, store: StoreKitSubscriptions(), terms: SyncService.configuredTerms,
+                                privacy: SyncService.configuredPrivacy, pendingApproval: SyncService.pendingApprovalInDefaults) {
+                _ = await StoreKitSubscriptions.manage(productID: $0)
+            }
+        }
         return SyncService(server: server, store: store, credentials: credentials, http: URLSession.shared,
-                           apple: SystemAppleSignIn(), transport: EventStreamSessionTransport())
+                           apple: SystemAppleSignIn(), transport: EventStreamSessionTransport(), selling: selling)
     }
 
     #if os(macOS)

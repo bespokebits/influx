@@ -12,7 +12,7 @@ import Testing
     let frameworks = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
         .filter { $0.pathExtension == "framework" }
     #expect(frameworks.map { $0.deletingPathExtension().lastPathComponent }.sorted()
-        == ["InfluxMetrics", "InfluxSync", "InfluxVideo", "InfluxWebSignIn"])
+        == ["InfluxMetrics", "InfluxPurchases", "InfluxSync", "InfluxVideo", "InfluxWebSignIn"])
     for url in frameworks {
         let bundle = try #require(Bundle(url: url))
         #expect(bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String == version,

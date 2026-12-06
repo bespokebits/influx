@@ -115,3 +115,50 @@ public func influx_apple_sign_in_start(
         return handle
     }
 }
+
+// MARK: The button
+
+/// Makes the system's Sign in with Apple button (`ASAuthorizationAppleIDButton`):
+/// white on a dark screen, black on a light one, with `cornerRadius`. The
+/// app shows it as a platform view; `tapped` runs on the main thread each
+/// time it is pressed. The button holds what it calls.
+@_cdecl("influx_apple_sign_in_button")
+public func influx_apple_sign_in_button(
+    _ dark: Bool, _ cornerRadius: Double, _ tapped: @escaping @Sendable @convention(block) () -> Void
+) -> NSObject {
+    // A view is the main actor's, so it may leave the closure; NSObject may not.
+    let made: ASAuthorizationAppleIDButton = MainActor.assumeIsolated {
+        let button = ASAuthorizationAppleIDButton(authorizationButtonType: .signIn,
+                                                  authorizationButtonStyle: dark ? .white : .black)
+        button.cornerRadius = cornerRadius
+        #if canImport(UIKit)
+        // The control keeps its actions.
+        button.addAction(UIAction { _ in tapped() }, for: .touchUpInside)
+        #else
+        // A control doesn't keep its target, so the button holds it.
+        let target = ButtonTarget(tapped)
+        button.target = target
+        button.action = #selector(ButtonTarget.fire)
+        objc_setAssociatedObject(button, buttonTargetKey, target, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        #endif
+        return button
+    }
+    return made
+}
+
+#if !canImport(UIKit)
+/// Where a Mac button keeps its target.
+nonisolated(unsafe) private let buttonTargetKey = UnsafeMutableRawPointer.allocate(byteCount: 1, alignment: 1)
+
+private final class ButtonTarget: NSObject {
+    let tapped: @Sendable () -> Void
+
+    init(_ tapped: @escaping @Sendable () -> Void) {
+        self.tapped = tapped
+    }
+
+    @objc func fire() {
+        tapped()
+    }
+}
+#endif

@@ -1,0 +1,738 @@
+import Foundation
+import Synchronization
+
+// Buying Influx Sync in the app, and handing every purchase to the server
+// (ADR 0051, docs/sync-contract.md "The subscription"). The App Store is the
+// app's, through StoreKit, behind `AppStoreSubscriptions`; this file holds the
+// rules, so they are tested on Linux: when the device asks the server for the
+// reader's subscription, what it hands the server and when it tries again,
+// and what the Influx Sync section says in each state.
+
+// MARK: - The App Store, as Influx Sync needs it
+
+/// The subscription product, as the App Store describes it. Nothing here is
+/// written into the app: the name, the price and the period are StoreKit's.
+public struct SubscriptionProduct: Codable, Sendable, Hashable {
+    public var id: String
+    /// StoreKit's `displayName`.
+    public var displayName: String
+    /// StoreKit's `displayPrice`, in the reader's storefront's currency.
+    public var displayPrice: String
+    /// The subscription period, as StoreKit formats it for the storefront
+    /// (`subscriptionPeriodFormatStyle`): "1 month", "one year".
+    public var period: String
+
+    public init(id: String, displayName: String, displayPrice: String, period: String) {
+        self.id = id
+        self.displayName = displayName
+        self.displayPrice = displayPrice
+        self.period = period
+    }
+}
+
+/// One verified transaction of the subscription, with the signed form the
+/// server checks.
+public struct AppStoreTransaction: Codable, Sendable, Hashable {
+    public var id: UInt64
+    public var originalID: UInt64
+    public var productID: String
+    /// StoreKit's `jwsRepresentation`, handed to the server as it came.
+    public var signedTransaction: String
+    /// The token the purchase carried, if any.
+    public var appAccountToken: UUID?
+    public var purchasedAt: Date
+    public var expiresAt: Date?
+    /// When the App Store refunded or revoked it.
+    public var revokedAt: Date?
+
+    public init(id: UInt64, originalID: UInt64, productID: String, signedTransaction: String, appAccountToken: UUID?,
+                purchasedAt: Date, expiresAt: Date?, revokedAt: Date? = nil) {
+        self.id = id
+        self.originalID = originalID
+        self.productID = productID
+        self.signedTransaction = signedTransaction
+        self.appAccountToken = appAccountToken
+        self.purchasedAt = purchasedAt
+        self.expiresAt = expiresAt
+        self.revokedAt = revokedAt
+    }
+
+    /// Whether this transaction is newer than `other`: a later purchase (a
+    /// renewal), or the same one again with something new (a refund).
+    func isNewer(than other: AppStoreTransaction) -> Bool {
+        if purchasedAt != other.purchasedAt { return purchasedAt > other.purchasedAt }
+        if id != other.id { return id > other.id }
+        return revokedAt != nil && other.revokedAt == nil
+    }
+}
+
+/// What the App Store holds on this device for the subscription: its
+/// latest transaction that entitles the Apple Account
+/// (`Transaction.currentEntitlements`), and whether it renews.
+public struct AppStoreEntitlement: Codable, Sendable, Hashable {
+    public var transaction: AppStoreTransaction
+    /// The renewal information's `willAutoRenew`; nil when StoreKit gave
+    /// none.
+    public var willAutoRenew: Bool?
+
+    public init(transaction: AppStoreTransaction, willAutoRenew: Bool?) {
+        self.transaction = transaction
+        self.willAutoRenew = willAutoRenew
+    }
+}
+
+/// How a purchase ended.
+public enum AppStorePurchaseResult: Codable, Sendable, Hashable {
+    /// Bought, and StoreKit verified the transaction.
+    case purchased(AppStoreTransaction)
+    /// It waits for someone's approval (Ask to Buy) or an action of the
+    /// buyer; the transaction comes later through `updates`.
+    case pending
+    /// The reader closed the App Store's sheet.
+    case cancelled
+    /// Bought, but StoreKit couldn't verify the transaction.
+    case unverified
+}
+
+/// Why the App Store didn't do what was asked.
+public enum AppStoreFailure: Error, Codable, Sendable, Hashable {
+    /// The reader closed the App Store's prompt.
+    case cancelled
+    /// This device doesn't allow purchases (Screen Time, a managed device).
+    case notAllowed
+    /// The App Store wasn't reached.
+    case offline
+    /// Anything else.
+    case failed
+}
+
+/// The App Store's subscription calls, as Influx Sync uses them: the app
+/// implements this with StoreKit 2 (in the embedded InfluxPurchases
+/// framework), the tests with a fake.
+public protocol AppStoreSubscriptions: Sendable {
+    /// The product with this ID, or nil when the App Store has none.
+    func product(id: String) async throws(AppStoreFailure) -> SubscriptionProduct?
+    /// Buys the product, with `accountToken` as the purchase's
+    /// `appAccountToken`.
+    func purchase(id: String, accountToken: UUID) async throws(AppStoreFailure) -> AppStorePurchaseResult
+    /// The latest verified transaction of the product that entitles this
+    /// Apple Account now, or nil.
+    func entitlement(id: String) async -> AppStoreEntitlement?
+    /// `AppStore.sync()`: asks the App Store for this Apple Account's
+    /// transactions again. It may ask the reader to sign in.
+    func restore() async throws(AppStoreFailure)
+    /// Marks a transaction as delivered (`Transaction.finish()`). Until then
+    /// StoreKit hands it to `updates` again at each launch.
+    func finish(_ transaction: AppStoreTransaction) async
+    /// Every verified transaction of the product that StoreKit reports
+    /// (`Transaction.updates`): renewals, refunds, Ask to Buy approvals,
+    /// purchases on other devices, and at launch the ones not finished.
+    func updates(id: String) -> AsyncStream<AppStoreTransaction>
+}
+
+// MARK: - The state
+
+/// What the device knows of the reader's subscription, for the section.
+public struct SyncSubscriptionStatus: Sendable, Hashable {
+    /// The server's answer.
+    public enum Server: Sendable, Hashable {
+        /// Not asked yet, or this device isn't signed in.
+        case unknown
+        /// The last request didn't reach the server, or it failed.
+        case unreachable
+        case answered(SyncSubscription)
+    }
+
+    /// The App Store's product.
+    public enum Product: Sendable, Hashable {
+        case unknown
+        case loaded(SubscriptionProduct)
+        /// The App Store has no product by this ID, or couldn't be asked.
+        case unavailable
+    }
+
+    /// What the last thing the reader did has to say, until the next.
+    public enum Notice: Sendable, Hashable {
+        /// Restore found no subscription on this Apple Account.
+        case nothingToRestore
+        /// StoreKit couldn't verify the purchase.
+        case unverified
+        case notAllowed
+        case appStoreOffline
+        case appStoreFailed
+    }
+
+    public var server: Server = .unknown
+    public var product: Product = .unknown
+    /// What the App Store holds on this device, when it was read.
+    public var entitlement: AppStoreEntitlement?
+    /// A purchase waits for approval (Ask to Buy).
+    public var waitingForApproval = false
+    /// The server refused the last purchase this device handed it
+    /// (`purchase_refused`): it belongs to another reader, or isn't one
+    /// the server takes.
+    public var refused = false
+    /// A purchase the server hasn't taken yet: it is handed over again
+    /// until it is.
+    public var handOverWaiting = false
+    /// How many times a purchase that waited for approval on this device
+    /// was approved and the server then served the reader. The app turns
+    /// reading feeds through Influx Sync on each time, as Subscribe does:
+    /// the reader asked for it before the approval came.
+    public var approvedAndServed = 0
+    public var notice: Notice?
+
+    public init() {}
+
+    /// The server's answer, if it gave one.
+    public var subscription: SyncSubscription? {
+        if case .answered(let subscription) = server { subscription } else { nil }
+    }
+}
+
+/// How the reader's Subscribe ended, for the app.
+public enum SyncSubscribeOutcome: Sendable, Hashable {
+    /// The server took the purchase and serves the reader's feeds now.
+    case served
+    /// Bought; the server hasn't taken it yet, or doesn't serve yet. The
+    /// section says why.
+    case bought
+    /// Nothing was bought.
+    case notBought
+}
+
+/// Where the device keeps when a purchase made here was sent for approval
+/// (Ask to Buy), or nil. The approval can come after the app quit, so the
+/// app keeps it on disk; tests keep it in memory.
+public struct PendingApproval: Sendable {
+    public let read: @Sendable () -> Date?
+    public let write: @Sendable (Date?) -> Void
+
+    public init(read: @escaping @Sendable () -> Date?, write: @escaping @Sendable (Date?) -> Void) {
+        self.read = read
+        self.write = write
+    }
+
+    /// Kept in memory only: forgotten when the process ends.
+    public static func inMemory() -> PendingApproval {
+        let stored = Box()
+        return PendingApproval(read: { stored.value.withLock { $0 } }, write: { value in stored.value.withLock { $0 = value } })
+    }
+
+    private final class Box: Sendable {
+        let value = Mutex<Date?>(nil)
+    }
+}
+
+// MARK: - The rules
+
+/// Influx Sync's subscription on this device: reading it from the server,
+/// buying it, restoring it, and handing every purchase StoreKit reports to
+/// the server, so a reader who paid is always served.
+///
+/// - The device asks the server (`GET /v1/subscription`) when it starts
+///   after the first screen, when the section opens, and after a sign-in;
+///   only when the server requires a subscription does it ask the App Store
+///   anything.
+/// - Every transaction of the product goes to the server
+///   (`POST /v1/subscription`): a purchase made here, a restored one, the
+///   entitlement found at start or when the section opens while the server
+///   doesn't serve or knows an older period, and each one from
+///   `Transaction.updates`.
+/// - A transaction is finished only once the server has answered for it,
+///   taken or refused, so StoreKit hands an unfinished one over again at
+///   the next launch. When the server isn't reached, the newest one waits
+///   here and is tried again after a delay that doubles from 30 seconds to
+///   an hour, when the app comes on screen, and after a sign-in.
+/// - A refused purchase isn't tried again: the server would refuse it
+///   again. The section says so; Restore asks again.
+public actor SyncServicePurchases {
+    public nonisolated let productID: String
+    public nonisolated let subscription: SyncServiceSubscription
+    private let store: any AppStoreSubscriptions
+    private let sleep: @Sendable (Duration) async throws -> Void
+
+    public private(set) var status = SyncSubscriptionStatus()
+    /// The newest transaction the server hasn't answered for.
+    private var waiting: AppStoreTransaction?
+    /// The signed transaction the server last took.
+    private var taken: String?
+    /// Keeps when a purchase made here was sent for approval (Ask to Buy).
+    private let pendingApproval: PendingApproval
+    private let now: @Sendable () -> Date
+    private var retries = 0
+    private var retrying: Task<Void, Never>?
+    private var listening: Task<Void, Never>?
+    private var watchers: [UUID: AsyncStream<SyncSubscriptionStatus>.Continuation] = [:]
+
+    /// The first wait before a purchase is handed over again, and the
+    /// longest.
+    public static let firstRetry: Duration = .seconds(30)
+    public static let longestRetry: Duration = .seconds(60 * 60)
+    /// How long an Ask to Buy request waits for the organizer: Apple's
+    /// "Approve what kids buy and download with Ask to Buy" says a request
+    /// not approved within 24 hours must be made again. StoreKit never
+    /// reports a declined request, so the section stops saying it waits
+    /// after this.
+    public static let approvalWindow: TimeInterval = 24 * 60 * 60
+
+    /// `now` and `sleep` are for tests.
+    public init(productID: String, subscription: SyncServiceSubscription, store: any AppStoreSubscriptions,
+                pendingApproval: PendingApproval = .inMemory(),
+                now: @escaping @Sendable () -> Date = Date.init,
+                sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) }) {
+        self.productID = productID
+        self.subscription = subscription
+        self.store = store
+        self.pendingApproval = pendingApproval
+        self.now = now
+        self.sleep = sleep
+    }
+
+    /// The wait before the `attempt`th try again (from 1).
+    public static func retryDelay(attempt: Int) -> Duration {
+        let doublings = min(max(attempt - 1, 0), 10)
+        let seconds = 30 * (1 << doublings)
+        return min(.seconds(seconds), longestRetry)
+    }
+
+    /// The status now and after each change.
+    public func changes() -> AsyncStream<SyncSubscriptionStatus> {
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<SyncSubscriptionStatus>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        continuation.yield(status)
+        watchers[id] = continuation
+        continuation.onTermination = { _ in Task { await self.stopWatching(id) } }
+        return stream
+    }
+
+    private func stopWatching(_ id: UUID) {
+        watchers[id] = nil
+    }
+
+    private func publish() {
+        for watcher in watchers.values { watcher.yield(status) }
+    }
+
+    private var sessions: any SyncServiceSessionProvider { subscription.client.sessions }
+
+    // MARK: Starting
+
+    /// Starts listening to StoreKit's transactions and reads the
+    /// subscription once. The app calls it after the first screen, never
+    /// before. Calling it again does nothing.
+    public func start() async {
+        guard listening == nil else { return }
+        let updates = store.updates(id: productID)
+        listening = Task { [weak self] in
+            for await transaction in updates {
+                guard let self else { return }
+                await self.received(transaction)
+            }
+        }
+        await refresh()
+    }
+
+    /// Stops listening and trying again, for tests and a build that drops
+    /// Influx Sync.
+    public func stop() {
+        listening?.cancel()
+        listening = nil
+        retrying?.cancel()
+        retrying = nil
+    }
+
+    // MARK: Reading
+
+    /// Reads the subscription from the server; when the server requires
+    /// one, the product and what the App Store holds too, and hands the
+    /// entitlement over when the server doesn't know it. A purchase waiting
+    /// to be handed over goes first. With no session it forgets everything.
+    public func refresh() async {
+        guard await sessions.session() != nil else {
+            let waitingNow = status.handOverWaiting
+            status = SyncSubscriptionStatus()
+            status.handOverWaiting = waitingNow
+            publish()
+            return
+        }
+        if waiting != nil { await handOverWaiting() }
+        let answer: SyncSubscription
+        do throws(SyncServiceError) {
+            answer = try await subscription.refresh()
+        } catch .signedOut {
+            status = SyncSubscriptionStatus()
+            status.handOverWaiting = waiting != nil
+            publish()
+            return
+        } catch {
+            status.server = .unreachable
+            publish()
+            return
+        }
+        status.server = .answered(answer)
+        noteApproval(answer)
+        publish()
+        guard answer.required else { return }
+        if case .loaded = status.product {} else if !answer.active {
+            await loadProduct()
+        }
+        let entitlement = await store.entitlement(id: productID)
+        status.entitlement = entitlement
+        // A request sent for approval, here or before the app last quit,
+        // waits until StoreKit holds the subscription, for as long as
+        // Apple keeps the request.
+        let asked = pendingApproval.read()
+        status.waitingForApproval = entitlement == nil && !answer.serves
+            && asked.map { now().timeIntervalSince($0) < Self.approvalWindow } == true
+        publish()
+        if let entitlement, shouldHandOver(entitlement.transaction, given: answer) {
+            await handOver(entitlement.transaction)
+        }
+    }
+
+    private func loadProduct() async {
+        do throws(AppStoreFailure) {
+            status.product = try await store.product(id: productID).map { .loaded($0) } ?? .unavailable
+        } catch {
+            status.product = .unavailable
+        }
+        publish()
+    }
+
+    /// Whether the entitlement StoreKit holds tells the server something:
+    /// it doesn't serve the reader, or knows an earlier end, and it hasn't
+    /// taken this transaction already, and didn't refuse it just now.
+    private func shouldHandOver(_ transaction: AppStoreTransaction, given answer: SyncSubscription) -> Bool {
+        guard transaction.signedTransaction != taken, !status.refused else { return false }
+        if !answer.active { return true }
+        guard let ends = transaction.expiresAt else { return false }
+        return answer.expiresAt.map { $0 < ends } ?? true
+    }
+
+    // MARK: What the reader does
+
+    /// Buys the subscription with the reader's account token and hands the
+    /// purchase to the server.
+    public func subscribe() async -> SyncSubscribeOutcome {
+        status.notice = nil
+        if status.subscription?.accountTokenUUID == nil { await refresh() }
+        guard let answer = status.subscription, let token = answer.accountTokenUUID else {
+            publish()
+            return .notBought
+        }
+        let result: AppStorePurchaseResult
+        do throws(AppStoreFailure) {
+            result = try await store.purchase(id: productID, accountToken: token)
+        } catch {
+            status.notice = Self.notice(for: error)
+            publish()
+            return .notBought
+        }
+        switch result {
+        case .purchased(let transaction):
+            status.waitingForApproval = false
+            status.refused = false
+            // A subscription just bought renews until the reader cancels
+            // it, and StoreKit's current entitlements can lag behind the
+            // purchase: the section says so from this transaction.
+            status.entitlement = AppStoreEntitlement(transaction: transaction, willAutoRenew: true)
+            publish()
+            await handOver(transaction)
+            return status.subscription?.serves == true ? .served : .bought
+        case .pending:
+            status.waitingForApproval = true
+            pendingApproval.write(now())
+            publish()
+            return .notBought
+        case .cancelled:
+            publish()
+            return .notBought
+        case .unverified:
+            status.notice = .unverified
+            publish()
+            return .notBought
+        }
+    }
+
+    /// Restore Purchases: asks the App Store for this Apple Account's
+    /// transactions again (`AppStore.sync()`), then hands the subscription's
+    /// entitlement to the server, even one it refused before.
+    public func restore() async {
+        status.notice = nil
+        publish()
+        do throws(AppStoreFailure) {
+            try await store.restore()
+        } catch .cancelled {
+            return
+        } catch {
+            status.notice = Self.notice(for: error)
+            publish()
+            return
+        }
+        guard let entitlement = await store.entitlement(id: productID) else {
+            status.entitlement = nil
+            status.notice = .nothingToRestore
+            publish()
+            return
+        }
+        status.entitlement = entitlement
+        status.refused = false
+        taken = nil
+        publish()
+        await handOver(entitlement.transaction)
+    }
+
+    private static func notice(for failure: AppStoreFailure) -> SyncSubscriptionStatus.Notice? {
+        switch failure {
+        case .cancelled: nil
+        case .notAllowed: .notAllowed
+        case .offline: .appStoreOffline
+        case .failed: .appStoreFailed
+        }
+    }
+
+    // MARK: Handing purchases over
+
+    /// A transaction StoreKit reported (`Transaction.updates`).
+    func received(_ transaction: AppStoreTransaction) async {
+        guard transaction.productID == productID else { return }
+        status.waitingForApproval = false
+        if transaction.revokedAt == nil { status.refused = false }
+        publish()
+        guard await sessions.session() != nil else {
+            hold(transaction)
+            return
+        }
+        await handOver(transaction)
+    }
+
+    /// The app came on screen: a purchase waiting is handed over now.
+    public func cameOnScreen() async {
+        guard waiting != nil else { return }
+        await handOverWaiting()
+    }
+
+    private func hold(_ transaction: AppStoreTransaction) {
+        if let waiting, !transaction.isNewer(than: waiting) { return }
+        waiting = transaction
+        status.handOverWaiting = true
+        publish()
+    }
+
+    private func handOverWaiting() async {
+        guard let waiting else { return }
+        await handOver(waiting)
+    }
+
+    /// Hands `transaction` to the server and keeps what it answered.
+    private func handOver(_ transaction: AppStoreTransaction) async {
+        guard transaction.productID == productID else { return }
+        do throws(SyncServiceError) {
+            let answer = try await subscription.submitPurchase(signedTransaction: transaction.signedTransaction)
+            status.server = .answered(answer)
+            status.refused = false
+            taken = transaction.signedTransaction
+            noteApproval(answer)
+            answered(for: transaction)
+            await store.finish(transaction)
+        } catch let error where error.isPurchaseRefused {
+            status.refused = true
+            answered(for: transaction)
+            await store.finish(transaction)
+        } catch .signedOut {
+            // It goes with the next sign-in.
+            hold(transaction)
+        } catch .offline, .serverError, .badResponse {
+            hold(transaction)
+            scheduleRetry(after: nil)
+        } catch .retryLater(let date) {
+            hold(transaction)
+            scheduleRetry(after: date)
+        } catch {
+            // Any other refusal won't change by trying again; StoreKit
+            // hands an unfinished transaction over at the next launch.
+            answered(for: transaction)
+            if status.server == .unknown { status.server = .unreachable }
+        }
+        publish()
+    }
+
+    /// A purchase made here waited for approval and the server now serves
+    /// the reader, whichever way it heard: counted once, for the app.
+    private func noteApproval(_ answer: SyncSubscription) {
+        guard pendingApproval.read() != nil, answer.serves else { return }
+        pendingApproval.write(nil)
+        status.approvedAndServed += 1
+    }
+
+    /// The server answered for `transaction`: it no longer waits, and
+    /// neither does an older one.
+    private func answered(for transaction: AppStoreTransaction) {
+        if let waiting, !waiting.isNewer(than: transaction) {
+            self.waiting = nil
+            retries = 0
+            retrying?.cancel()
+            retrying = nil
+        }
+        status.handOverWaiting = waiting != nil
+    }
+
+    private func scheduleRetry(after date: Date?) {
+        guard retrying == nil else { return }
+        retries += 1
+        var delay = Self.retryDelay(attempt: retries)
+        if let date {
+            let seconds = min(max(date.timeIntervalSinceNow, 0), 60 * 60)
+            delay = max(delay, .seconds(seconds))
+        }
+        let sleep = sleep
+        retrying = Task { [weak self] in
+            do { try await sleep(delay) } catch { return }
+            await self?.retry()
+        }
+    }
+
+    private func retry() async {
+        retrying = nil
+        await handOverWaiting()
+    }
+}
+
+// MARK: - What the section says
+
+/// The subscription's part of the Influx Sync section: what it says, the
+/// offer when there is one, and the buttons. Made from the status alone,
+/// so every state's words are tested on Linux.
+public struct SubscriptionPanel: Sendable, Hashable {
+    public enum Action: String, Sendable, Hashable, CaseIterable {
+        case subscribe, subscribeAgain, restore, manage, tryAgain
+    }
+
+    /// What a subscription buys and costs, shown before Subscribe.
+    public struct Offer: Sendable, Hashable {
+        /// The product's name, as the App Store gives it.
+        public var title: String
+        /// The price and period, as the App Store gives them.
+        public var terms: String
+        /// What it buys, in two plain sentences.
+        public var buys: String
+    }
+
+    public var lines: [String]
+    public var offer: Offer?
+    public var actions: [Action]
+
+    public init(lines: [String], offer: Offer? = nil, actions: [Action] = []) {
+        self.lines = lines
+        self.offer = offer
+        self.actions = actions
+    }
+
+    public static let buys = "Influx Sync fetches your feeds on its server and gives all your devices the same list, in the same order. Without it, each device fetches its feeds itself."
+
+    /// The panel for `status`, or nil when there is nothing to show: this
+    /// device isn't signed in or hasn't heard yet, or the server serves
+    /// every reader. `links` is whether the build names both the terms of
+    /// use and the privacy policy: without them there is no Subscribe.
+    /// `device` is "iPhone" or "Mac"; `date` writes a date.
+    public static func make(_ status: SyncSubscriptionStatus, links: Bool, device: String,
+                            date: (Date) -> String) -> SubscriptionPanel? {
+        var panel: SubscriptionPanel
+        switch status.server {
+        case .unknown:
+            guard status.handOverWaiting else { return nil }
+            panel = SubscriptionPanel(lines: [paidWaiting])
+        case .unreachable:
+            panel = SubscriptionPanel(lines: [unreachable] + (status.handOverWaiting ? [paidWaiting] : []), actions: [.tryAgain])
+        case .answered(let answer):
+            guard answer.required else { return nil }
+            if answer.active {
+                panel = SubscriptionPanel(lines: [active(until: answer.expiresAt.map(date),
+                                                         renews: status.entitlement?.willAutoRenew)], actions: [.manage])
+            } else {
+                panel = inactive(answer, status, links: links, device: device, date: date)
+            }
+        }
+        if let notice = status.notice { panel.lines.append(text(for: notice, device: device)) }
+        return panel
+    }
+
+    private static func inactive(_ answer: SyncSubscription, _ status: SyncSubscriptionStatus, links: Bool,
+                                 device: String, date: (Date) -> String) -> SubscriptionPanel {
+        let ended = answer.expiresAt.map { ended(on: date($0)) } ?? required
+        if status.refused {
+            return SubscriptionPanel(lines: [ended, refused], actions: [.restore, .manage])
+        }
+        if status.handOverWaiting {
+            return SubscriptionPanel(lines: [paidWaiting], actions: [.tryAgain])
+        }
+        if status.waitingForApproval {
+            return SubscriptionPanel(lines: [ended, waitingForApproval], actions: [.restore])
+        }
+        if status.entitlement != nil {
+            // The App Store holds a subscription the server doesn't serve
+            // yet: buying again would only return the same one.
+            return SubscriptionPanel(lines: [ended, checking], actions: [.restore, .manage])
+        }
+        guard answer.accountTokenUUID != nil else {
+            return SubscriptionPanel(lines: [ended, noToken], actions: [.tryAgain])
+        }
+        switch status.product {
+        case .unknown:
+            return SubscriptionPanel(lines: [ended], actions: [.restore])
+        case .unavailable:
+            return SubscriptionPanel(lines: [ended, unavailable], actions: [.restore])
+        case .loaded(let product):
+            let offer = Offer(title: product.displayName,
+                              terms: "\(product.displayPrice) for \(product.period). It renews automatically until you cancel it.",
+                              buys: buys)
+            let buy: [Action] = links ? [answer.expiresAt == nil ? .subscribe : .subscribeAgain] : []
+            return SubscriptionPanel(lines: [ended], offer: offer, actions: buy + [.restore])
+        }
+    }
+
+    // MARK: The words
+
+    public static let required = "Influx Sync is a subscription. Until you subscribe, your devices fetch your feeds themselves."
+    public static func ended(on date: String) -> String {
+        "Your Influx Sync subscription ended on \(date). Your devices fetch your feeds themselves until you subscribe again."
+    }
+    public static func active(until date: String?, renews: Bool?) -> String {
+        var line = date.map { "You subscribe to Influx Sync until \($0)." } ?? "You subscribe to Influx Sync."
+        switch renews {
+        case true?: line += " It renews automatically."
+        case false?: line += " It doesn’t renew."
+        case nil: break
+        }
+        return line
+    }
+    public static let refused = "Influx Sync didn’t accept this purchase. A subscription serves the Influx Sync account it was bought for, so sign in with the Apple Account you subscribed with."
+    public static let paidWaiting = "You’re subscribed, but Influx Sync hasn’t heard yet. Influx tells it as soon as it can be reached."
+    public static let waitingForApproval = "The purchase is waiting for approval. Influx Sync starts once it is approved."
+    public static let checking = "The App Store has a subscription for this Apple Account. Influx is telling Influx Sync."
+    public static let unreachable = "Couldn’t reach Influx Sync to check your subscription."
+    public static let unavailable = "The App Store doesn’t offer Influx Sync right now."
+    public static let noToken = "Influx Sync didn’t give an account Influx can buy for. Try again later."
+
+    public static func text(for notice: SyncSubscriptionStatus.Notice, device: String) -> String {
+        switch notice {
+        case .nothingToRestore: "The App Store has no Influx Sync subscription for this Apple Account."
+        case .unverified: "The App Store couldn’t confirm the purchase. Use Restore Purchases to try again."
+        case .notAllowed: "This \(device) doesn’t allow purchases. Check Screen Time in Settings."
+        case .appStoreOffline: "Couldn’t reach the App Store. Check your connection and try again."
+        case .appStoreFailed: "The App Store couldn’t finish. Try again."
+        }
+    }
+
+    /// A button's title.
+    public static func title(_ action: Action) -> String {
+        switch action {
+        case .subscribe: "Subscribe"
+        case .subscribeAgain: "Subscribe Again"
+        case .restore: "Restore Purchases"
+        case .manage: "Manage Subscription"
+        case .tryAgain: "Try Again"
+        }
+    }
+}

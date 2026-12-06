@@ -28,6 +28,9 @@ struct SyncServiceSection: View {
                 .listRowSeparator(.visible, edges: .bottom)
                 .listRowSeparator(.hidden, edges: .top)
             signInRow
+            if let panel = service.subscriptionPanel {
+                SyncSubscriptionRows(service: service, panel: panel)
+            }
             Toggle(isOn: Binding(get: { service.isOn }, set: { on in Task { await service.setOn(on) } })) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(Self.switchTitle)
@@ -105,17 +108,14 @@ struct SyncServiceSection: View {
                     .disabled(service.working != nil)
                     .accessibilityIdentifier("sync-service-sign-out")
             case false?:
-                Button { Task { await service.signIn() } } label: {
-                    Label("Sign in with Apple", systemImage: "apple.logo")
-                }
-                .buttonStyle(SignInWithAppleStyle())
-                .disabled(service.working != nil)
-                .accessibilityIdentifier("sync-service-sign-in")
+                SignInWithAppleButton(isEnabled: service.working == nil) { Task { await service.signIn() } }
             case nil:
                 EmptyView()
             }
         }
         .padding(.vertical, 4)
+        // The subscription is read again each time the section shows.
+        .task(id: service.isSignedIn) { await service.readSubscription() }
         // On this row, which is always there: the delete button it follows
         // from may be gone by the time it shows.
         .alert(Self.appleFailedTitle, isPresented: $service.offersDeleteWithoutApple) {
@@ -141,6 +141,8 @@ struct SyncServiceSection: View {
         case .signingOut: "Signing out…"
         case .deleting: "Deleting…"
         case .switching: "Changing the setting…"
+        case .subscribing: "Subscribing…"
+        case .restoring: "Restoring purchases…"
         }
     }
 }
@@ -159,38 +161,69 @@ private struct SyncServiceLabel: View {
     }
 }
 
-/// Sign in with Apple, drawn by the app: the Apple logo and "Sign in with
-/// Apple", black on a light screen and white on a dark one, in the
-/// system's typeface, never smaller than 140 by 30 points. The system's
-/// own button would link AuthenticationServices into the app, and with it
-/// a thousand libraries at launch (`WebSignIn`).
-///
-/// This is not yet a button Apple's guidelines allow: a custom one must
-/// use the logo artwork Apple gives out, not the system symbol, and keep
-/// the title at 43% of the button's height. Before a build that shows
-/// this section goes to App Review, show the system's button instead,
-/// made by the framework that is loaded for the sign-in.
-private struct SignInWithAppleStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        Drawn(configuration: configuration)
+/// The subscription's rows (ADR 0051): what `SubscriptionPanel` says, the
+/// offer with the App Store's name, price and period before Subscribe, the
+/// terms of use and privacy policy, and the buttons.
+private struct SyncSubscriptionRows: View {
+    @Bindable var service: SyncService
+    let panel: SubscriptionPanel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(Array(panel.lines.enumerated()), id: \.offset) { _, line in
+                Text(line)
+                    .font(.footnote)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("sync-subscription-line")
+            }
+            if let offer = panel.offer {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(offer.title)
+                        .font(.callout.weight(.semibold))
+                        .accessibilityIdentifier("sync-subscription-title")
+                    Text(offer.terms)
+                        .font(.footnote)
+                        .accessibilityIdentifier("sync-subscription-terms")
+                    Text(offer.buys)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                if let terms = service.selling?.terms, let privacy = service.selling?.privacy {
+                    HStack(spacing: 16) {
+                        Link("Terms of Use", destination: terms)
+                        Link("Privacy Policy", destination: privacy)
+                    }
+                    .font(.footnote)
+                }
+            }
+            if !panel.actions.isEmpty {
+                // Wraps on a narrow screen rather than squeezing the titles.
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 8) { buttons }
+                    VStack(alignment: .leading, spacing: 8) { buttons }
+                }
+            }
+        }
+        .padding(.vertical, 4)
+        .listRowSeparator(.hidden)
     }
 
-    private struct Drawn: View {
-        let configuration: Configuration
-        @Environment(\.isEnabled) private var isEnabled
-        @Environment(\.colorScheme) private var scheme
+    @ViewBuilder private var buttons: some View {
+        ForEach(panel.actions, id: \.self) { action in
+            Button(SubscriptionPanel.title(action)) { Task { await perform(action) } }
+                .buttonStyle(PillButtonStyle())
+                .disabled(service.working != nil)
+                .accessibilityIdentifier("sync-subscription-\(action.rawValue)")
+        }
+    }
 
-        var body: some View {
-            configuration.label
-                .font(.callout.weight(.semibold))
-                .fontDesign(.default)
-                .foregroundStyle(scheme == .dark ? Color.black : Color.white)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .frame(minWidth: 140, minHeight: 30)
-                .background(Capsule().fill(scheme == .dark ? Color.white : Color.black))
-                .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.4)
-                .contentShape(Capsule())
+    private func perform(_ action: SubscriptionPanel.Action) async {
+        switch action {
+        case .subscribe, .subscribeAgain: await service.subscribe()
+        case .restore: await service.restorePurchases()
+        case .manage: await service.manageSubscription()
+        case .tryAgain: await service.readSubscription()
         }
     }
 }

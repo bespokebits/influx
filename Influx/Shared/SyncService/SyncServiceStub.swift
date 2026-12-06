@@ -29,6 +29,115 @@ enum SyncServiceStub {
 
     /// The feed the stand-in serves an article of.
     static let feed = "https://example.com/feed.xml"
+
+    /// The reader's subscription on the stand-in server.
+    enum Subscription: String {
+        /// The server serves every reader: no price, no button.
+        case notRequired
+        /// Required, and never bought.
+        case required
+        /// Required, and ended a day ago.
+        case lapsed
+    }
+
+    /// `-InfluxSyncServiceStubSubscription required` (or `lapsed`); by
+    /// default the stand-in serves every reader.
+    static var subscription: Subscription {
+        UserDefaults.standard.string(forKey: "InfluxSyncServiceStubSubscription").flatMap(Subscription.init) ?? .notRequired
+    }
+
+    /// The product, pages and App Store of the stand-in. With
+    /// `-InfluxSyncServiceStubPurchase pending` (or `cancelled`) a purchase
+    /// ends that way; with `-InfluxSyncServiceStubRestorable YES` the App
+    /// Store holds a subscription that only Restore Purchases finds.
+    static var selling: SyncService.Selling {
+        let defaults = UserDefaults.standard
+        let store = StubAppStore(purchase: defaults.string(forKey: "InfluxSyncServiceStubPurchase"),
+                                 restorable: defaults.bool(forKey: "InfluxSyncServiceStubRestorable"))
+        return SyncService.Selling(productID: StubAppStore.productID, store: store,
+                                   terms: URL(string: "https://example.com/terms"), privacy: URL(string: "https://example.com/privacy"),
+                                   manage: { _ in })
+    }
+
+    /// The account token the stand-in gives the reader.
+    static let accountToken = UUID(uuidString: "11111111-2222-4333-8444-555555555555")!
+}
+
+/// The App Store in a debug run: one product, purchases signed as
+/// `stub.<token>.<n>`, which the stand-in server reads.
+final class StubAppStore: AppStoreSubscriptions, @unchecked Sendable {
+    static let productID = "com.example.influx.sync.monthly"
+    private let lock = NSLock()
+    private let purchaseEnds: String?
+    private var restorable: Bool
+    private var held: AppStoreEntitlement?
+    private var next: UInt64 = 1
+
+    init(purchase: String?, restorable: Bool) {
+        purchaseEnds = purchase
+        self.restorable = restorable
+    }
+
+    private func transaction(token: UUID) -> AppStoreTransaction {
+        let id = lock.withLock { () -> UInt64 in
+            defer { next += 1 }
+            return next
+        }
+        let now = Date()
+        return AppStoreTransaction(id: id, originalID: 1, productID: Self.productID,
+                                   signedTransaction: "stub.\(token.uuidString.lowercased()).\(id)", appAccountToken: token,
+                                   purchasedAt: now, expiresAt: now.addingTimeInterval(30 * 86_400))
+    }
+
+    func product(id: String) async throws(AppStoreFailure) -> SubscriptionProduct? {
+        SubscriptionProduct(id: Self.productID, displayName: "Influx Sync", displayPrice: "$2.99", period: "1 month")
+    }
+
+    func purchase(id: String, accountToken: UUID) async throws(AppStoreFailure) -> AppStorePurchaseResult {
+        switch purchaseEnds {
+        case "pending": return .pending
+        case "cancelled": return .cancelled
+        default:
+            let bought = transaction(token: accountToken)
+            lock.withLock { held = AppStoreEntitlement(transaction: bought, willAutoRenew: true) }
+            return .purchased(bought)
+        }
+    }
+
+    func entitlement(id: String) async -> AppStoreEntitlement? {
+        lock.withLock { held }
+    }
+
+    func restore() async throws(AppStoreFailure) {
+        let restoring = lock.withLock { () -> Bool in
+            defer { restorable = false }
+            return restorable
+        }
+        guard restoring else { return }
+        let found = transaction(token: SyncServiceStub.accountToken)
+        lock.withLock { held = AppStoreEntitlement(transaction: found, willAutoRenew: true) }
+    }
+
+    func finish(_ transaction: AppStoreTransaction) async {}
+
+    private var reporting: AsyncStream<AppStoreTransaction>.Continuation?
+
+    func updates(id: String) -> AsyncStream<AppStoreTransaction> {
+        let (stream, continuation) = AsyncStream<AppStoreTransaction>.makeStream()
+        lock.withLock { reporting = continuation }
+        return stream
+    }
+
+    /// A purchase that waited for approval is approved: StoreKit reports
+    /// it through `updates`.
+    func approve() {
+        let approved = transaction(token: SyncServiceStub.accountToken)
+        let continuation = lock.withLock { () -> AsyncStream<AppStoreTransaction>.Continuation? in
+            held = AppStoreEntitlement(transaction: approved, willAutoRenew: true)
+            return reporting
+        }
+        continuation?.yield(approved)
+    }
 }
 
 /// Sign in with Apple in a debug run: a result whose token names the nonce
@@ -55,6 +164,14 @@ final class StubSyncServer: HTTPClient, @unchecked Sendable {
     private var feeds: [String] = []
     private var _deleted = 0
     private var _requests: [String] = []
+    private var required: Bool
+    private var active = false
+    private var expiresAt: Date?
+
+    init(subscription: SyncServiceStub.Subscription = .notRequired) {
+        required = subscription != .notRequired
+        expiresAt = subscription == .lapsed ? Date().addingTimeInterval(-86_400) : nil
+    }
     /// When set, every request after it fails as unreachable.
     var offline: Bool {
         get { lock.withLock { _offline } }
@@ -66,6 +183,9 @@ final class StubSyncServer: HTTPClient, @unchecked Sendable {
     var requests: [String] { lock.withLock { _requests } }
     var deleted: Int { lock.withLock { _deleted } }
     var feedList: [String] { lock.withLock { feeds } }
+    /// The signed transactions handed over, oldest first.
+    var purchases: [String] { lock.withLock { _purchases } }
+    private var _purchases: [String] = []
 
     /// The one article the stand-in serves, stored a minute before `now`,
     /// so the retention window keeps it.
@@ -97,6 +217,11 @@ final class StubSyncServer: HTTPClient, @unchecked Sendable {
         try await send(request)
     }
 
+    private func subscriptionBody() throws -> Data {
+        try SyncServiceCoding.encoder().encode(SyncSubscription(accountToken: SyncServiceStub.accountToken.uuidString.lowercased(),
+                                                                required: required, active: active, expiresAt: expiresAt))
+    }
+
     private static func error(_ status: Int, _ code: String) -> (Int, Data) {
         (status, Data(#"{"error":"\#(code)"}"#.utf8))
     }
@@ -110,6 +235,11 @@ final class StubSyncServer: HTTPClient, @unchecked Sendable {
             let bearer = request.value(forHTTPHeaderField: "Authorization").map { String($0.dropFirst("Bearer ".count)) }
             if !(method == "POST" && path == SyncServiceContract.Path.session) {
                 guard let bearer, sessions.contains(bearer) else { return Self.error(401, "unauthorized") }
+            }
+            // As the server does: the feed routes serve only a reader whose
+            // subscription is active, where one is required.
+            if required, !active, [SyncServiceContract.Path.feeds, SyncServiceContract.Path.articles].contains(path) {
+                return Self.error(403, "subscription_required")
             }
             switch (method, path) {
             case ("POST", SyncServiceContract.Path.session):
@@ -138,6 +268,18 @@ final class StubSyncServer: HTTPClient, @unchecked Sendable {
             case ("PUT", SyncServiceContract.Path.feeds):
                 feeds = try SyncServiceCoding.decoder().decode(FeedList.self, from: request.httpBody ?? Data()).feeds
                 return (204, Data())
+            case ("GET", SyncServiceContract.Path.subscription):
+                return (200, try subscriptionBody())
+            case ("POST", SyncServiceContract.Path.subscription):
+                let purchase = try SyncServiceCoding.decoder().decode(PurchaseRequest.self, from: request.httpBody ?? Data())
+                _purchases.append(purchase.signedTransaction)
+                let parts = purchase.signedTransaction.split(separator: ".")
+                guard parts.count == 3, parts[0] == "stub", parts[1] == SyncServiceStub.accountToken.uuidString.lowercased() else {
+                    return Self.error(403, "purchase_refused")
+                }
+                active = true
+                expiresAt = Date().addingTimeInterval(30 * 86_400)
+                return (200, try subscriptionBody())
             case ("GET", SyncServiceContract.Path.articles):
                 let after = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "after" }?.value
                 let served = feeds.contains(SyncServiceStub.feed) && after == nil ? [Self.article()] : []

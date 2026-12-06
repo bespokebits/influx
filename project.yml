@@ -55,6 +55,16 @@ settings:
     # comment there. Only Release and Preview carry Sign in with Apple, and
     # the server takes identity tokens for those two apps alone.
     INFLUX_SYNC_SERVER: ""
+    # Influx Sync's subscription (ADR 0051): the App Store product ID, and the
+    # https pages of the terms of use and the privacy policy that Subscribe
+    # needs beside it (App Review Guideline 3.1.2). Each is empty in every
+    # committed file. With the product or the server empty, the app sells
+    # nothing and never loads StoreKit for it; without both pages it shows
+    # the subscription's state but no Subscribe. Set them on the xcodebuild
+    # command line, or in an .xcconfig with the slashes written https:/$()/.
+    INFLUX_SYNC_PRODUCT: ""
+    INFLUX_SYNC_TERMS: ""
+    INFLUX_SYNC_PRIVACY: ""
   configs:
     Debug:
       INFLUX_BUNDLE_IDENTIFIER: dev.bespokebits.influx.dev
@@ -179,6 +189,8 @@ targets:
     sources:
       - path: Influx/Shared
       - path: Influx/iOS
+      # The messages to InfluxPurchases, compiled into both sides.
+      - path: Influx/Purchases/PurchaseWire.swift
     dependencies:
       - package: InfluxKit
       # Embedded, not linked: WebSignIn loads it on the first sign-in, so
@@ -199,6 +211,12 @@ targets:
       # Likewise for field performance reports: loaded after the first
       # screen, so MetricKit and StoreKit stay out of launch.
       - target: InfluxMetrics-iOS
+        link: false
+        embed: true
+      # Likewise for Influx Sync's subscription: loaded after the first
+      # screen, and only in a build that sells it, so StoreKit stays out of
+      # launch.
+      - target: InfluxPurchases-iOS
         link: false
         embed: true
     settings:
@@ -232,6 +250,10 @@ targets:
         InfluxOwnCredentialService: $(INFLUX_OWN_CREDENTIAL_SERVICE)
         # Influx Sync's server, empty where there is none (INFLUX_SYNC_SERVER).
         InfluxSyncServer: $(INFLUX_SYNC_SERVER)
+        # Its subscription, empty where it sells none (INFLUX_SYNC_PRODUCT).
+        InfluxSyncProduct: $(INFLUX_SYNC_PRODUCT)
+        InfluxSyncTerms: $(INFLUX_SYNC_TERMS)
+        InfluxSyncPrivacy: $(INFLUX_SYNC_PRIVACY)
         # The link back to an item (ItemLink): dev.bespokebits.influx://item?ref=…
         # Each build registers its own bundle ID, so only the App Store build
         # takes dev.bespokebits.influx and a dev build never takes its links.
@@ -270,6 +292,8 @@ targets:
     sources:
       - path: Influx/Shared
       - path: Influx/macOS
+      # The messages to InfluxPurchases, compiled into both sides.
+      - path: Influx/Purchases/PurchaseWire.swift
     dependencies:
       - package: InfluxKit
       # Embedded, not linked: WebSignIn loads it on the first sign-in, so
@@ -290,6 +314,12 @@ targets:
       # Likewise for field performance reports: loaded after the first
       # screen, so MetricKit and StoreKit stay out of launch.
       - target: InfluxMetrics-macOS
+        link: false
+        embed: true
+      # Likewise for Influx Sync's subscription: loaded after the first
+      # screen, and only in a build that sells it, so StoreKit stays out of
+      # launch.
+      - target: InfluxPurchases-macOS
         link: false
         embed: true
     settings:
@@ -321,6 +351,10 @@ targets:
         InfluxOwnCredentialService: $(INFLUX_OWN_CREDENTIAL_SERVICE)
         # Influx Sync's server, empty where there is none (INFLUX_SYNC_SERVER).
         InfluxSyncServer: $(INFLUX_SYNC_SERVER)
+        # Its subscription, empty where it sells none (INFLUX_SYNC_PRODUCT).
+        InfluxSyncProduct: $(INFLUX_SYNC_PRODUCT)
+        InfluxSyncTerms: $(INFLUX_SYNC_TERMS)
+        InfluxSyncPrivacy: $(INFLUX_SYNC_PRIVACY)
         # The link back to an item; see the iOS target.
         CFBundleURLTypes:
           - CFBundleURLName: $(INFLUX_BUNDLE_IDENTIFIER)
@@ -439,6 +473,22 @@ targets:
         CODE_SIGN_STYLE: Automatic
         SKIP_INSTALL: YES
 
+  # Influx Sync's subscription through StoreKit (Influx/Purchases, ADR 0051),
+  # kept out of the app binary so StoreKit doesn't load at launch.
+  InfluxPurchases-iOS:
+    type: framework
+    platform: iOS
+    sources:
+      - path: Influx/Purchases
+    settings:
+      base:
+        PRODUCT_NAME: InfluxPurchases
+        PRODUCT_MODULE_NAME: InfluxPurchases
+        PRODUCT_BUNDLE_IDENTIFIER: $(INFLUX_BUNDLE_IDENTIFIER).purchases
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Automatic
+        SKIP_INSTALL: YES
+
   # Field performance reports (Influx/Metrics, ADR 0034), kept out of the
   # app binary so MetricKit and StoreKit don't load at launch.
   InfluxMetrics-iOS:
@@ -451,6 +501,22 @@ targets:
         PRODUCT_NAME: InfluxMetrics
         PRODUCT_MODULE_NAME: InfluxMetrics
         PRODUCT_BUNDLE_IDENTIFIER: $(INFLUX_BUNDLE_IDENTIFIER).metrics
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Automatic
+        SKIP_INSTALL: YES
+
+  # Influx Sync's subscription through StoreKit (Influx/Purchases, ADR 0051),
+  # kept out of the app binary so StoreKit doesn't load at launch.
+  InfluxPurchases-macOS:
+    type: framework
+    platform: macOS
+    sources:
+      - path: Influx/Purchases
+    settings:
+      base:
+        PRODUCT_NAME: InfluxPurchases
+        PRODUCT_MODULE_NAME: InfluxPurchases
+        PRODUCT_BUNDLE_IDENTIFIER: $(INFLUX_BUNDLE_IDENTIFIER).purchases
         GENERATE_INFOPLIST_FILE: YES
         CODE_SIGN_STYLE: Automatic
         SKIP_INSTALL: YES
@@ -476,6 +542,10 @@ targets:
     platform: iOS
     sources:
       - path: InfluxTests
+        excludes:
+          - "StoreKit/*.storekit"
+      - path: InfluxTests/StoreKit/InfluxSyncTest.storekit
+        buildPhase: resources
     dependencies:
       - target: Influx-iOS
       - target: InfluxSync-iOS
@@ -493,6 +563,10 @@ targets:
     platform: macOS
     sources:
       - path: InfluxTests
+        excludes:
+          - "StoreKit/*.storekit"
+      - path: InfluxTests/StoreKit/InfluxSyncTest.storekit
+        buildPhase: resources
     dependencies:
       - target: Influx-macOS
       - target: InfluxSync-macOS

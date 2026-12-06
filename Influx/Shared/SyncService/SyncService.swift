@@ -30,10 +30,37 @@ final class SyncService {
     /// Sign in with Apple failed while deleting: the screen offers to
     /// delete without it.
     var offersDeleteWithoutApple = false
+    /// What this device knows of the reader's subscription (ADR 0051).
+    private(set) var subscription = SyncSubscriptionStatus()
 
     enum Work: Equatable {
-        case signingIn, signingOut, deleting, switching
+        case signingIn, signingOut, deleting, switching, subscribing, restoring
     }
+
+    /// The subscription as this build sells it: the product, and the terms
+    /// of use and privacy policy Subscribe needs beside it.
+    struct Selling: Sendable {
+        var productID: String
+        var store: any AppStoreSubscriptions
+        var terms: URL?
+        var privacy: URL?
+        /// Keeps that a purchase waits for approval (Ask to Buy) across
+        /// launches; the app keeps it in its defaults.
+        var pendingApproval = PendingApproval.inMemory()
+        /// Opens the system's sheet for managing subscriptions.
+        var manage: @Sendable (String) async -> Void
+    }
+
+    /// The defaults key that says a purchase made here waits for approval.
+    nonisolated static let pendingApprovalKey = "InfluxSyncPurchaseAwaitingApproval"
+
+    /// When a purchase was sent for approval, kept in the app's defaults:
+    /// the approval can come after the app quit.
+    nonisolated static let pendingApprovalInDefaults = PendingApproval(
+        read: { UserDefaults.standard.object(forKey: pendingApprovalKey) as? Date },
+        write: { date in
+            if let date { UserDefaults.standard.set(date, forKey: pendingApprovalKey) } else { UserDefaults.standard.removeObject(forKey: pendingApprovalKey) }
+        })
 
     /// The server's origin.
     @ObservationIgnored let server: URL
@@ -43,6 +70,13 @@ final class SyncService {
     /// (`Feeds`) and the change stream.
     @ObservationIgnored let feeds: SyncServiceFeeds
     @ObservationIgnored let account: SyncServiceSignIn
+    /// The subscription, in a build that names a product; nil otherwise,
+    /// and then nothing of it shows or runs.
+    @ObservationIgnored let purchases: SyncServicePurchases?
+    @ObservationIgnored let selling: Selling?
+    /// The server began serving the reader's feeds again: the app reads
+    /// them now rather than at the next pass.
+    @ObservationIgnored var servedAgain: (@MainActor () -> Void)?
     @ObservationIgnored private let store: InfluxStore
     /// How the change stream connects; nil where there is none (the stand-in
     /// server of UI tests).
@@ -57,14 +91,22 @@ final class SyncService {
     private static let log = Logger(subsystem: "dev.bespokebits.influx", category: "SyncService")
 
     init(server: URL, store: InfluxStore, credentials: any CredentialStore, http: any HTTPClient,
-         apple: any AppleIDSignIn, transport: (any EventStreamTransport)?) {
+         apple: any AppleIDSignIn, transport: (any EventStreamTransport)?, selling: Selling? = nil) {
         self.server = server
         self.store = store
         self.transport = transport
+        self.selling = selling
         sessions = SyncServiceSessionStore(server: server, credentials: credentials)
         client = SyncServiceClient(server: server, sessions: sessions, http: http)
-        feeds = SyncServiceFeeds(store: store, client: client)
+        let feeds = SyncServiceFeeds(store: store, client: client)
+        self.feeds = feeds
         account = SyncServiceSignIn(client: client, sessions: sessions, store: store, apple: apple)
+        // The feeds' own record of the subscription, so a purchase the server
+        // takes lets them be served at once.
+        purchases = selling.map {
+            SyncServicePurchases(productID: $0.productID, subscription: feeds.subscription, store: $0.store,
+                                 pendingApproval: $0.pendingApproval)
+        }
     }
 
     // MARK: The build's server
@@ -84,6 +126,36 @@ final class SyncService {
         server(from: Bundle.main.object(forInfoDictionaryKey: serverInfoKey))
     }
 
+    /// The Info.plist keys of the subscription's product and of the two
+    /// pages Subscribe needs beside it, from `INFLUX_SYNC_PRODUCT`,
+    /// `INFLUX_SYNC_TERMS` and `INFLUX_SYNC_PRIVACY`. Each is empty in every
+    /// committed file.
+    static let productInfoKey = "InfluxSyncProduct"
+    static let termsInfoKey = "InfluxSyncTerms"
+    static let privacyInfoKey = "InfluxSyncPrivacy"
+
+    /// The product ID `value` names; nil when it is empty.
+    static func product(from value: Any?) -> String? {
+        guard let text = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+        return text
+    }
+
+    /// The https page `value` names; nil when it is empty or isn't one.
+    static func page(from value: Any?) -> URL? {
+        guard let text = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty,
+              let url = URL(string: text), url.scheme?.lowercased() == "https", url.host() != nil else { return nil }
+        return url
+    }
+
+    /// The subscription's product this build names, or nil: then there is
+    /// no subscription in the app, and nothing of StoreKit loads.
+    static var configuredProduct: String? {
+        product(from: Bundle.main.object(forInfoDictionaryKey: productInfoKey))
+    }
+
+    static var configuredTerms: URL? { page(from: Bundle.main.object(forInfoDictionaryKey: termsInfoKey)) }
+    static var configuredPrivacy: URL? { page(from: Bundle.main.object(forInfoDictionaryKey: privacyInfoKey)) }
+
     #if canImport(Security)
     /// Where the app keeps the session: a keychain service of this app's
     /// own, which never syncs.
@@ -95,10 +167,34 @@ final class SyncService {
     // MARK: Running
 
     /// Watches the switch and the session, and runs the change stream while
-    /// both are on and the app is on screen. Calling it again does nothing.
+    /// both are on and the app is on screen; in a build that sells the
+    /// subscription, starts it too. The app calls it after the first
+    /// screen. Calling it again does nothing.
     func start() {
         guard watchers.isEmpty else { return }
         let store = store, sessions = sessions
+        if let purchases {
+            watchers.append(Task { [weak self] in
+                for await status in await purchases.changes() {
+                    guard let self else { return }
+                    // Only a change from refused to served, not the first answer.
+                    let refusedBefore = subscription.subscription.map { !$0.serves } ?? false
+                    let approvedBefore = subscription.approvedAndServed
+                    subscription = status
+                    // A purchase that waited for approval was approved and
+                    // served: the reader asked for the feeds through Influx
+                    // Sync, so the switch goes on, before they are read.
+                    if status.approvedAndServed > approvedBefore {
+                        await turnOnForPurchase()
+                    }
+                    if refusedBefore, status.subscription?.serves == true {
+                        servedAgain?()
+                    }
+                }
+            })
+            // Off the main actor: the first StoreKit call loads InfluxPurchases.
+            Task.detached(priority: .utility) { await purchases.start() }
+        }
         watchers.append(Task { [weak self] in
             do {
                 for try await on in store.observeSyncServiceFeedsOn() {
@@ -111,8 +207,14 @@ final class SyncService {
         watchers.append(Task { [weak self] in
             for await signedIn in await sessions.signedIn() {
                 guard let self else { return }
+                let before = isSignedIn
                 isSignedIn = signedIn
                 updateStream()
+                // A sign-in reads the subscription and hands over a purchase
+                // that waited for one; a sign-out forgets it.
+                if before != nil, before != signedIn, let purchases = self.purchases {
+                    Task { await purchases.refresh() }
+                }
             }
         })
     }
@@ -120,7 +222,10 @@ final class SyncService {
     /// The app came on screen or left it: the change stream runs only
     /// while it is on screen.
     func setOnScreen(_ onScreen: Bool) {
-        if onScreen, !self.onScreen { streamUnavailable = false }
+        if onScreen, !self.onScreen {
+            streamUnavailable = false
+            if let purchases { Task { await purchases.cameOnScreen() } }
+        }
         self.onScreen = onScreen
         updateStream()
     }
@@ -222,6 +327,62 @@ final class SyncService {
         } catch {
             notice = Self.couldNotSwitch
         }
+    }
+
+    // MARK: The subscription
+
+    /// Whether the build names both pages Subscribe needs beside it.
+    var hasSubscriptionLinks: Bool { selling?.terms != nil && selling?.privacy != nil }
+
+    /// What the section says of the subscription, or nil for nothing.
+    var subscriptionPanel: SubscriptionPanel? {
+        guard selling != nil, isSignedIn == true else { return nil }
+        return SubscriptionPanel.make(subscription, links: hasSubscriptionLinks, device: Self.device) {
+            $0.formatted(date: .long, time: .omitted)
+        }
+    }
+
+    /// The section came on screen: reads the subscription again.
+    func readSubscription() async {
+        await purchases?.refresh()
+    }
+
+    /// Subscribe: buys the subscription with the reader's token and hands
+    /// it to the server, then turns reading feeds through Influx Sync on,
+    /// which is what the reader paid for.
+    func subscribe() async {
+        guard working == nil, let purchases else { return }
+        begin(.subscribing)
+        defer { working = nil }
+        guard await purchases.subscribe() == .served else { return }
+        await turnOnForPurchase()
+    }
+
+    /// Turns reading feeds through Influx Sync on after a purchase the
+    /// reader made here was served: what they paid for.
+    private func turnOnForPurchase() async {
+        guard !isOn else { return }
+        do {
+            try await account.setFeeds(on: true)
+            isOn = true
+            updateStream()
+        } catch {
+            notice = Self.couldNotSwitch
+        }
+    }
+
+    /// Restore Purchases.
+    func restorePurchases() async {
+        guard working == nil, let purchases else { return }
+        begin(.restoring)
+        defer { working = nil }
+        await purchases.restore()
+    }
+
+    /// Manage Subscription: the system's sheet.
+    func manageSubscription() async {
+        guard let selling else { return }
+        await selling.manage(selling.productID)
     }
 
     private func begin(_ work: Work) {

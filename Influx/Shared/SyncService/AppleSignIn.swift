@@ -1,5 +1,11 @@
 import Foundation
 import InfluxKit
+import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#else
+import AppKit
+#endif
 
 /// Sign in with Apple through the system's sheet, for Influx Sync.
 ///
@@ -109,3 +115,117 @@ enum AppleSignInSheet {
         }
     }
 }
+
+// MARK: The system's button
+
+/// The system's Sign in with Apple button, made by the InfluxWebSignIn
+/// framework so AuthenticationServices stays out of launch. The framework
+/// loads a thousand system libraries with it (1.45 s of a simulator launch
+/// when it was linked), which would stall the Sources screen, so it is
+/// loaded off the main thread the first time the button is shown; until
+/// then a plain shape of the button's size holds its place. Black on a light
+/// screen, white on a dark one, 188 by 36 points, as round as the app's
+/// other buttons.
+struct SignInWithAppleButton: View {
+    let isEnabled: Bool
+    let action: @MainActor () -> Void
+    @Environment(\.colorScheme) private var scheme
+    @State private var make: AppleButtonFramework.Make?
+
+    static let size = CGSize(width: 188, height: 36)
+
+    init(isEnabled: Bool, action: @escaping @MainActor () -> Void) {
+        self.isEnabled = isEnabled
+        self.action = action
+    }
+
+    var body: some View {
+        Group {
+            if let make {
+                SystemButton(make: make, dark: scheme == .dark, isEnabled: isEnabled, action: action)
+                    // The style is fixed when the button is made.
+                    .id(scheme)
+            } else {
+                Capsule()
+                    .strokeBorder(Color.secondary.opacity(0.4), lineWidth: 1)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(width: Self.size.width, height: Self.size.height)
+        .opacity(isEnabled ? 1 : 0.5)
+        .task { make = await AppleButtonFramework.load() }
+    }
+}
+
+/// `influx_apple_sign_in_button` in Influx/WebSignIn/AppleSignIn.swift.
+enum AppleButtonFramework {
+    typealias Tapped = @Sendable @convention(block) () -> Void
+    typealias Make = @convention(c) (Bool, Double, @escaping Tapped) -> NSObject
+
+    /// Loads the framework off the main thread, the first time.
+    static func load() async -> Make? {
+        let address = await Task.detached(priority: .userInitiated) { () -> UInt? in
+            EmbeddedFramework.symbol("influx_apple_sign_in_button", in: "InfluxWebSignIn").map { UInt(bitPattern: $0) }
+        }.value
+        guard let address, let pointer = UnsafeRawPointer(bitPattern: address) else { return nil }
+        return unsafeBitCast(pointer, to: Make.self)
+    }
+}
+
+#if canImport(UIKit)
+private struct SystemButton: UIViewRepresentable {
+    let make: AppleButtonFramework.Make
+    let dark: Bool
+    let isEnabled: Bool
+    let action: @MainActor () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(action) }
+
+    func makeUIView(context: Context) -> UIView {
+        let coordinator = context.coordinator
+        let view = make(dark, Double(SignInWithAppleButton.size.height / 2)) { Task { @MainActor in coordinator.action() } }
+        guard let control = view as? UIControl else { return UIView() }
+        control.accessibilityIdentifier = "sync-service-sign-in"
+        return control
+    }
+
+    func updateUIView(_ view: UIView, context: Context) {
+        context.coordinator.action = action
+        (view as? UIControl)?.isEnabled = isEnabled
+    }
+
+    @MainActor
+    final class Coordinator {
+        var action: @MainActor () -> Void
+        init(_ action: @escaping @MainActor () -> Void) { self.action = action }
+    }
+}
+#else
+private struct SystemButton: NSViewRepresentable {
+    let make: AppleButtonFramework.Make
+    let dark: Bool
+    let isEnabled: Bool
+    let action: @MainActor () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(action) }
+
+    func makeNSView(context: Context) -> NSView {
+        let coordinator = context.coordinator
+        let view = make(dark, Double(SignInWithAppleButton.size.height / 2)) { Task { @MainActor in coordinator.action() } }
+        guard let control = view as? NSControl else { return NSView() }
+        control.setAccessibilityIdentifier("sync-service-sign-in")
+        return control
+    }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.action = action
+        (view as? NSControl)?.isEnabled = isEnabled
+    }
+
+    @MainActor
+    final class Coordinator {
+        var action: @MainActor () -> Void
+        init(_ action: @escaping @MainActor () -> Void) { self.action = action }
+    }
+}
+#endif

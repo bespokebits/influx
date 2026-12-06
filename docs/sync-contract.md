@@ -178,7 +178,7 @@ The app is free. A server may serve a reader's feeds only while the reader pays 
 {"signedTransaction": "header.payload.signature"}
 ```
 
-The answer is the subscription as the server then knows it, the body of `GET /v1/subscription`. The app hands the server every transaction of the subscription it sees: after a purchase, at launch from `Transaction.currentEntitlements`, and from `Transaction.updates`.
+The answer is the subscription as the server then knows it, the body of `GET /v1/subscription`. The app hands the server every transaction of the subscription it sees: after a purchase or a restore, from `Transaction.currentEntitlements` after launch and whenever the server doesn't serve the reader or knows an earlier end, and from `Transaction.updates`. It hands a transaction over again until the server has answered for it (ADR 0051).
 
 - The server takes the purchase only when the App Store signed it (the certificate chain leads to Apple's root), it is for this app and one of the server's subscription products, in an environment the server takes, and it carries this reader's `accountToken`. Otherwise the answer is `purchase_refused` (403), the same whichever check failed.
 - One purchase serves one reader. A purchase that already serves another reader is refused.

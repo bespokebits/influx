@@ -182,6 +182,9 @@ struct RootView: View {
                 app.feeds.start()
                 app.accounts.start()
                 app.sammyInbox.start()
+                // The server serves the feeds again (a purchase it took):
+                // read them now.
+                app.syncService?.servedAgain = { [app] in Task { await app.feeds.refresh() } }
                 app.syncService?.start()
                 // Sources synced from another device are fetched right away.
                 app.sync?.onSourcesChanged = { [app] in
