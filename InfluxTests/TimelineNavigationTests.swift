@@ -1275,6 +1275,168 @@ private func index(of key: String, in timeline: TimelineController) async throws
     #expect(try await store.readingPlace(viewID: SavedView.allID)?.mergeKey == last)
 }
 
+/// Scrolling back up from the furthest place the reader has been shows
+/// a button with that place's time, and the button goes back there.
+@MainActor
+@Test func theScrollBackButtonReturnsToTheFurthestPlace() async throws {
+    let (timeline, surface, _) = try await openTimeline()
+    let model = timeline.model
+    let bottom = model.totalHeight - surface.viewportHeight
+    // Opened on the newest rows, with nothing to go back to.
+    #expect(surface.scrollBack == nil)
+
+    // A small move back while reading doesn't bring it up.
+    surface.scroll(to: bottom - surface.viewportHeight * 0.3)
+    #expect(surface.scrollBack == nil)
+
+    // Two screens back up, it shows the time of the post at the top of
+    // the screen they had got to.
+    surface.scroll(to: bottom - surface.viewportHeight * 2)
+    let atBottom = model.rows[model.row(at: bottom)]
+    #expect(surface.scrollBack == RowText.shownDate(atBottom))
+    surface.scroll(to: model.offsets[model.count / 3])
+    #expect(surface.scrollBack == RowText.shownDate(atBottom))
+
+    let back = surface.viewportTop
+    timeline.jumpToScrollBack()
+    #expect(isNear(surface.viewportTop, bottom))
+    #expect(surface.scrollBack == nil)
+    // A jump like the others: Jump Back returns.
+    timeline.jumpBack()
+    #expect(isNear(surface.viewportTop, back))
+    #expect(surface.scrollBack == RowText.shownDate(atBottom))
+}
+
+/// The mark stays at the furthest place: going back up and partway down
+/// again leaves it there, and reading on past it moves it on.
+@MainActor
+@Test func theScrollBackMarkKeepsTheFurthestPlace() async throws {
+    let middle = 100
+    let (timeline, surface, _) = try await openTimeline { store in
+        let rows = try await store.rows(inView: SavedView.allID)
+        let read = rows[middle - 1]
+        _ = try await store.moveLastReadMarker(viewID: SavedView.allID, to: (read.sortDate, read.mergeKey))
+    }
+    let model = timeline.model
+    // Opened on the first row after the marker.
+    #expect(isNear(surface.viewportTop, model.offsets[middle]))
+
+    surface.scroll(to: model.offsets[middle / 2])
+    #expect(surface.scrollBack == RowText.shownDate(model.rows[middle]))
+    // Partway back down, not as far as before: the mark doesn't move.
+    surface.scroll(to: model.offsets[middle - 20])
+    surface.scroll(to: model.offsets[middle / 3])
+    timeline.jumpToScrollBack()
+    #expect(isNear(surface.viewportTop, model.offsets[middle]))
+    #expect(surface.scrollBack == nil)
+
+    // Reading on past it moves the mark on.
+    let further = middle + 30
+    surface.scroll(to: model.offsets[further])
+    #expect(surface.scrollBack == nil)
+    surface.scroll(to: model.offsets[middle])
+    #expect(surface.scrollBack == RowText.shownDate(model.rows[further]))
+    timeline.jumpToScrollBack()
+    #expect(isNear(surface.viewportTop, model.offsets[further]))
+}
+
+/// A Find result offers its own way back, so the button waits until the
+/// reader scrolls on from the result.
+@MainActor
+@Test func theScrollBackButtonWaitsWhileAFindResultOffersAReturn() async throws {
+    let (timeline, surface, _) = try await openTimeline()
+    let model = timeline.model
+    let bottom = model.totalHeight - surface.viewportHeight
+    surface.scroll(to: bottom - 10)
+    #expect(timeline.jump(toResult: model.rows[model.count / 4].mergeKey))
+    #expect(timeline.offersReturn)
+    #expect(surface.scrollBack == nil)
+
+    surface.scroll(to: surface.viewportTop + 40)
+    #expect(!timeline.offersReturn)
+    #expect(surface.scrollBack != nil)
+}
+
+/// The button gives the time the mark's row shows, which for a boost is
+/// the boosted post's own time, not the time the row is ordered by.
+@MainActor
+@Test func theScrollBackButtonShowsTheTimeItsRowShows() async throws {
+    let boostKey = "social/scroll-back-boost"
+    let (timeline, surface, _) = try await openTimeline { store in
+        // A post written an hour before it was boosted, boosted just
+        // after the row the marker is on, so the timeline opens on it.
+        let rows = try await store.rows(inView: SavedView.allID)
+        let read = rows[100]
+        try await store.insert([Item(
+            sourceID: read.sourceID, remoteID: "scroll-back-boost", kind: .post, mergeKey: boostKey,
+            authorName: "Ana", authorHandle: "@ana@example.social", body: "Boosted",
+            publishedAt: read.sortDate.addingTimeInterval(-3_600), fetchedAt: read.sortDate.addingTimeInterval(1),
+            sortDate: read.sortDate.addingTimeInterval(0.5), boostedBy: "Ben", boostedByID: "https://example.social/@Ben"
+        )])
+        _ = try await store.moveLastReadMarker(viewID: SavedView.allID, to: (read.sortDate, read.mergeKey))
+    }
+    let model = timeline.model
+    let index = try #require(model.index(of: boostKey))
+    let row = model.rows[index]
+    try #require(RowText.shownDate(row) != row.sortDate)
+    try #require(isNear(surface.viewportTop, model.offsets[index]))
+    surface.scroll(to: model.offsets[index / 2])
+    #expect(surface.scrollBack == RowText.shownDate(row))
+}
+
+/// New rows arriving below a reader at the bottom don't bring the button
+/// up: the reader is still where they had got to.
+@MainActor
+@Test func newRowsBelowAReaderAtTheBottomBringNoScrollBackButton() async throws {
+    let (timeline, surface, store) = try await openTimeline()
+    let model = timeline.model
+    let bottom = model.totalHeight - surface.viewportHeight
+    surface.scroll(to: bottom - 20)
+    surface.scroll(to: bottom)
+    let last = try #require(model.rows.last)
+    let atBottom = model.rows[model.row(at: bottom)]
+    let before = model.count
+    _ = try await store.insert(SeedFeed.newer(count: 20, after: last.sortDate, batch: 1))
+    try await waitFor { model.count == before + 20 && surface.unread == 20 }
+    #expect(surface.scrollBack == nil)
+
+    // Back up, the button goes to where they were, not to the new rows.
+    surface.scroll(to: bottom - surface.viewportHeight * 2)
+    #expect(surface.scrollBack == RowText.shownDate(atBottom))
+    timeline.jumpToScrollBack()
+    #expect(isNear(surface.viewportTop, bottom))
+}
+
+/// A place from another device that takes the screen back up shows the
+/// button, back to where the reader had got to here. One that takes it
+/// further along becomes the mark once the reader moves on from it.
+@MainActor
+@Test func aPlaceFromAnotherDeviceAndTheScrollBackMark() async throws {
+    let middle = 100
+    let (timeline, surface, store) = try await openTimeline { store in
+        let rows = try await store.rows(inView: SavedView.allID)
+        let read = rows[middle - 1]
+        _ = try await store.moveLastReadMarker(viewID: SavedView.allID, to: (read.sortDate, read.mergeKey))
+    }
+    let model = timeline.model
+    let further = middle + 30
+    surface.scroll(to: model.offsets[further])
+    try await waitFor { timeline.placeKey == model.rows[further].mergeKey }
+    try await waitForPlace(model.rows[further].mergeKey, in: store)
+
+    let back = model.rows[10]
+    try await store.moveReadingPlace(viewID: timeline.viewID, to: (back.sortDate, back.mergeKey), at: Date().addingTimeInterval(1))
+    try await waitFor { isNear(surface.viewportTop, model.offsets[10]) }
+    #expect(surface.scrollBack == RowText.shownDate(model.rows[further]))
+
+    let ahead = model.rows[middle + 60]
+    try await store.moveReadingPlace(viewID: timeline.viewID, to: (ahead.sortDate, ahead.mergeKey), at: Date().addingTimeInterval(2))
+    try await waitFor { isNear(surface.viewportTop, model.offsets[middle + 60]) }
+    #expect(surface.scrollBack == nil)
+    surface.scroll(to: model.offsets[middle])
+    #expect(surface.scrollBack == RowText.shownDate(ahead))
+}
+
 private func isNear(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 1 }
 
 /// Opens the sample timeline and waits until every row is in.
@@ -1328,6 +1490,9 @@ private final class FakeSurface: TimelineSurface {
     func show(_ keys: [String], reload: Bool, reconfigure: [String]) async {}
     func refreshCell(_ key: String) {}
     func showUnread(_ count: Int) { unread = count }
+    /// The time the scroll-back button shows, or nil while it's hidden.
+    var scrollBack: Date?
+    func showScrollBack(_ time: Date?) { scrollBack = time }
     var flashed: [CGRect] = []
     func flash(_ frame: CGRect) { flashed.append(frame) }
 

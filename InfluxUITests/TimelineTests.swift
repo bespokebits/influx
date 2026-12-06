@@ -38,6 +38,45 @@ final class TimelineTests: XCTestCase {
         waitForExpectations(timeout: 5)
     }
 
+    /// Scrolling back up from where the reader had got to brings up the
+    /// scroll-back button beside the unread pill, and it takes them back.
+    /// At the accessibility text sizes it goes above the pill. Each run
+    /// keeps a screenshot of the two.
+    @MainActor
+    func testTheScrollBackButtonReturnsToWhereTheReaderHadScrolledTo() throws {
+        for size in ["UICTContentSizeCategoryL", "UICTContentSizeCategoryAccessibilityXL"] {
+            let app = XCUIApplication()
+            app.launchArguments = ["-InfluxSeedTimeline", "YES", "-UIPreferredContentSizeCategoryName", size]
+            app.launch()
+            let timeline = app.collectionViews["timeline"]
+            XCTAssertTrue(timeline.waitForExistence(timeout: 15))
+            let button = app.buttons["scroll-back"]
+            XCTAssertFalse(button.exists)
+
+            timeline.swipeDown(velocity: .fast)
+            timeline.swipeDown(velocity: .fast)
+            XCTAssertTrue(button.waitForExistence(timeout: 5))
+            XCTAssertTrue(button.label.hasPrefix("Back to where you scrolled to"))
+            let pill = app.buttons["unread-pill"]
+            XCTAssertTrue(pill.waitForExistence(timeout: 5))
+            // Apart, and both whole on the screen: side by side, or at the
+            // accessibility sizes the button above the pill.
+            let screen = app.windows.firstMatch.frame
+            XCTAssertFalse(button.frame.intersects(pill.frame))
+            XCTAssertTrue(screen.contains(button.frame))
+            XCTAssertTrue(screen.contains(pill.frame))
+            let screenshot = XCTAttachment(screenshot: app.screenshot())
+            screenshot.name = "scroll-back \(size)"
+            screenshot.lifetime = .keepAlways
+            add(screenshot)
+
+            button.tap()
+            expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: button)
+            waitForExpectations(timeout: 5)
+            app.terminate()
+        }
+    }
+
     /// While "Syncing in Progress" covers the timeline it can't be scrolled
     /// from a place another device may have moved on from; once it lifts,
     /// here after its limit as with a slow iCloud, it can (influx-dev #106).

@@ -19,6 +19,9 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
     private var collectionView: TimelineCollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
     private let unreadPill = UIButton(configuration: .filled())
+    private let scrollBackButton = UIButton(configuration: .filled())
+    /// The scroll-back button and the unread pill, centred at the bottom.
+    private let bottomButtons = UIStackView()
     private let pullRefresh = PullRefreshMark.Refresh()
     /// The mark below the last row, made on the first pull.
     private var pullMarkView: PullRingView?
@@ -72,6 +75,7 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
         }
 
         setUpUnreadPill()
+        setUpScrollBackButton()
         setUpNotice()
         setUpPullToRefresh()
         if AppSettings.showScrollDiagnostics { setUpDiagnostics() }
@@ -79,6 +83,7 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self, UITraitDisplayScale.self]) {
             (self: Self, _: UITraitCollection) in
             self.updateEnvironment()
+            self.arrangeBottomButtons()
         }
 
         timeline.surface = self
@@ -114,6 +119,7 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
     override func viewIsAppearing(_ animated: Bool) {
         super.viewIsAppearing(animated)
         updateEnvironment()
+        arrangeBottomButtons()
     }
 
     override func viewDidLayoutSubviews() {
@@ -280,6 +286,14 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
     func showUnread(_ count: Int) {
         unreadPill.configuration?.title = "\(count) unread"
         unreadPill.isHidden = count == 0
+    }
+
+    func showScrollBack(_ time: Date?) {
+        if let time {
+            scrollBackButton.configuration?.title = ScrollBackButton.title(for: time)
+            scrollBackButton.accessibilityLabel = ScrollBackButton.accessibilityLabel(for: time)
+        }
+        scrollBackButton.isHidden = time == nil
     }
 
     /// A wash over a Find result that fades, in the collection view's own
@@ -476,7 +490,7 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
         NSLayoutConstraint.activate([
             notice.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             notice.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -48),
-            notice.bottomAnchor.constraint(equalTo: unreadPill.topAnchor, constant: -12),
+            notice.bottomAnchor.constraint(equalTo: bottomButtons.topAnchor, constant: -12),
         ])
     }
 
@@ -525,6 +539,11 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
             },
             UIAccessibilityCustomAction(name: "Jump to Marker") { [weak self] _ in
                 self?.timeline.jumpToMarker()
+                return true
+            },
+            UIAccessibilityCustomAction(name: "Back to Where You Scrolled To") { [weak self] _ in
+                guard let self, !self.scrollBackButton.isHidden else { return false }
+                self.timeline.jumpToScrollBack()
                 return true
             },
             UIAccessibilityCustomAction(name: "Jump Back") { [weak self] _ in
@@ -652,12 +671,50 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
         unreadPill.accessibilityIdentifier = "unread-pill"
         unreadPill.accessibilityHint = "Jumps to the newest posts."
         unreadPill.addAction(UIAction { [weak self] _ in self?.timeline.jumpToNewest() }, for: .primaryActionTriggered)
-        unreadPill.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(unreadPill)
+        // Placed with the scroll-back button (`setUpScrollBackButton`).
+    }
+
+    // MARK: - Scroll-back button
+
+    /// Beside the unread pill: the button shows only above the newest
+    /// rows, so the pill shows with it.
+    private func setUpScrollBackButton() {
+        var configuration = UIButton.Configuration.filled()
+        configuration.cornerStyle = .capsule
+        configuration.baseBackgroundColor = Broadsheet.ink
+        configuration.baseForegroundColor = Broadsheet.paper
+        configuration.contentInsets = NSDirectionalEdgeInsets(top: 8, leading: 14, bottom: 8, trailing: 16)
+        configuration.image = UIImage(systemName: ScrollBackButton.symbol)
+        configuration.preferredSymbolConfigurationForImage = UIImage.SymbolConfiguration(textStyle: .footnote)
+        configuration.imagePadding = 6
+        configuration.titleLineBreakMode = .byTruncatingTail
+        scrollBackButton.configuration = configuration
+        scrollBackButton.isHidden = true
+        scrollBackButton.accessibilityIdentifier = ScrollBackButton.identifier
+        scrollBackButton.accessibilityHint = ScrollBackButton.hint
+        scrollBackButton.addAction(UIAction { [weak self] _ in self?.timeline.jumpToScrollBack() }, for: .primaryActionTriggered)
+        // Its time shortens only when even a line of its own is too narrow.
+        scrollBackButton.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        // Side by side, the button left of the pill, the two centred
+        // together; at the accessibility text sizes, where the time and
+        // the count don't fit on one line, the button goes above the pill.
+        bottomButtons.addArrangedSubview(scrollBackButton)
+        bottomButtons.addArrangedSubview(unreadPill)
+        bottomButtons.spacing = 8
+        bottomButtons.alignment = .center
+        bottomButtons.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(bottomButtons)
         NSLayoutConstraint.activate([
-            unreadPill.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            unreadPill.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            bottomButtons.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            bottomButtons.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -12),
+            bottomButtons.widthAnchor.constraint(lessThanOrEqualTo: view.safeAreaLayoutGuide.widthAnchor, constant: -24),
         ])
+        arrangeBottomButtons()
+    }
+
+    private func arrangeBottomButtons() {
+        bottomButtons.axis = traitCollection.preferredContentSizeCategory.isAccessibilityCategory ? .vertical : .horizontal
     }
 
     // MARK: - Scroll diagnostics

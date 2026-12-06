@@ -36,6 +36,12 @@
 // - Jumps go to the newest row, to the first row after the marker,
 //   and back to where the reader was before the last jump. None of them
 //   moves the marker: only the reader's own scrolling does.
+// - The scroll-back mark is the furthest place the reader has been while
+//   the timeline is open (`ScrollBack`). Once they scroll half a screen or
+//   more back up from it, a button beside the unread pill shows the time
+//   of its post and jumps back there. Only the reader's own scrolling moves
+//   it on; it isn't saved or synced. It hides while "Back to where you
+//   were" shows after a Find result, so only one control goes back.
 // - The unread pill counts every row below the screen, so how much
 //   is left to read from where the reader is: scrolling back up raises it.
 //   It jumps to the newest. It's recounted at most five times a second while scrolling,
@@ -76,6 +82,9 @@ protocol TimelineSurface: AnyObject {
     func refreshCell(_ key: String)
     /// How many unread rows wait below; 0 hides the pill.
     func showUnread(_ count: Int)
+    /// Shows the scroll-back button with the time of the post it goes
+    /// back to, or hides it for nil.
+    func showScrollBack(_ time: Date?)
 }
 
 @MainActor
@@ -184,9 +193,17 @@ final class TimelineController {
     /// Whether the reader is looking at a Find result they haven't scrolled
     /// on from, so "Back to where you were" shows.
     private(set) var offersReturn = false {
-        didSet { if offersReturn != oldValue { onOffersReturnChange?(offersReturn) } }
+        didSet {
+            guard offersReturn != oldValue else { return }
+            onOffersReturnChange?(offersReturn)
+            updateScrollBack()
+        }
     }
     var onOffersReturnChange: ((Bool) -> Void)?
+    /// The furthest place the reader has been, for the scroll-back button,
+    /// and whether the button shows.
+    private var scrollBack = ScrollBack()
+    private var showsScrollBack = false
     /// The row last sent to the store as the marker, and the pass that
     /// sends the next one once scrolling has paused.
     private var savedMarkerKey: String?
@@ -526,6 +543,59 @@ final class TimelineController {
         jump(surface, to: model.offsets[index] - origin.inset)
     }
 
+    /// The scroll-back button: back to the furthest place the reader has
+    /// been. A jump like the others, so Jump Back returns.
+    func jumpToScrollBack() {
+        guard let surface, didInitialScroll, let top = scrollBackTop() else { return }
+        jump(surface, to: top)
+    }
+
+    /// Where the top of the screen was at the scroll-back mark, now.
+    private func scrollBackTop() -> CGFloat? {
+        let model = self.model
+        return scrollBack.top(version: model.version, rows: model.rows,
+                              offset: { Double(model.offsets[$0]) },
+                              height: { Double(model.geometries[$0].height) }).map { CGFloat($0) }
+    }
+
+    /// The reader's scrolling reached `top`: the scroll-back mark moves
+    /// there if it is further along. Arithmetic in memory only, since it
+    /// runs for each scroll event.
+    private func reachScrollBack(_ top: CGFloat) {
+        guard model.count > 0 else { return }
+        let model = self.model
+        scrollBack.reached(top: Double(top), row: model.row(at: top), version: model.version, rows: model.rows,
+                           offset: { Double(model.offsets[$0]) },
+                           height: { Double(model.geometries[$0].height) })
+    }
+
+    /// Shows or hides the scroll-back button, telling the surface only when
+    /// that changes. Not while the timeline places the screen itself, when
+    /// the rows and the screen can be a step apart: the move's end asks
+    /// again.
+    private func updateScrollBack() {
+        guard let surface, !isPlacing else { return }
+        let shows = didInitialScroll && !offersReturn && model.count > 0
+            && ScrollBack.shows(markTop: scrollBackTop().map { Double($0) }, top: Double(surface.viewportTop),
+                                viewportHeight: Double(surface.viewportHeight),
+                                bottom: Double(model.totalHeight - surface.viewportHeight))
+        guard shows != showsScrollBack else { return }
+        showsScrollBack = shows
+        surface.showScrollBack(shows ? scrollBackShownDate() : nil)
+    }
+
+    /// The time the row the button goes to shows in its header, which for
+    /// a boost or a late row isn't the time it's ordered by. Once sync has
+    /// moved or removed the mark's own row, that is the row standing in.
+    private func scrollBackShownDate() -> Date? {
+        let model = self.model
+        guard let index = scrollBack.row(version: model.version, rows: model.rows,
+                                         offset: { Double(model.offsets[$0]) },
+                                         height: { Double(model.geometries[$0].height) })
+        else { return scrollBack.mark?.sortDate }
+        return RowText.shownDate(model.rows[index])
+    }
+
     // MARK: - Find in timeline
 
     /// The rows on screen, for Find in Timeline, and a number that changes
@@ -700,6 +770,7 @@ final class TimelineController {
     /// changed, so it also tells the store the last row there.
     private func updateUnread(now: Bool = false) {
         guard let surface else { return }
+        updateScrollBack()
         let last = lastRowOnScreen()
         tellStore(rowToHoldBelow: rowToHoldBelow(lastOnScreen: last))
         let count = last.map { model.count - ($0 + 1) } ?? 0
@@ -1140,6 +1211,15 @@ final class TimelineController {
             probe["topIndex"] = top.index
             probe["topInset"] = Int(top.inset)
         }
+        if let surface {
+            probe["viewportTop"] = Int(surface.viewportTop)
+            probe["viewportHeight"] = Int(surface.viewportHeight)
+        }
+        if let mark = scrollBack.mark {
+            probe["scrollBack"] = mark.mergeKey
+            probe["scrollBackTop"] = scrollBackTop().map { Int($0) } ?? -1
+            probe["scrollBackShown"] = showsScrollBack
+        }
         UserDefaults.standard.set(probe, forKey: "InfluxTimelineProbe")
     }
 
@@ -1472,6 +1552,7 @@ final class TimelineController {
         surface.setViewportTop(top, animated: animated)
         isPlacing = false
         lastViewportTop = surface.viewportTop
+        updateScrollBack()
         // Scroll callbacks of an animated move arrive later. It usually
         // ends at its target, but a surface may clamp it short, so it's
         // over after a second whatever it reports.
@@ -1525,6 +1606,11 @@ final class TimelineController {
         let top = min(bottom, max(0, offset))
         let previousTop = previousOffset.map { min(bottom, max(0, $0)) }
         guard previousTop != top else { return }
+        // Where the screen rested before this scroll counts too: a place
+        // the timeline opened on or jumped to is somewhere the reader has
+        // been, once they move on from it.
+        if let previousTop { reachScrollBack(previousTop) }
+        reachScrollBack(top)
         rememberReaderTop(top)
         tracker.readerScrolled(at: Date(), on: Screen(timeline: self, surface: surface))
         // Scrolling on from a Find result: here is where they are now.

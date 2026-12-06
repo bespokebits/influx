@@ -21,6 +21,7 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     private let collectionView = TimelineCollectionView()
     private var dataSource: NSCollectionViewDiffableDataSource<Int, String>!
     private let unreadPill = NSButton(title: "", target: nil, action: nil)
+    private let scrollBackButton = NSButton(title: "", target: nil, action: nil)
     private var hud: NSTextField?
     private var liveScrolling = false
     /// A link's request that came before the timeline was on screen.
@@ -74,6 +75,23 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
         NSLayoutConstraint.activate([
             unreadPill.centerXAnchor.constraint(equalTo: container.centerXAnchor),
             unreadPill.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -16),
+        ])
+
+        // Left of the unread pill, which keeps its place at the centre: the
+        // button shows only above the newest rows, so the pill shows with it.
+        scrollBackButton.bezelStyle = .glass
+        scrollBackButton.image = NSImage(systemSymbolName: ScrollBackButton.symbol, accessibilityDescription: nil)
+        scrollBackButton.imagePosition = .imageLeading
+        scrollBackButton.target = self
+        scrollBackButton.action = #selector(showScrollBackPlace)
+        scrollBackButton.toolTip = ScrollBackButton.hint
+        scrollBackButton.isHidden = true
+        scrollBackButton.setAccessibilityIdentifier(ScrollBackButton.identifier)
+        scrollBackButton.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(scrollBackButton)
+        NSLayoutConstraint.activate([
+            scrollBackButton.trailingAnchor.constraint(equalTo: unreadPill.leadingAnchor, constant: -8),
+            scrollBackButton.centerYAnchor.constraint(equalTo: unreadPill.centerYAnchor),
         ])
 
         // Body-sized and rounded, so a refused action is seen: the
@@ -306,6 +324,18 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     func showUnread(_ count: Int) {
         unreadPill.title = "\(count) unread"
         unreadPill.isHidden = count == 0
+    }
+
+    func showScrollBack(_ time: Date?) {
+        if let time {
+            scrollBackButton.title = ScrollBackButton.title(for: time)
+            scrollBackButton.setAccessibilityLabel(ScrollBackButton.accessibilityLabel(for: time))
+        }
+        scrollBackButton.isHidden = time == nil
+    }
+
+    @objc private func showScrollBackPlace() {
+        timeline.jumpToScrollBack()
     }
 
     /// A wash over a Find result that fades, in the collection view's own

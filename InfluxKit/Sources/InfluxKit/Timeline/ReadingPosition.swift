@@ -72,6 +72,13 @@ public enum ReadingPosition {
     /// The row that stands for `place` in `rows`, which are in timeline
     /// order, and how. Nil when there are no rows.
     public static func find(_ place: ReadingPlace, in rows: [TimelineRow]) -> (index: Int, standing: Standing)? {
+        find(sortDate: place.sortDate, mergeKey: place.mergeKey, in: rows)
+    }
+
+    /// The row that stands for the row with `mergeKey` and `sortDate` in
+    /// `rows`, by the same rule as a reading place's.
+    public static func find(sortDate: Date, mergeKey: String, in rows: [TimelineRow]) -> (index: Int, standing: Standing)? {
+        let place = (sortDate: sortDate, mergeKey: mergeKey)
         guard !rows.isEmpty else { return nil }
         var low = 0
         var high = rows.count
