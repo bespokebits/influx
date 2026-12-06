@@ -119,7 +119,7 @@ private struct ThreadPage: View {
                         }
                     }
                     if let address = post.url, let url = URL(string: address), ["http", "https"].contains(url.scheme?.lowercased()) {
-                        ReaderExternalLinks(url: url, bluesky: post.sourceID.hasPrefix("bluesky:"))
+                        ReaderExternalLinks(url: url, app: .forPost(sourceID: post.sourceID))
                             .font(.callout).padding(20)
                     }
                 }

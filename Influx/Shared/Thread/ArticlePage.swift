@@ -110,24 +110,62 @@ struct ArticlePage: View {
     }
 }
 
-/// An explicit web escape from the native Reader. The separate Bluesky
-/// link lets the OS hand the post to the installed app.
+/// Where a post's link can go besides the web.
+enum ReaderAppLink: Equatable {
+    case none
+    /// Bluesky's own app, which claims every Bluesky post link.
+    case bluesky
+    /// On iPhone, a Sammy feed post's link goes to whichever installed app
+    /// claims it (its source's own app), or to the web when none does.
+    case claimingApp
+
+    static func forPost(sourceID: String) -> Self {
+        if sourceID.hasPrefix("bluesky:") { return .bluesky }
+        #if os(iOS)
+        if sourceID.hasPrefix("sammy:") { return .claimingApp }
+        #endif
+        return .none
+    }
+}
+
+/// An explicit web escape from the native Reader. The separate app link
+/// lets the OS hand the post to the installed app.
 struct ReaderExternalLinks: View {
     let url: URL
-    var bluesky = false
+    var app: ReaderAppLink = .none
     #if os(iOS)
     @State private var showingSafari = false
     #endif
 
     var body: some View {
         HStack(spacing: 18) {
-            if bluesky { Link("Open in Bluesky ↗", destination: url) }
+            switch app {
+            case .bluesky: Link("Open in Bluesky ↗", destination: url)
+            case .claimingApp:
+                Button("Open in App ↗", action: openInApp)
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Opens the post in the app for its link, or on the web if no app opens it.")
+                    .accessibilityIdentifier("reader-open-in-app")
+            case .none: EmptyView()
+            }
             Button("Open in Web ↗", action: openWebsite)
                 .buttonStyle(.plain)
         }
         .font(.callout.weight(.medium))
         #if os(iOS)
         .sheet(isPresented: $showingSafari) { ReaderSafari(url: url).ignoresSafeArea() }
+        #endif
+    }
+
+    /// Only an app that claims the link opens it here: with none, the post
+    /// opens on the web as Open in Web would.
+    private func openInApp() {
+        #if os(iOS)
+        UIApplication.shared.open(url, options: [.universalLinksOnly: true]) { opened in
+            if !opened { showingSafari = true }
+        }
+        #else
+        NSWorkspace.shared.open(url)
         #endif
     }
 
