@@ -200,6 +200,8 @@ enum SyncLog {
         // is, so a newer change always wins last-writer-wins.
         let modifiedAt = existing.map { max(now, $0.modifiedAt.addingTimeInterval(0.001)) } ?? now
         try queue(db, type, key: key, isDeleted: isDeleted, changedAt: modifiedAt, systemFields: existing?.systemFields)
+        // The same change goes to Influx Sync too, when it carries the type.
+        try SyncServiceLog.queue(db, type, key: key, isDeleted: isDeleted)
     }
 
     /// Queues `key` to go up, as last changed at `changedAt`.
@@ -432,7 +434,7 @@ struct PositionClaim: Hashable {
 
 enum SyncMerge {
     /// What merging one record decided.
-    private enum Outcome {
+    enum Outcome {
         /// The record as it arrived is now the state here; `modifiedAt` is
         /// its last-writer-wins clock.
         case tookRemote(modifiedAt: Date)
@@ -451,13 +453,28 @@ enum SyncMerge {
         /// The record couldn't be read, e.g. from a newer version of Influx;
         /// only its server fields are kept.
         case unreadable
+
+        /// What the outcome means to a carrier other than iCloud.
+        var carried: SyncServiceWork.Outcome {
+            switch self {
+            case .tookRemote(let modifiedAt): .tookRemote(modifiedAt: modifiedAt)
+            case .tookRemoteDeletion, .keptWaiting, .unreadable: .unread
+            case .keptLocal, .keptLocalPosition: .keptLocal
+            }
+        }
     }
 
-    static func merge(_ fetched: FetchedSyncRecord, _ db: Database, at now: Date, into result: inout SyncMergeResult) throws {
+    /// Merges one record that arrived through `carrier`. The rules are the
+    /// same whichever carrier brought it; what differs is which carrier's
+    /// server fields and outbox the outcome is written to (ADR 0053).
+    static func merge(_ fetched: FetchedSyncRecord, from carrier: SyncCarrier = .iCloud, _ db: Database, at now: Date,
+                      into result: inout SyncMergeResult) throws {
         let record = fetched.record
         // A name that doesn't match its key isn't one this store made.
         guard record.name == SyncRecord.name(type: record.type, key: record.key) else { return }
         let state = try SyncRecordState.fetchOne(db, key: record.name)
+        // Whether a change made here waits to go up through either carrier.
+        let pendingHere = try state?.pending != nil || SyncServiceLog.isPending(db, name: record.name)
         // What this device held before, for the journal.
         let before = try Position.held(record.type, key: record.key, db)
 
@@ -476,7 +493,7 @@ enum SyncMerge {
             case .lastReadMarker:
                 outcome = try mergeMarker(record, db)
             case .readingPlace:
-                outcome = try mergePlace(record, local: state, db)
+                outcome = try mergePlace(record, local: state, pendingHere: pendingHere, db)
             case .articleReadState:
                 outcome = try mergeArticleReadState(record, db)
             case .articleBookmark:
@@ -494,6 +511,12 @@ enum SyncMerge {
                     try $0.filter.upsert(db)
                 }
             }
+        }
+
+        if carrier == .influxSync {
+            try SyncServiceWork.record(outcome: outcome.carried, of: fetched, state: state, db, at: now, into: &result)
+            try journal(record, from: carrier, before: before, outcome: outcome, db, at: now)
+            return
         }
 
         var updated = state ?? SyncRecordState(
@@ -520,6 +543,10 @@ enum SyncMerge {
                 updated.pending = try SyncLog.nextVersion(db)
             }
             result.toSend.append(PendingSyncChange(name: record.name, type: record.type, isDeletion: updated.goesAsDeletion))
+            // What stood here goes to Influx Sync again too: a merge can
+            // change it (a place's move count), and the copy there may be
+            // the one that lost.
+            try SyncServiceLog.queue(db, record.type, key: record.key, isDeleted: updated.isDeleted)
         case .unreadable, .keptWaiting:
             break
         }
@@ -541,26 +568,31 @@ enum SyncMerge {
             // Whatever was kept under this name is behind what just merged.
             try UnreadSyncRecord.deleteOne(db, key: record.name)
         }
-        if let before {
-            let decision: String
-            switch outcome {
-            case .tookRemote: decision = "took it"
-            case .tookRemoteDeletion: decision = "deleted here too"
-            case .keptLocal, .keptLocalPosition: decision = "kept ours, which goes up again"
-            case .keptWaiting: decision = "kept the one waiting"
-            case .unreadable: decision = "couldn't read it"
-            }
-            let after = try Position.held(record.type, key: record.key, db)
-            try SyncJournal.note(db, .merge, """
-                \(before.name) of \(record.key) from iCloud: \(decision); ours was \(before.text), \
-                now \(after?.text ?? "none")
-                """, at: now)
+        try journal(record, from: carrier, before: before, outcome: outcome, db, at: now)
+    }
+
+    /// The journal's line for a place or a marker that arrived.
+    private static func journal(_ record: SyncRecord, from carrier: SyncCarrier, before: Position?, outcome: Outcome,
+                                _ db: Database, at now: Date) throws {
+        guard let before else { return }
+        let decision: String
+        switch outcome {
+        case .tookRemote: decision = "took it"
+        case .tookRemoteDeletion: decision = "deleted here too"
+        case .keptLocal, .keptLocalPosition: decision = "kept ours, which goes up again"
+        case .keptWaiting: decision = "kept the one waiting"
+        case .unreadable: decision = "couldn't read it"
         }
+        let after = try Position.held(record.type, key: record.key, db)
+        try SyncJournal.note(db, .merge, """
+            \(before.name) of \(record.key) from \(carrier.name): \(decision); ours was \(before.text), \
+            now \(after?.text ?? "none")
+            """, at: now)
     }
 
     /// The reading place or marker a view holds, as the journal shows it;
     /// nil for the record types whose merges are only counted.
-    private struct Position {
+    struct Position {
         var name: String
         var text: String
 
@@ -753,16 +785,17 @@ enum SyncMerge {
     /// more moves behind it stands, and of two with the same number, the
     /// one further along, so every device ends on the same place.
     ///
-    /// A move made here that iCloud hasn't had yet is different: the place
-    /// here waits to go up, and is not the last one iCloud and this device
-    /// both had. A place that arrives then, and is news (not this device's
+    /// A move made here that hasn't gone up yet is different: the place
+    /// here waits to go up, through iCloud or Influx Sync (ADR 0053), and
+    /// is not the last one this device shared through either. A place that
+    /// arrives then, by either carrier, and is news (not this device's
     /// own coming back, and later than that last shared place), was made
     /// without knowing of the move here, as the move here was made without
     /// knowing of it. The one further along stands: reading on is never
     /// undone by a device that hadn't seen it. If that is the place here,
     /// it becomes the move after the one that arrived, and goes up again.
     /// If it isn't, the move made here stays on this device.
-    private static func mergePlace(_ record: SyncRecord, local: SyncRecordState?, _ db: Database) throws -> Outcome {
+    private static func mergePlace(_ record: SyncRecord, local: SyncRecordState?, pendingHere: Bool, _ db: Database) throws -> Outcome {
         // A move count no reader could have made is not taken: it would
         // stand over every place made after it.
         guard let payload = SyncCoding.decode(ReadingPlacePayload.self, from: record.payload), payload.viewID == record.key,
@@ -784,7 +817,7 @@ enum SyncMerge {
         // moved: it stood over an older one that arrived, and is being
         // sent again. It is still the place iCloud had, so that is not a
         // move, and the ordinary rule below applies.
-        let movedHere = local?.pending != nil && !(local?.isDeleted ?? false) && base?.identity != ours.identity
+        let movedHere = pendingHere && !(local?.isDeleted ?? false) && base?.identity != ours.identity
         if movedHere {
             let isOurs = try theirs.device != nil && theirs.device == SyncLog.device(db)
             guard !isOurs, base.map({ theirs.supersedes($0) }) ?? true else { return .keptLocal }

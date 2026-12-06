@@ -1,0 +1,18 @@
+{
+  "deleted": [
+    "ae884ea40c6397ad87e9dc479094ddaf99ac4b6b2e65120b63c23758bad762cf"
+  ],
+  "next": "59",
+  "places": [
+    {
+      "id": "e1275ea3817126b0d74cb0401c7a45fc61b24cef8fb073be3ff28c6b951f23c3",
+      "sealed": "AVpaWlpaWlpaBzdJ4JKFqtv5bbORU30HTmWWhUZRaj6dBX5tBOJRF8R6a5ROz70rz3ApZnu0HBi8",
+      "tag": "42"
+    },
+    {
+      "id": "1efba325b2a5e042d615fa1c0346fddd9fac8421739717d51b1690ff8a47c151",
+      "sealed": "AVpaWlpaWlpaesh7jlLu+QHtD6DXUwh1npUtOL2pIPTzB5ad8RuX1y7bONTDKnMsOB787G8wPyo9",
+      "tag": "58"
+    }
+  ]
+}

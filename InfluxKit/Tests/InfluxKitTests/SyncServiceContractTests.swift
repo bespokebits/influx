@@ -120,6 +120,30 @@ private enum SyncContract {
         #expect(Set(SyncServiceErrorCode.known.map(\.rawValue)).count == SyncServiceErrorCode.known.count)
     }
 
+    @Test func places() throws {
+        let ids = [
+            "1efba325b2a5e042d615fa1c0346fddd9fac8421739717d51b1690ff8a47c151",
+            "5c03d7e12952398f99df7400551d4bd61bcc8fcc4eeea05cc93e9081ba13bc19",
+            "e1275ea3817126b0d74cb0401c7a45fc61b24cef8fb073be3ff28c6b951f23c3",
+            "ae884ea40c6397ad87e9dc479094ddaf99ac4b6b2e65120b63c23758bad762cf",
+        ]
+        #expect(ids.allSatisfy(SyncServiceContract.PlaceLimit.isID))
+        func sealed(_ text: String) throws -> Data { try #require(Data(base64Encoded: text)) }
+        let one = try sealed("AVpaWlpaWlpaesh7jlLu+QHtD6DXUwh1npUtOL2pIPTzB5ad8RuX1y7bONTDKnMsOB787G8wPyo9")
+        let two = try sealed("AVpaWlpaWlpazM3xC7LPcGOj7SjHA+JNyz/TnlJ4yVDnbx0XxpsLe9h+5i19KlwXk5RyweX7/FCG")
+        let three = try sealed("AVpaWlpaWlpaWxXPC0s3fiSP5q61ZapCDUL4inhAZUgAteMS0Zrw49hHmocACReRj02N4KYLTlRx")
+        let four = try sealed("AVpaWlpaWlpaBzdJ4JKFqtv5bbORU30HTmWWhUZRaj6dBX5tBOJRF8R6a5ROz70rz3ApZnu0HBi8")
+        try SyncContract.roundTrip("place-changes.json", as: SealedPlaceChanges(
+            save: [SealedPlaceSave(id: ids[0], sealed: one, tag: nil), SealedPlaceSave(id: ids[1], sealed: two, tag: "41")],
+            delete: [ids[3]]))
+        try SyncContract.roundTrip("place-result.json", as: SealedPlaceResult(
+            saved: [.init(id: ids[0], tag: "58")], conflicts: [SealedPlace(id: ids[1], sealed: three, tag: "57")],
+            unknown: [], deleted: [ids[3]]))
+        try SyncContract.roundTrip("place-page.json", as: SealedPlacePage(
+            places: [SealedPlace(id: ids[2], sealed: four, tag: "42"), SealedPlace(id: ids[0], sealed: one, tag: "58")],
+            deleted: [ids[3]], next: "59"))
+    }
+
     @Test func events() throws {
         try SyncContract.roundTrip("event-feed-changed.json", as: SyncServiceEvent.FeedChanged(feed: SyncContract.feed))
 
@@ -129,7 +153,8 @@ private enum SyncContract {
             if case let .event(name, data) = event { return (name, data) }
             return nil
         }
-        #expect(named.map(\.0) == [SyncServiceEvent.ready, SyncServiceEvent.feedChanged])
+        #expect(named.map(\.0) == [SyncServiceEvent.ready, SyncServiceEvent.feedChanged, SyncServiceEvent.placeChanged])
+        #expect(named[2].1 == "{}")
         #expect(named[0].1 == "{}")
         let changed = try SyncServiceCoding.decoder().decode(SyncServiceEvent.FeedChanged.self, from: Data(named[1].1.utf8))
         #expect(changed.feed == SyncContract.feed)

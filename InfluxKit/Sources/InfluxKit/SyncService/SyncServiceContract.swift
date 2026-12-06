@@ -11,8 +11,9 @@ import Foundation
 
 /// Facts about the contract itself.
 public enum SyncServiceContract {
-    /// The contract version these types describe. Every path starts with
-    /// `/v<version>/`.
+    /// The version of the paths: every path starts with `/v<version>/`.
+    /// A later version of the document that only adds endpoints, events
+    /// or members keeps it (docs/sync-contract.md, "Versions").
     public static let version = 1
 
     /// How many bytes of UTF-8 a sign-in's nonce has, in the clear
@@ -31,6 +32,29 @@ public enum SyncServiceContract {
         public static let articles = "/v1/articles"
         /// `GET` holds the change stream (`text/event-stream`).
         public static let events = "/v1/events"
+        /// `PUT` saves and deletes sealed places; `GET` reads them after a
+        /// cursor.
+        public static let places = "/v1/places"
+    }
+
+    /// The bounds the server holds sealed places to (`SealedPlaceChanges`).
+    public enum PlaceLimit {
+        /// A place's ID: 64 lowercase hex digits.
+        public static let idLength = 64
+        /// The most bytes one sealed place may have.
+        public static let sealedBytes = 4096
+        /// The most saves and deletions together in one `PUT`.
+        public static let changes = 64
+        /// The most places the server keeps for one reader, deletions
+        /// included. Room is made by dropping the oldest deletions.
+        public static let perReader = 1024
+        /// The most places one `GET` returns.
+        public static let page = 200
+
+        /// Whether `id` is a place ID: 64 lowercase hex digits.
+        public static func isID(_ id: String) -> Bool {
+            id.utf8.count == idLength && id.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
+        }
     }
 }
 
@@ -190,15 +214,114 @@ public struct SyncServiceErrorCode: RawRepresentable, Codable, Sendable, Hashabl
     ]
 }
 
+// MARK: Places
+
+/// One sealed place, as the server holds it and hands it back. The server
+/// can't open it: it is sealed with a key only the reader's devices hold
+/// (ADR 0053).
+public struct SealedPlace: Codable, Sendable, Hashable {
+    /// The place's ID, which the devices derive from the key and the
+    /// record's name; the server sees only 64 hex digits.
+    public var id: String
+    /// The sealed record, base64 in JSON.
+    public var sealed: Data
+    /// The server's change tag: opaque, and sent back with the next save.
+    public var tag: String
+
+    public init(id: String, sealed: Data, tag: String) {
+        self.id = id
+        self.sealed = sealed
+        self.tag = tag
+    }
+}
+
+/// One save in a `PUT /v1/places`.
+public struct SealedPlaceSave: Codable, Sendable, Hashable {
+    public var id: String
+    public var sealed: Data
+    /// The tag of the copy this device last had, or nil for a place it
+    /// believes is new. The save is taken only when it names the server's
+    /// copy; otherwise the server's copy comes back to merge.
+    public var tag: String?
+
+    public init(id: String, sealed: Data, tag: String?) {
+        self.id = id
+        self.sealed = sealed
+        self.tag = tag
+    }
+}
+
+/// `PUT /v1/places`: saves and deletions, at most
+/// `SyncServiceContract.PlaceLimit.changes` together.
+public struct SealedPlaceChanges: Codable, Sendable, Hashable {
+    public var save: [SealedPlaceSave]
+    /// IDs to delete, whatever the server's copy.
+    public var delete: [String]
+
+    public init(save: [SealedPlaceSave], delete: [String]) {
+        self.save = save
+        self.delete = delete
+    }
+}
+
+/// The answer to `PUT /v1/places`: each save and deletion is in one list.
+public struct SealedPlaceResult: Codable, Sendable, Hashable {
+    /// A save the server took, with its new tag.
+    public struct Saved: Codable, Sendable, Hashable {
+        public var id: String
+        public var tag: String
+
+        public init(id: String, tag: String) {
+            self.id = id
+            self.tag = tag
+        }
+    }
+
+    public var saved: [Saved]
+    /// The server's copy of each place whose save named another tag.
+    public var conflicts: [SealedPlace]
+    /// Saves with a tag for a place the server doesn't have: sent again
+    /// without one.
+    public var unknown: [String]
+    /// Deletions done.
+    public var deleted: [String]
+
+    public init(saved: [Saved] = [], conflicts: [SealedPlace] = [], unknown: [String] = [], deleted: [String] = []) {
+        self.saved = saved
+        self.conflicts = conflicts
+        self.unknown = unknown
+        self.deleted = deleted
+    }
+}
+
+/// `GET /v1/places?after=<cursor>&limit=<n>`: the places changed after the
+/// cursor, in the order the server changed them.
+public struct SealedPlacePage: Codable, Sendable, Hashable {
+    public var places: [SealedPlace]
+    /// The IDs of places deleted after the cursor.
+    public var deleted: [String]
+    /// The cursor for the next request; opaque, as `ArticlePage.next`.
+    public var next: String
+
+    public init(places: [SealedPlace], deleted: [String], next: String) {
+        self.places = places
+        self.deleted = deleted
+        self.next = next
+    }
+}
+
 /// The change stream (`GET /v1/events`, `text/event-stream`). Each event's
 /// `data` is one JSON object; comments are keepalives.
 public enum SyncServiceEvent {
     /// Sent once the stream is subscribed. Its data is `{}`. The server
-    /// doesn't replay, so a device reads the articles after its cursor on
-    /// every `ready`.
+    /// doesn't replay, so a device reads the articles and the places after
+    /// its cursors on every `ready`.
     public static let ready = "ready"
     /// A feed of the reader gained articles. Its data is `FeedChanged`.
     public static let feedChanged = "feed.changed"
+    /// One of the reader's devices saved or deleted a place. Its data is
+    /// `{}`: a device reads the places after its cursor.
+    public static let placeChanged = "place.changed"
 
     /// The data of a `feed.changed` event.
     public struct FeedChanged: Codable, Sendable, Hashable {

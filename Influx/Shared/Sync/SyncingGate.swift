@@ -13,6 +13,11 @@ import Observation
 /// this device's newest rows while its own fetch brings the posts before
 /// it, the screen waits for those too, up to `placeLimit` from when it
 /// showed (influx-dev #119): a scroll in that time would lose the place.
+///
+/// Where Influx Sync carries the places too (ADR 0053), each showing reads
+/// them there as well, and once iCloud's read lands the screen waits for
+/// that read, but never past `limit` from when it showed: a slow server
+/// never holds the screen longer than a slow iCloud would.
 @MainActor
 @Observable
 final class SyncingGate {
@@ -73,6 +78,10 @@ final class SyncingGate {
     @ObservationIgnored let placePoll: Duration
     /// When the screen showed this time.
     @ObservationIgnored private var shownSince: ContinuousClock.Instant = .now
+    /// Influx Sync's read of the places, asked for at each showing.
+    @ObservationIgnored private var readPlaces: (@MainActor () async -> Void)?
+    /// Whether the read asked for at this showing has ended.
+    @ObservationIgnored private var placesRead = true
     @ObservationIgnored private var placeWait: Task<Void, Never>?
     /// Told how the screen lifted, each time it does.
     @ObservationIgnored var onLift: ((Lift) -> Void)?
@@ -128,6 +137,7 @@ final class SyncingGate {
         lifted = nil
         isShowing = true
         awaitsReturn = false
+        startPlacesRead()
         timer?.cancel()
         placeWait?.cancel()
         placeWait = nil
@@ -141,6 +151,29 @@ final class SyncingGate {
                 self.liftOnPlace(.slow, round: mine)
             }
         }
+    }
+
+    /// Reads the places through Influx Sync at each showing, starting now
+    /// when the screen is up.
+    func setPlacesRead(_ read: @escaping @MainActor () async -> Void) {
+        readPlaces = read
+        if isShowing { startPlacesRead() }
+    }
+
+    private func startPlacesRead() {
+        guard let readPlaces else { return }
+        placesRead = false
+        let mine = round
+        Task { [weak self] in
+            await readPlaces()
+            guard let self, self.round == mine else { return }
+            self.placesRead = true
+        }
+    }
+
+    /// Whether the screen needs no longer wait for Influx Sync's read.
+    private var placesSettled: Bool {
+        placesRead || ContinuousClock.now >= shownSince + limit
     }
 
     /// Shows the screen again if the app was away for at least `away`.
@@ -187,7 +220,8 @@ final class SyncingGate {
         timer?.cancel()
         placeWait?.cancel()
         let presented = how == .synced ? placesPresented : nil
-        guard presented != nil || placeLoading() else { return lift(how, round: round) }
+        let waitsForPlaces = how == .synced
+        guard presented != nil || placeLoading() || (waitsForPlaces && !placesSettled) else { return lift(how, round: round) }
 
         let deadline = shownSince + placeLimit
         timer = Task { [weak self] in
@@ -197,7 +231,7 @@ final class SyncingGate {
         }
         placeWait = Task { [weak self, placePoll] in
             while let self, !Task.isCancelled, self.isShowing, self.round == round {
-                if !self.placeLoading(), await presented?() != false, !self.placeLoading() {
+                if !self.placeLoading(), !waitsForPlaces || self.placesSettled, await presented?() != false, !self.placeLoading() {
                     guard !Task.isCancelled else { return }
                     self.lift(how, round: round)
                     return

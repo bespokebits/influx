@@ -1,10 +1,12 @@
-# Influx Sync contract, version 1
+# Influx Sync contract, version 2
 
-Influx Sync is an optional server. It fetches a reader's feeds and gives each of the reader's devices one list of articles, in one order. A device that doesn't use it fetches its own sources, as before.
+Influx Sync is an optional server. It fetches a reader's feeds and gives each of the reader's devices one list of articles, in one order, and it carries the reader's place in each timeline between their devices, sealed so that it can't read it. A device that doesn't use it fetches its own sources, as before, and its places go through iCloud alone.
 
 This document is the contract between the app and the server: the endpoints, the bodies and the rules. The bodies are Swift types in InfluxKit (`InfluxKit/Sources/InfluxKit/SyncService/`). The files in `InfluxKit/Tests/InfluxKitTests/Fixtures/SyncContract/` are examples of every body; the app's tests and the server's tests both read them, so the two sides agree byte for byte on what each body says. The examples here use `example.com`.
 
-Version 1 covers the reader session, feeds and the subscription. Accounts, posts and actions come later (see "Not yet").
+Version 2 covers the reader session, feeds, the subscription and places. The server holds no social account: each device fetches its Bluesky and Mastodon accounts itself.
+
+**Versions.** A later version of this document adds endpoints, events and members; a change a device of an earlier version would misread gets new paths instead. Version 1 had the reader session, feeds and the subscription. Version 2 (2026-12-06) adds places (`/v1/places`) and the `place.changed` event, and nothing of version 1 changed, so every path still starts with `/v1/`. A device of version 1 never asks for places and ignores the new event, as it ignores every unknown event.
 
 ## Requests and answers
 
@@ -19,7 +21,7 @@ Version 1 covers the reader session, feeds and the subscription. Accounts, posts
 |---|---|---|
 | `bad_request` | 400 | The body or a parameter is malformed. |
 | `unauthorized` | 401 | No session, or one the server doesn't hold. |
-| `subscription_required` | 403 | The route serves feeds only while the reader's subscription is active, and it isn't (see "The subscription"). |
+| `subscription_required` | 403 | The route serves feeds and places only while the reader's subscription is active, and it isn't (see "The subscription"). |
 | `purchase_refused` | 403 | The server doesn't take the purchase the device handed it. |
 | `not_found` | 404 | No such endpoint or object. |
 | `method_not_allowed` | 405 | The endpoint exists, but not with this method. |
@@ -62,7 +64,7 @@ The answer holds the device's session and the reader it belongs to:
 
 **`DELETE /v1/session`** signs this device out: the server forgets its session. Other devices stay signed in. The answer is 204 with no body.
 
-**`DELETE /v1/reader`** deletes the reader and everything the server holds for them, and ends every device's session. The answer is 204 with no body.
+**`DELETE /v1/reader`** deletes the reader and everything the server holds for them, their feed list and their places with it, and ends every device's session. The answer is 204 with no body.
 
 Before it deletes, the app should sign in with Apple once more and send that result, so the server can also end the app's authorization at Apple, as Apple asks of apps that offer Sign in with Apple:
 
@@ -73,7 +75,6 @@ Before it deletes, the app should sign in with Apple once more and send that res
 - The server checks the identity token and its nonce as at sign-in, and the token must name the same Apple account as the reader; otherwise the answer is 401 and nothing is deleted.
 - It then deletes the reader and uses the authorization code to revoke the app's authorization at Apple. Apple takes a code once, within five minutes, so the app sends the result straight away. The code must come from the same Sign in with Apple result as the identity token: one for another Apple account revokes nothing.
 - The body is optional. Without it, the reader is deleted all the same, and the authorization at Apple stays until the person ends it in their Apple account's settings.
-- When a later version holds accounts for the reader, the server signs each one out at its service first. If it can't yet, the answer is 503 `unavailable` with `Retry-After`, and nothing is deleted.
 
 ## Feeds
 
@@ -129,13 +130,73 @@ The answer is 204 with no body. A feed the list no longer names stops being serv
 - **A feed added later.** When a reader starts to follow a feed the server already holds for someone else, the articles the server keeps for it come after the reader's cursor, once on each device, at their own `arrivedAt`. A feed followed, dropped and followed again sends them again; a device already has them by merge key.
 - `arrivedAt` is the article's **position**: the time the server first stored it. Every device places the article there. The articles of a feed's first fetch keep their own time instead (their publish date, never later than the fetch), so adding a feed doesn't put its whole history at the bottom.
 - `item` is InfluxKit's `Item` as the server's feed reader made it: its merge key, its dates and its media with their pixel sizes. Its JSON is `Item`'s own coding, so `remoteID`, `kind`, `mergeKey`, `authorName`, `authorHandle`, `body`, `publishedAt`, `fetchedAt`, `sortDate`, `media`, `links` and `onlyInBookmarks` are always present, and an optional member is left out rather than sent as `null`. The server leaves out `id` and sets `sourceID` to the feed's address; a device files the item under its own source for that feed.
-- The server holds no reading position and no read state. Those stay with the reader's devices and their iCloud data.
+- The server holds no read state. A reader's places go through `/v1/places`, sealed (see "Places").
 
 **A late article.** An article can reach a device a few seconds after newer rows are already on its screen. A device holds a served article whose `arrivedAt` is less than 60 seconds old below the last row on its screen, so two devices never differ by more than that.
 
+## Places
+
+The reader's place in each timeline, and how far they have read there, go between their devices through iCloud and, for a reader the server serves, through the server too, which is faster (ADR 0053). The server can't read them. Each device seals a place before it sends it, with a key only the reader's devices hold, and names it by a keyed hash of what it is; the server keeps what it was sent, checks only sizes and tags, and hands it back. Both carriers move the same records under the same rules, so a place that comes by both is one change.
+
+A place is one sync record (`SyncRecord`: a type, a key and a payload) of the types `readingPlace` and `lastReadMarker`, one of each per view. The device seals it as follows; the server never checks any of it.
+
+- The **key** is 32 random bytes. The first of the reader's devices to need it makes it, and it goes to the others through iCloud Keychain.
+- The **ID** is 64 lowercase hex digits: HMAC-SHA-256, under the key, of `record:` followed by the record's name.
+- The **envelope** is one byte of version (1), then the first 8 bytes of HMAC-SHA-256 under the key of `influx place key id`, which name the key, then AES-256-GCM of the record as JSON (`type`, `key`, `payload`), as the nonce, the ciphertext and the tag, with the ID as its additional data. The cipher's key is HMAC-SHA-256 under the key of `influx place seal`, so the cipher and the keyed hashes never work under the same key. A place that came under another ID doesn't open.
+- A device that can't open a place, because it was sealed with another key or is damaged, leaves it, and iCloud carries that place.
+
+**`PUT /v1/places`** saves and deletes a reader's places:
+
+```json
+{
+  "save": [
+    {"id": "1efba325…c151", "sealed": "AVpaWlpa…"},
+    {"id": "5c03d7e1…bc19", "sealed": "AVpaWlpa…", "tag": "41"}
+  ],
+  "delete": ["ae884ea4…62cf"]
+}
+```
+
+The answer is 200 with each save and each deletion in one list:
+
+```json
+{
+  "saved": [{"id": "1efba325…c151", "tag": "58"}],
+  "conflicts": [{"id": "5c03d7e1…bc19", "sealed": "AVpaWlpa…", "tag": "57"}],
+  "unknown": [],
+  "deleted": ["ae884ea4…62cf"]
+}
+```
+
+- `sealed` is the envelope, in base64.
+- **Tags.** A save names the `tag` of the copy the device last had, or none for a place it believes is new. The server takes it only when that is the copy it holds; it then answers the new tag in `saved`. Otherwise it answers its own copy in `conflicts`, for the device to merge and save again: a save with no tag for a place the server holds, or with a tag that isn't the one held. A save with a tag for a place the server doesn't hold is in `unknown`, to send again with no tag. Tags are opaque: a device only sends one back.
+- A deletion is always taken, whether or not the server held the place, and is in `deleted`.
+- **Limits.** At most 64 saves and deletions together; an ID twice, an ID that isn't 64 lowercase hex digits, an empty envelope or a tag that isn't one the server hands out is `bad_request` (400). An envelope over 4,096 bytes, or a body over 512 KiB, is `too_large` (413). A reader holds at most 1,024 places, deletions included; the server makes room by dropping the oldest deletions, and a save that would pass the limit anyway is `too_large` (413), with nothing changed. A reader may write 120 times a minute; past that the answer is `rate_limited` (429) with `Retry-After`.
+- A change tells the reader's change streams `place.changed` (see "The change stream").
+
+**`GET /v1/places?after=<cursor>&limit=<n>`** reads the places changed after the cursor, oldest change first, or from the start without one:
+
+```json
+{
+  "places": [
+    {"id": "e1275ea3…23c3", "sealed": "AVpaWlpa…", "tag": "42"},
+    {"id": "1efba325…c151", "sealed": "AVpaWlpa…", "tag": "58"}
+  ],
+  "deleted": ["ae884ea4…62cf"],
+  "next": "59"
+}
+```
+
+- A place appears once, as it is now: in `places` with its envelope and tag, or in `deleted`.
+- `next` is the cursor for the next request, opaque as an article cursor is. When nothing changed, both lists are empty and `next` is the cursor the request sent. A cursor the server didn't write is `bad_request` (400).
+- `limit` is 200 when the request gives none, and at most 200. A limit below 1 is `bad_request` (400).
+- A deletion dropped to make room isn't in the list: a device that read past it before keeps that place's ID, and its next save of it is in `unknown`.
+
+**What the server sees.** It holds, for each reader, as many IDs and envelopes as they have places, and when each changed. It can't tell which view a place is for, where it is, or what was read. It logs no ID and no envelope.
+
 ## The change stream
 
-**`GET /v1/events`** is a `text/event-stream` that tells a device when to read. An event carries no article; the device reads `GET /v1/articles` after its cursor.
+**`GET /v1/events`** is a `text/event-stream` that tells a device when to read. An event carries no article and no place; the device reads `GET /v1/articles` or `GET /v1/places` after its cursor.
 
 ```
 event: ready
@@ -146,10 +207,14 @@ data: {}
 event: feed.changed
 data: {"feed":"https://example.com/feed.xml"}
 
+event: place.changed
+data: {}
+
 ```
 
-- `ready` comes once, when the stream is subscribed. The server doesn't replay what happened while a device had no stream, so the device reads after its cursor on every `ready`.
+- `ready` comes once, when the stream is subscribed. The server doesn't replay what happened while a device had no stream, so the device reads its articles and its places after its cursors on every `ready`.
 - `feed.changed` names a feed of the reader that gained articles, or one a device of the reader just started to follow.
+- `place.changed` says a device of the reader saved or deleted a place; the device reads `GET /v1/places` after its cursor. Its data is `{}`. The device that made the change hears it too.
 - A keepalive comes at least every 30 seconds.
 - A reader can hold 4 streams at once. Another is refused with `rate_limited` (429) and `Retry-After`.
 - A line starting with `:` is a keepalive. Unknown events and unknown members of an event's data are ignored.
@@ -157,7 +222,7 @@ data: {"feed":"https://example.com/feed.xml"}
 
 ## The subscription
 
-The app is free. A server may serve a reader's feeds only while the reader pays for Influx Sync, an auto-renewable subscription bought in the app with StoreKit. While a subscription is required, `PUT /v1/feeds`, `GET /v1/articles` and `GET /v1/events` answer `subscription_required` (403) to a reader whose subscription isn't active. Every other route answers whatever the subscription: sign-in, sign-out, deletion and the two below. A server can run without the requirement; it then serves every reader and says so.
+The app is free. A server may serve a reader's feeds only while the reader pays for Influx Sync, an auto-renewable subscription bought in the app with StoreKit. While a subscription is required, `PUT /v1/feeds`, `GET /v1/articles`, `PUT /v1/places`, `GET /v1/places` and `GET /v1/events` answer `subscription_required` (403) to a reader whose subscription isn't active. Every other route answers whatever the subscription: sign-in, sign-out, deletion and the two below. A server can run without the requirement; it then serves every reader and says so.
 
 **`GET /v1/subscription`** reads the reader's subscription:
 
@@ -169,7 +234,7 @@ The app is free. A server may serve a reader's feeds only while the reader pays 
 - `required` is false on a server that serves every reader.
 - `active` is whether the subscription is active now, by the App Store's account of it: a paid period, or Apple's billing grace period. A refund or a revocation ends it.
 - `expiresAt` is the end of the paid period the server knows of; it is left out when the server knows of no purchase.
-- The server serves the reader's feeds when `active` is true or `required` is false.
+- The server serves the reader's feeds and places when `active` is true or `required` is false.
 - Reading a subscription that isn't active asks the server to check it with the App Store soon, so a device that just renewed finds out without handing the purchase again.
 
 **`POST /v1/subscription`** hands the server a purchase, the signed transaction StoreKit gave the app (`VerificationResult.jwsRepresentation`), as it came:
@@ -185,18 +250,4 @@ The answer is the subscription as the server then knows it, the body of `GET /v1
 - Handing the same purchase again changes nothing, and neither does an older copy of one the server already has.
 - A body over 32 KiB is `too_large` (413); a body that isn't the object above is `bad_request` (400).
 
-**After a subscription ends.** The server keeps the reader, their sessions and their feed list. Thirty days after the subscription stopped being active it drops the feed list; a device sends it again once the server serves the reader. A device that gets `subscription_required` fetches the reader's feeds itself, as it does without a session, and asks the server again later.
-
-## Not yet
-
-These endpoints belong to later versions of this document. They are listed so the paths are known; their bodies are not fixed yet.
-
-| Endpoint | What it will do |
-|---|---|
-| `GET /v1/accounts` | The social accounts the server holds for the reader. |
-| `POST /v1/accounts` | Start signing an account in for the server. |
-| `GET /oauth/callback` | Where a service sends the browser after the reader approves; it returns to the app with a one-time ticket. |
-| `POST /v1/accounts/confirm` | Attach the approved account, with that ticket. |
-| `DELETE /v1/accounts/{id}` | Remove an account: the server signs out at the service and deletes its posts. |
-| `GET /v1/posts?after=<cursor>` | The posts of the reader's held accounts. |
-| `POST /v1/actions` | Like, boost or bookmark a post through a held account. |
+**After a subscription ends.** The server keeps the reader, their sessions and their feed list. Thirty days after the subscription stopped being active it drops the feed list; a device sends it again once the server serves the reader. A device that gets `subscription_required` fetches the reader's feeds itself, as it does without a session, carries its places through iCloud alone, and asks the server again later. The server keeps the reader's places until the reader is deleted.

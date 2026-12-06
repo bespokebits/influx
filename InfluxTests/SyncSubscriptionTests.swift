@@ -10,12 +10,13 @@ import InfluxKit
 @MainActor
 @Suite struct SyncSubscriptionTests {
     static func service(_ subscription: SyncServiceStub.Subscription, store: StubAppStore = StubAppStore(purchase: nil, restorable: false),
-                        terms: URL? = URL(string: "https://example.com/terms")) async throws -> (SyncService, StubSyncServer) {
+                        terms: URL? = URL(string: "https://example.com/terms"),
+                        influx: InfluxStore? = nil) async throws -> (SyncService, StubSyncServer) {
         let server = StubSyncServer(subscription: subscription)
         let selling = SyncService.Selling(productID: StubAppStore.productID, store: store, terms: terms,
                                           privacy: URL(string: "https://example.com/privacy"), manage: { _ in })
-        let service = SyncService(server: SyncServiceStub.server, store: try InfluxStore.inMemory(), credentials: InMemoryCredentialStore(),
-                                  http: server, apple: StubAppleSignIn(), transport: nil, selling: selling)
+        let service = SyncService(server: SyncServiceStub.server, store: try influx ?? InfluxStore.inMemory(), credentials: InMemoryCredentialStore(),
+                                  placeKeys: SyncServiceStub.placeKeys(), http: server, apple: StubAppleSignIn(), transport: nil, selling: selling)
         service.start()
         try await SyncServiceTests.eventually { service.isSignedIn == false }
         await service.signIn()
@@ -53,6 +54,18 @@ import InfluxKit
         #expect(service.isOn)
         try await SyncServiceTests.eventually { service.subscriptionPanel?.actions == [.manage] }
         try await SyncServiceTests.eventually { servedAgain.value == 1 }
+    }
+
+    /// A place saved while the server refused the reader goes up once the
+    /// subscription serves them, with the app still on screen.
+    @Test func subscribingSendsThePlacesWaitingHere() async throws {
+        let influx = try InfluxStore.inMemory()
+        let (service, server) = try await Self.service(.required, influx: influx)
+        _ = try await influx.moveReadingPlace(viewID: ReadingPosition.allViewID, to: (Date(), "post:001"))
+        await service.syncPlaces(within: .seconds(2))
+        #expect(server.placeCount == 0)
+        await service.subscribe()
+        try await SyncServiceTests.eventually { server.placeCount == 1 }
     }
 
     @Test func anApprovedPurchaseTurnsTheFeedsOnThenReadsThem() async throws {

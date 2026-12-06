@@ -115,6 +115,8 @@ final class SimDevice {
     let store: InfluxStore
     let screen: SimScreen
     private let coordinator: SyncCoordinator
+    /// The device's second carrier, Influx Sync, when it has one.
+    let places: SyncServicePlaces?
     private let clock: SimClock
     private(set) var tracker = PlaceTracker(viewID: SimDevice.viewID)
     /// What the timeline tells the store it has on the screen.
@@ -142,11 +144,18 @@ final class SimDevice {
     /// How many times the reader moved this device's screen.
     private(set) var readerMoves = 0
 
-    init(_ name: String, server: InMemorySyncServer, clock: SimClock, screenHeight: Int = 5) throws {
+    /// With `placeServer`, the device carries places through Influx Sync
+    /// too, sealed with `key`.
+    init(_ name: String, server: InMemorySyncServer, clock: SimClock, screenHeight: Int = 5,
+         placeServer: FakePlaceServer? = nil, key: SyncServicePlaceKey = .test()) throws {
         self.name = name
         self.clock = clock
-        store = try InfluxStore.inMemory()
+        let store = try InfluxStore.inMemory()
+        self.store = store
         coordinator = SyncCoordinator(store: store, server: server)
+        places = placeServer.map { placeServer in
+            SyncServicePlaces(store: store, client: placeServer.client(FakeSyncSessions()), keys: .test(key))
+        }
         screen = SimScreen(height: screenHeight)
         onScreen = store.timelineOnScreen(viewID: Self.viewID)
         listen()
@@ -245,15 +254,33 @@ final class SimDevice {
         try await perform(savePlace(because: "the app was put away"))
         try await saveMarker()
         try await deliver()
-        if sending { try await coordinator.sync() }
+        if sending {
+            try await coordinator.sync()
+            try await places?.sync()
+        }
     }
 
-    /// A sync pass. Whatever arrived reaches the timeline.
+    /// A sync pass, through each carrier the device has. Whatever arrived
+    /// reaches the timeline.
     func sync() async throws {
         try await coordinator.sync()
+        try await places?.sync()
         try await deliver()
         // Positions agreed through iCloud can move rows.
         try await showRows()
+    }
+
+    /// A pass through iCloud alone.
+    func syncICloud() async throws {
+        try await coordinator.sync()
+        try await deliver()
+        try await showRows()
+    }
+
+    /// A pass through Influx Sync alone, as `place.changed` starts.
+    func syncPlaces() async throws {
+        try await places?.sync()
+        try await deliver()
     }
 
     /// The app quits and starts again, with the posts in its store.
@@ -275,6 +302,12 @@ final class SimDevice {
     /// Whether anything of this device's still waits to go to iCloud.
     func hasUnsent() async throws -> Bool {
         try await !store.pendingSyncChanges().isEmpty
+    }
+
+    /// Whether anything of this device's still waits to go to Influx Sync.
+    func hasUnsentPlaces() async throws -> Bool {
+        let outgoing = try await store.syncServiceOutgoing()
+        return !outgoing.saving.isEmpty || !outgoing.deleting.isEmpty
     }
 
     // MARK: The timeline's part

@@ -521,6 +521,27 @@ enum Schema {
                 t.column("pushedFeeds", .text)
             }
         }
+        // Influx Sync as a second carrier of places and markers (ADR 0053):
+        // each record's tag there and the change waiting to go, apart from
+        // iCloud's, and which server, reader and key the carrier is for.
+        // Local, never synced. An older build ignores both tables.
+        migrator.registerMigration("v33: places through Influx Sync") { db in
+            try db.create(table: SyncServiceRecordState.databaseTableName) { t in
+                t.primaryKey("recordName", .text)
+                t.column("type", .text).notNull()
+                t.column("key", .text).notNull()
+                t.column("systemFields", .blob)
+                t.column("pending", .integer)
+                t.column("isDeleted", .boolean).notNull().defaults(to: false)
+            }
+            try db.create(table: SyncServiceCarrierState.databaseTableName) { t in
+                t.primaryKey("id", .integer)
+                t.column("server", .text).notNull()
+                t.column("readerID", .text).notNull()
+                t.column("keyID", .text).notNull()
+                t.column("cursor", .text)
+            }
+        }
         return migrator
     }
 }

@@ -161,7 +161,7 @@ struct StoreKitSubscriptionsTests {
                                           terms: URL(string: "https://example.com/terms"), privacy: URL(string: "https://example.com/privacy"),
                                           manage: { _ in })
         let service = SyncService(server: SyncServiceStub.server, store: try InfluxStore.inMemory(), credentials: InMemoryCredentialStore(),
-                                  http: server, apple: StubAppleSignIn(), transport: nil, selling: selling)
+                                  placeKeys: SyncServiceStub.placeKeys(), http: server, apple: StubAppleSignIn(), transport: nil, selling: selling)
         service.start()
         try await SyncServiceTests.eventually { service.isSignedIn == false }
         await service.signIn()

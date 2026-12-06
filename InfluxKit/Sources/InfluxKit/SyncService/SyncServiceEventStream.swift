@@ -5,13 +5,15 @@ import FoundationNetworking
 
 /// Influx Sync's change stream (`GET /v1/events`), held while the app is on
 /// screen, the way a Sammy account holds its own (ADR 0038). An event
-/// carries no article: `ready`, sent once a connection is subscribed, and
-/// each `feed.changed` start a read of the server's list after the cursor
-/// (`SyncServiceFeeds.read`), which brings whatever changed, in every feed.
-/// A hint that arrives during a read gets one more read after it, however
-/// many arrive. The server doesn't replay, so every connection's `ready`
-/// reads. Comments (keepalives), unknown events and unknown members of an
-/// event's data are ignored.
+/// carries no article and no place. Each `feed.changed` starts a read of
+/// the server's list after the cursor (`SyncServiceFeeds.read`), which
+/// brings whatever changed, in every feed; each `place.changed` starts a
+/// pass over the reader's places (`SyncServicePlaces.sync`); `ready`, sent
+/// once a connection is subscribed, starts both. A hint that arrives during
+/// a read gets one more read of its kind after it, however many arrive. The
+/// server doesn't replay, so every connection's `ready` reads. Comments
+/// (keepalives), unknown events and unknown members of an event's data are
+/// ignored.
 ///
 /// After a connection ends it connects again, after the server's `retry`,
 /// or a back-off of a second doubling to two minutes, jittered, when that
@@ -32,6 +34,12 @@ public actor SyncServiceEventStream {
         case cancelled
     }
 
+    /// What an event calls for.
+    enum Read: Hashable, CaseIterable {
+        case feeds
+        case places
+    }
+
     private enum Close {
         case ended(ready: Bool, retryAfter: TimeInterval?)
         case signedOut
@@ -41,20 +49,23 @@ public actor SyncServiceEventStream {
     private let client: SyncServiceClient
     private let transport: any EventStreamTransport
     private let read: @Sendable () async -> Void
+    private let readPlaces: @Sendable () async -> Void
     private let live: @Sendable (Bool) async -> Void
     private let sleep: @Sendable (Duration) async throws -> Void
     private let jitter: @Sendable () -> Double
     private let now: @Sendable () -> Date
 
     private var retry: TimeInterval?
-    private var reader: Task<Void, Never>?
-    private var again = false
+    private var readers: [Read: Task<Void, Never>] = [:]
+    private var again: Set<Read> = []
 
-    /// `read` reads the server's list (`SyncServiceFeeds.read`); `live`
+    /// `read` reads the server's list (`SyncServiceFeeds.read`) and
+    /// `readPlaces` the reader's places (`SyncServicePlaces.sync`); `live`
     /// says whether the stream is subscribed, for the poll cadence.
     /// `sleep`, `jitter` and `now` are for tests.
     public init(client: SyncServiceClient, transport: any EventStreamTransport,
                 read: @escaping @Sendable () async -> Void,
+                readPlaces: @escaping @Sendable () async -> Void = {},
                 live: @escaping @Sendable (Bool) async -> Void = { _ in },
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
                 jitter: @escaping @Sendable () -> Double = { Double.random(in: 0.9...1.1) },
@@ -62,22 +73,24 @@ public actor SyncServiceEventStream {
         self.client = client
         self.transport = transport
         self.read = read
+        self.readPlaces = readPlaces
         self.live = live
         self.sleep = sleep
         self.jitter = jitter
         self.now = now
     }
 
-    /// A stream whose events read `feeds`.
-    public init(feeds: SyncServiceFeeds, transport: any EventStreamTransport,
+    /// A stream whose events read `feeds`, and `places` when given.
+    public init(feeds: SyncServiceFeeds, places: SyncServicePlaces? = nil, transport: any EventStreamTransport,
                 live: @escaping @Sendable (Bool) async -> Void = { _ in }) {
-        self.init(client: feeds.client, transport: transport, read: { _ = try? await feeds.read() }, live: live)
+        self.init(client: feeds.client, transport: transport, read: { _ = try? await feeds.read() },
+                  readPlaces: { try? await places?.sync() }, live: live)
     }
 
     /// Runs until the session is refused, the server offers no stream, or
     /// the task is cancelled.
     public func run() async -> Ending {
-        defer { reader?.cancel() }
+        defer { readers.values.forEach { $0.cancel() } }
         var attempt = 0
         while !Task.isCancelled {
             var retryAfter: TimeInterval?
@@ -114,10 +127,12 @@ public actor SyncServiceEventStream {
                     if let close = await check(response, request: request, session: session) { return close }
                 case .bytes(let bytes):
                     guard opened else { return .ended(ready: false, retryAfter: nil) }
-                    for event in try parser.push(bytes) where handle(event) {
+                    for event in try parser.push(bytes) {
+                        let reads = handle(event)
+                        guard !reads.isEmpty else { continue }
                         if !ready { await live(true) }
                         ready = true
-                        scheduleRead()
+                        reads.forEach(scheduleRead)
                     }
                 }
             }
@@ -149,49 +164,56 @@ public actor SyncServiceEventStream {
         }
     }
 
-    /// Takes in one thing the stream said; true when it calls for a read.
-    private func handle(_ event: ServerSentEvent) -> Bool {
+    /// Takes in one thing the stream said; what it calls for.
+    private func handle(_ event: ServerSentEvent) -> Set<Read> {
         switch event {
         case .retry(let milliseconds):
             retry = TimeInterval(milliseconds) / 1000
-            return false
+            return []
         case .comment:
-            return false
+            return []
         case .event(let name, let data):
-            return Self.callsForRead(name: name, data: data)
+            return Self.reads(name: name, data: data)
         }
     }
 
-    /// Whether the event `name` with `data` calls for a read: `ready`, or
-    /// a `feed.changed` that names a feed. Anything else is ignored.
-    static func callsForRead(name: String, data: String) -> Bool {
+    /// What the event `name` with `data` calls for: both reads for `ready`,
+    /// the feeds for a `feed.changed` that names a feed, the places for a
+    /// `place.changed`. Anything else is ignored.
+    static func reads(name: String, data: String) -> Set<Read> {
         switch name {
         case SyncServiceEvent.ready:
-            return true
+            return [.feeds, .places]
         case SyncServiceEvent.feedChanged:
             guard let changed = try? SyncServiceCoding.decoder().decode(SyncServiceEvent.FeedChanged.self, from: Data(data.utf8)) else {
-                return false
+                return []
             }
-            return !changed.feed.isEmpty
+            return changed.feed.isEmpty ? [] : [.feeds]
+        case SyncServiceEvent.placeChanged:
+            return [.places]
         default:
-            return false
+            return []
         }
     }
 
-    /// Reads soon: at once, or once more after the read under way.
-    private func scheduleRead() {
-        guard reader == nil else {
-            again = true
+    /// Reads soon: at once, or once more after the read of that kind
+    /// under way.
+    private func scheduleRead(_ kind: Read) {
+        guard readers[kind] == nil else {
+            again.insert(kind)
             return
         }
-        reader = Task { await self.readLoop() }
+        readers[kind] = Task { await self.readLoop(kind) }
     }
 
-    private func readLoop() async {
+    private func readLoop(_ kind: Read) async {
         repeat {
-            again = false
-            await read()
-        } while again && !Task.isCancelled
-        reader = nil
+            again.remove(kind)
+            switch kind {
+            case .feeds: await read()
+            case .places: await readPlaces()
+            }
+        } while again.contains(kind) && !Task.isCancelled
+        readers[kind] = nil
     }
 }

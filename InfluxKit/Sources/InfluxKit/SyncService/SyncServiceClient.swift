@@ -128,6 +128,45 @@ public struct SyncServiceClient: Sendable {
         }
     }
 
+    // MARK: Places
+
+    /// `PUT /v1/places`: saves and deletes sealed places. With `session`,
+    /// the request is that reader's and no other's (`send`).
+    public func putPlaces(_ changes: SealedPlaceChanges, as session: SyncServiceSession? = nil) async throws(SyncServiceError) -> SealedPlaceResult {
+        var request = URLRequest(url: url(SyncServiceContract.Path.places))
+        request.httpMethod = "PUT"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        do {
+            request.httpBody = try SyncServiceCoding.encoder().encode(changes)
+        } catch {
+            throw .badResponse("places")
+        }
+        let data = try await send(request, as: session)
+        do {
+            return try SyncServiceCoding.decoder().decode(SealedPlaceResult.self, from: data)
+        } catch {
+            throw .badResponse("not a place answer")
+        }
+    }
+
+    /// `GET /v1/places?after=<cursor>&limit=<n>`: the places changed after
+    /// `cursor`; from the start without one.
+    public func places(after cursor: String?, limit: Int = SyncServiceContract.PlaceLimit.page,
+                       as session: SyncServiceSession? = nil) async throws(SyncServiceError) -> SealedPlacePage {
+        var query = [URLQueryItem]()
+        if let cursor { query.append(URLQueryItem(name: "after", value: cursor)) }
+        query.append(URLQueryItem(name: "limit", value: String(max(1, limit))))
+        var request = URLRequest(url: url(SyncServiceContract.Path.places, query: query))
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let data = try await send(request, as: session)
+        do {
+            return try SyncServiceCoding.decoder().decode(SealedPlacePage.self, from: data)
+        } catch {
+            throw .badResponse("not a place page")
+        }
+    }
+
     // MARK: The change stream
 
     /// The change stream's request (`GET /v1/events`), with the session it

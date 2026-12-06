@@ -159,6 +159,63 @@ import Testing
         #expect(gate.lifted == .synced)
     }
 
+    // MARK: The places through Influx Sync (ADR 0053)
+
+    /// Each showing reads the places through the server too; once iCloud
+    /// lands, the screen waits for that read.
+    @Test func waitsForTheInfluxSyncReadOfThePlaces() async throws {
+        let gate = gate()
+        let read = Gate()
+        gate.setPlacesRead { await read.wait() }
+        gate.show()
+        gate.syncFinished(.synced)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(await read.reads == 1)
+        #expect(gate.isShowing)
+        await read.open()
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!gate.isShowing)
+        #expect(gate.lifted == .synced)
+    }
+
+    /// A slow server never holds the screen past its own limit.
+    @Test func aSlowInfluxSyncReadWaitsOnlyUntilTheLimit() async throws {
+        let gate = gate(limit: .milliseconds(300))
+        let read = Gate()
+        gate.setPlacesRead { await read.wait() }
+        gate.show()
+        gate.syncFinished(.synced)
+        #expect(gate.isShowing)
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(!gate.isShowing)
+        #expect(gate.lifted == .synced)
+        await read.open()
+    }
+
+    /// Failing or offline, the screen lifts at once, whatever the read.
+    @Test func aFailedSyncDoesntWaitForTheInfluxSyncRead() async {
+        for phase in [SyncStatus.Phase.failed(SyncStatus.offlineMessage), .failed("Sign in to iCloud to sync")] {
+            let gate = gate()
+            let read = Gate()
+            gate.setPlacesRead { await read.wait() }
+            gate.show()
+            gate.syncFinished(phase)
+            #expect(!gate.isShowing)
+            await read.open()
+        }
+    }
+
+    /// Set while the screen is up, as at launch, the read starts at once.
+    @Test func aReadSetWhileShowingStartsNow() async throws {
+        let gate = gate()
+        gate.show()
+        let read = Gate()
+        await read.open()
+        gate.setPlacesRead { await read.wait() }
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(await read.reads == 1)
+    }
+
     @Test func returningFromBackgroundKeepsTheCoverThroughATransientOfflineResponse() throws {
         let sync = Sync(store: try InfluxStore.inMemory(), containerID: "test")
         sync.cameBack(after: .seconds(2), fromBackground: true)
@@ -350,5 +407,24 @@ import Testing
         #expect(M.loop(0.1, 2, delay: 0.3) == 0)
         #expect(SyncingScenes.fall(0.9, from: 0.55, depth: 52) == 52)
         #expect(SyncingScenes.fall(0.5, from: 0.55, depth: 52) == 0)
+    }
+}
+
+/// Holds a read until the test lets it go.
+private actor Gate {
+    private var isOpen = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private(set) var reads = 0
+
+    func wait() async {
+        reads += 1
+        guard !isOpen else { return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    func open() {
+        isOpen = true
+        waiting.forEach { $0.resume() }
+        waiting = []
     }
 }

@@ -14,6 +14,11 @@ enum SyncServiceStub {
     /// in the process.
     static let server = URL(string: "https://sync.example.com")!
 
+    /// The place key in memory, sealed with the system's cipher.
+    static func placeKeys() -> SyncServicePlaceKeys {
+        SyncServicePlaceKeys(store: InMemoryCredentialStore(), cipher: .system)
+    }
+
     /// `-InfluxSyncServiceStub YES`, with the sample timeline, shows the
     /// Influx Sync section against the stand-in, for UI tests.
     static var isRequested: Bool { UserDefaults.standard.bool(forKey: "InfluxSyncServiceStub") }
@@ -162,6 +167,10 @@ final class StubSyncServer: HTTPClient, @unchecked Sendable {
     private var sessions: Set<String> = []
     private var issued = 0
     private var feeds: [String] = []
+    /// The sealed places, by ID: the envelope (nil once deleted) and the
+    /// change number that is its tag and its place in the list.
+    private var places: [String: (sealed: Data?, seq: Int)] = [:]
+    private var placeSeq = 0
     private var _deleted = 0
     private var _requests: [String] = []
     private var required: Bool
@@ -181,6 +190,8 @@ final class StubSyncServer: HTTPClient, @unchecked Sendable {
 
     /// Each request as "METHOD /path", oldest first.
     var requests: [String] { lock.withLock { _requests } }
+    /// The same without the place requests, which run beside the rest.
+    var requestsButPlaces: [String] { requests.filter { !$0.hasSuffix(SyncServiceContract.Path.places) } }
     var deleted: Int { lock.withLock { _deleted } }
     var feedList: [String] { lock.withLock { feeds } }
     /// The signed transactions handed over, oldest first.
@@ -238,7 +249,7 @@ final class StubSyncServer: HTTPClient, @unchecked Sendable {
             }
             // As the server does: the feed routes serve only a reader whose
             // subscription is active, where one is required.
-            if required, !active, [SyncServiceContract.Path.feeds, SyncServiceContract.Path.articles].contains(path) {
+            if required, !active, [SyncServiceContract.Path.feeds, SyncServiceContract.Path.articles, SyncServiceContract.Path.places].contains(path) {
                 return Self.error(403, "subscription_required")
             }
             switch (method, path) {
@@ -263,6 +274,7 @@ final class StubSyncServer: HTTPClient, @unchecked Sendable {
                 }
                 sessions.removeAll()
                 feeds = []
+                places = [:]
                 _deleted += 1
                 return (204, Data())
             case ("PUT", SyncServiceContract.Path.feeds):
@@ -285,10 +297,57 @@ final class StubSyncServer: HTTPClient, @unchecked Sendable {
                 let served = feeds.contains(SyncServiceStub.feed) && after == nil ? [Self.article()] : []
                 let page = InfluxKit.ArticlePage(articles: served, next: served.isEmpty ? (after ?? "seq:0") : "seq:1")
                 return (200, try SyncServiceCoding.encoder().encode(page))
+            case ("PUT", SyncServiceContract.Path.places):
+                let changes = try SyncServiceCoding.decoder().decode(SealedPlaceChanges.self, from: request.httpBody ?? Data())
+                return (200, try SyncServiceCoding.encoder().encode(apply(changes)))
+            case ("GET", SyncServiceContract.Path.places):
+                let after = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?
+                    .first { $0.name == "after" }?.value.flatMap(Int.init) ?? 0
+                let changed = places.filter { $0.value.seq > after }.sorted { $0.value.seq < $1.value.seq }
+                let page = SealedPlacePage(
+                    places: changed.compactMap { id, place in place.sealed.map { SealedPlace(id: id, sealed: $0, tag: String(place.seq)) } },
+                    deleted: changed.filter { $0.value.sealed == nil }.map(\.key),
+                    next: String(changed.last?.value.seq ?? after))
+                return (200, try SyncServiceCoding.encoder().encode(page))
             default:
                 return Self.error(404, "not_found")
             }
         }
     }
+
+    /// Saves and deletes places by the contract's tag rules.
+    private func apply(_ changes: SealedPlaceChanges) -> SealedPlaceResult {
+        var result = SealedPlaceResult()
+        for save in changes.save {
+            let held = places[save.id]
+            if let tag = save.tag {
+                guard let held, let sealed = held.sealed else {
+                    result.unknown.append(save.id)
+                    continue
+                }
+                guard tag == String(held.seq) else {
+                    result.conflicts.append(SealedPlace(id: save.id, sealed: sealed, tag: String(held.seq)))
+                    continue
+                }
+            } else if let held, let sealed = held.sealed {
+                result.conflicts.append(SealedPlace(id: save.id, sealed: sealed, tag: String(held.seq)))
+                continue
+            }
+            placeSeq += 1
+            places[save.id] = (save.sealed, placeSeq)
+            result.saved.append(.init(id: save.id, tag: String(placeSeq)))
+        }
+        for id in changes.delete {
+            if places[id]?.sealed != nil {
+                placeSeq += 1
+                places[id] = (nil, placeSeq)
+            }
+            result.deleted.append(id)
+        }
+        return result
+    }
+
+    /// How many places the stand-in holds, deleted ones left out.
+    var placeCount: Int { lock.withLock { places.values.filter { $0.sealed != nil }.count } }
 }
 #endif

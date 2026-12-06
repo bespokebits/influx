@@ -37,7 +37,7 @@ import InfluxKit
         try await store.save(sources: [feed])
         let server = StubSyncServer()
         let service = SyncService(server: SyncServiceStub.server, store: store, credentials: InMemoryCredentialStore(),
-                                  http: server, apple: apple, transport: nil)
+                                  placeKeys: SyncServiceStub.placeKeys(), http: server, apple: apple, transport: nil)
         service.start()
         let direct = Direct()
         let feeds = Feeds(store: store, isSample: false, syncFeeds: service.feeds, direct: direct)
@@ -80,7 +80,76 @@ import InfluxKit
         #expect(SyncService.keychain(bundleID: nil).service == "dev.bespokebits.influx.sync-service")
     }
 
+    @Test func thePlaceKeyIsTheReadersInBothAppsAndOnEveryDevice() throws {
+        let keys = SyncService.placeKeys(synchronizes: true)
+        let keychain = try #require(keys.store as? KeychainCredentialStore)
+        #expect(keychain.service == "dev.bespokebits.influx.place-key")
+        #expect(keychain.synchronizes)
+        // A build without iCloud keeps it on the device.
+        #expect((SyncService.placeKeys(synchronizes: false).store as? KeychainCredentialStore)?.synchronizes == false)
+    }
+
+    @Test func theSectionSaysThePlaceGoesSealed() {
+        #expect(SyncServiceSection.sees.contains("sealed"))
+        #expect(!SyncServiceSection.sees.contains("Those stay in iCloud"))
+        #expect(SyncServiceSection.deleteMessage.contains("places"))
+    }
+
     // MARK: Against the stand-in
+
+    @Test func signedInThePlaceGoesThroughInfluxSyncAndSignedOutItStops() async throws {
+        let rig = try await Self.rig()
+        await rig.service.signIn()
+        try await Self.eventually { rig.service.isSignedIn == true }
+        _ = try await rig.store.moveReadingPlace(viewID: ReadingPosition.allViewID, to: (Date(), "post:001"))
+        try await Self.eventually { rig.server.placeCount == 1 }
+        #expect(try await rig.store.isSyncServiceCarrierOn())
+
+        await rig.service.signOut()
+        try await Self.eventually { try await !rig.store.isSyncServiceCarrierOn() }
+        // The place stays, for iCloud.
+        #expect(try await rig.store.readingPlace(viewID: ReadingPosition.allViewID)?.mergeKey == "post:001")
+    }
+
+    /// At launch, before `start()` has read the session, the syncing
+    /// screen's read still reaches the server with a kept session.
+    @Test func theLaunchReadOfThePlacesNeedsNoStart() async throws {
+        let store = try InfluxStore.inMemory()
+        let server = StubSyncServer()
+        let service = SyncService(server: SyncServiceStub.server, store: store, credentials: InMemoryCredentialStore(),
+                                  placeKeys: SyncServiceStub.placeKeys(), http: server, apple: StubAppleSignIn(), transport: nil)
+        await service.signIn()
+        let launched = SyncService(server: SyncServiceStub.server, store: store, credentials: InMemoryCredentialStore(),
+                                   placeKeys: SyncServiceStub.placeKeys(), http: server, apple: StubAppleSignIn(), transport: nil)
+        try await launched.sessions.keep(SyncServiceSession(token: "stub-session-1", readerID: "reader-stub"))
+        #expect(launched.isSignedIn == nil)
+        await launched.syncPlaces(within: .seconds(5))
+        #expect(server.requests.contains("GET /v1/places"))
+    }
+
+    @Test func aLapsedReadersPlacesStayHere() async throws {
+        let store = try InfluxStore.inMemory()
+        let server = StubSyncServer(subscription: .lapsed)
+        let service = SyncService(server: SyncServiceStub.server, store: store, credentials: InMemoryCredentialStore(),
+                                  placeKeys: SyncServiceStub.placeKeys(), http: server, apple: StubAppleSignIn(), transport: nil)
+        service.start()
+        await service.signIn()
+        _ = try await store.moveReadingPlace(viewID: ReadingPosition.allViewID, to: (Date(), "post:001"))
+        await service.syncPlaces(within: .seconds(2))
+        // The server refused: nothing went, and the place stays for iCloud.
+        #expect(server.placeCount == 0)
+        #expect(server.requests.contains("GET /v1/places"))
+        #expect(!server.requests.contains("PUT /v1/places"))
+        #expect(try await store.readingPlace(viewID: ReadingPosition.allViewID)?.mergeKey == "post:001")
+    }
+
+    @Test func waitingForAPassEndsAtItsLimit() async {
+        let began = ContinuousClock.now
+        await SyncService.wait(for: Task { try? await Task.sleep(for: .seconds(30)) }, upTo: .milliseconds(50))
+        #expect(ContinuousClock.now - began < .seconds(5))
+        await SyncService.wait(for: Task {}, upTo: .seconds(30))
+        #expect(ContinuousClock.now - began < .seconds(10))
+    }
 
     @Test func signInSwitchOnAServedArticleArrivesSwitchOffSignOut() async throws {
         let rig = try await Self.rig()
@@ -108,7 +177,7 @@ import InfluxKit
         await rig.service.setOn(true)
         await rig.service.signOut()
         try await Self.eventually { rig.service.isSignedIn == false }
-        #expect(rig.server.requests.last == "DELETE /v1/session")
+        #expect(rig.server.requestsButPlaces.last == "DELETE /v1/session")
         // The switch is every device's, so it stays; this device fetches
         // for itself again.
         #expect(rig.service.isOn)
@@ -128,7 +197,7 @@ import InfluxKit
         await rig.feeds.delete(Self.feed)
         await rig.feeds.feedListSent()
         #expect(rig.server.feedList.isEmpty)
-        #expect(rig.server.requests.last == "PUT /v1/feeds")
+        #expect(rig.server.requestsButPlaces.last == "PUT /v1/feeds")
     }
 
     @Test func aFailedSendIsTriedAgainLater() async throws {
@@ -152,10 +221,10 @@ import InfluxKit
         #expect(rig.server.feedList.isEmpty)
 
         // With nothing changed, nothing more is sent.
-        let sent = rig.server.requests.count
+        let sent = rig.server.requestsButPlaces.count
         rig.feeds.sendFeedList()
         await rig.feeds.feedListSent()
-        #expect(rig.server.requests.count == sent)
+        #expect(rig.server.requestsButPlaces.count == sent)
     }
 
     @Test func removingAFeedWhileSignedOutSendsNothing() async throws {
@@ -181,7 +250,7 @@ import InfluxKit
         await rig.service.delete()
         try await Self.eventually { rig.service.isSignedIn == false }
         #expect(rig.server.deleted == 1)
-        #expect(rig.server.requests.last == "DELETE /v1/reader")
+        #expect(rig.server.requestsButPlaces.last == "DELETE /v1/reader")
         #expect(try await !rig.store.isSyncServiceFeedsOn())
         try await Self.eventually { !rig.service.isOn }
         #expect(rig.service.notice == SyncService.deleted)
@@ -191,7 +260,7 @@ import InfluxKit
         let rig = try await Self.rig()
         await rig.service.signIn()
         let refusing = SyncService(server: SyncServiceStub.server, store: rig.store, credentials: InMemoryCredentialStore(),
-                                   http: rig.server, apple: StubAppleSignIn(failure: .cancelled), transport: nil)
+                                   placeKeys: SyncServiceStub.placeKeys(), http: rig.server, apple: StubAppleSignIn(failure: .cancelled), transport: nil)
         // Signed in through the first; the second shares its server, not
         // its keychain, so sign it in by its sessions directly.
         try await refusing.sessions.keep(SyncServiceSession(token: "stub-session-1", readerID: "reader-stub"))
@@ -205,7 +274,7 @@ import InfluxKit
         let rig = try await Self.rig()
         await rig.service.signIn()
         let failing = SyncService(server: SyncServiceStub.server, store: rig.store, credentials: InMemoryCredentialStore(),
-                                  http: rig.server, apple: StubAppleSignIn(failure: .failed), transport: nil)
+                                  placeKeys: SyncServiceStub.placeKeys(), http: rig.server, apple: StubAppleSignIn(failure: .failed), transport: nil)
         try await failing.sessions.keep(SyncServiceSession(token: "stub-session-1", readerID: "reader-stub"))
         await failing.delete()
         #expect(failing.offersDeleteWithoutApple)

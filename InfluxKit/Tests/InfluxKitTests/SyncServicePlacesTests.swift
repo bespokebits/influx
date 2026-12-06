@@ -1,0 +1,432 @@
+import Foundation
+import GRDB
+import Testing
+@testable import InfluxKit
+
+// Places through Influx Sync, the second carrier beside iCloud (ADR 0053):
+// the seal, the carrier's rules against a server that keeps the contract,
+// and two devices on both carriers or on Influx Sync alone.
+
+@Suite struct SyncServicePlaceSealing {
+    @Test func hmacIsRFC4231() {
+        // RFC 4231, test case 1.
+        let mac = HMACSHA256.mac(key: Data(repeating: 0x0b, count: 20), message: Data("Hi There".utf8))
+        #expect(mac.map { String(format: "%02x", $0) }.joined() == "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7")
+    }
+
+    @Test func aPlaceIDIsTheSameOnEveryDeviceAndHidesTheName() {
+        let name = SyncRecord.name(type: .readingPlace, key: "all")
+        let id = SyncServicePlaceKey.test().placeID(for: name)
+        #expect(SyncServiceContract.PlaceLimit.isID(id))
+        #expect(id == SyncServicePlaceKey.test().placeID(for: name))
+        #expect(id != SyncServicePlaceKey.test(8).placeID(for: name))
+        #expect(SyncServicePlaceKey.test().id.count == 16)
+    }
+
+    @Test func aSealedRecordOpensOnlyWithItsKeyAndUnderItsID() throws {
+        let cipher = SyncServicePlaceCipher.fake()
+        let record = SyncRecord(type: .readingPlace, key: "all", payload: Data(#"{"viewID":"all","mergeKey":"post:001"}"#.utf8))
+        let sealed = try SyncServicePlaceSeal.seal(record, key: .test(), cipher: cipher)
+        #expect(try SyncServicePlaceSeal.open(sealed.sealed, id: sealed.id, key: .test(), cipher: cipher) == record)
+        #expect(!String(decoding: sealed.sealed, as: UTF8.self).contains("post:001"))
+
+        #expect(throws: SyncServicePlaceSeal.Failure.otherKey) {
+            try SyncServicePlaceSeal.open(sealed.sealed, id: sealed.id, key: .test(8), cipher: cipher)
+        }
+        let other = SyncServicePlaceKey.test().placeID(for: SyncRecord.name(type: .readingPlace, key: "list:1"))
+        #expect(throws: SyncServicePlaceSeal.Failure.unopenable) {
+            try SyncServicePlaceSeal.open(sealed.sealed, id: other, key: .test(), cipher: cipher)
+        }
+        var damaged = sealed.sealed
+        damaged[damaged.count - 1] ^= 1
+        #expect(throws: SyncServicePlaceSeal.Failure.unopenable) {
+            try SyncServicePlaceSeal.open(damaged, id: sealed.id, key: .test(), cipher: cipher)
+        }
+        #expect(throws: SyncServicePlaceSeal.Failure.unknownForm) {
+            try SyncServicePlaceSeal.open(Data([2]) + sealed.sealed.dropFirst(), id: sealed.id, key: .test(), cipher: cipher)
+        }
+    }
+
+    /// The cipher works under a key made from the reader's key, never
+    /// under the key the IDs are hashed with.
+    @Test func theCipherNeverWorksUnderTheKeyTheHashesUse() throws {
+        let key = SyncServicePlaceKey.test()
+        #expect(key.sealingKey.count == 32)
+        #expect(key.sealingKey != key.secret)
+        #expect(key.sealingKey != SyncServicePlaceKey.test(8).sealingKey)
+
+        // A cipher that hands back the key it was given.
+        let telling = SyncServicePlaceCipher(seal: { _, key, _ in key }, open: { sealed, _, _ in sealed }, randomBytes: { Data(count: $0) })
+        let record = SyncRecord(type: .readingPlace, key: "all", payload: Data("{}".utf8))
+        let sealed = try SyncServicePlaceSeal.seal(record, key: key, cipher: telling)
+        #expect(Data(sealed.sealed.dropFirst(9)) == key.sealingKey)
+    }
+
+    @Test func theFirstDeviceMakesTheKeyAndTheNextFindsIt() throws {
+        let store = InMemoryCredentialStore()
+        let keys = SyncServicePlaceKeys(store: store, cipher: .fake())
+        let made = try keys.key()
+        #expect(made.secret.count == 32)
+        #expect(try SyncServicePlaceKeys(store: store, cipher: .fake()).key() == made)
+    }
+}
+
+/// Two devices of one reader, each with its own store, on one Influx Sync
+/// and either one iCloud or none they share.
+private struct Pair {
+    let clock = SimClock()
+    let placeServer = FakePlaceServer()
+    let mac: SimDevice
+    let phone: SimDevice
+
+    /// With `sharedICloud` false, each device has an iCloud of its own, so
+    /// only Influx Sync carries anything between them.
+    init(sharedICloud: Bool = true, phoneKey: SyncServicePlaceKey = .test()) throws {
+        let iCloud = InMemorySyncServer()
+        mac = try SimDevice("mac", server: iCloud, clock: clock, placeServer: placeServer)
+        phone = try SimDevice("phone", server: sharedICloud ? iCloud : InMemorySyncServer(), clock: clock,
+                              placeServer: placeServer, key: phoneKey)
+    }
+
+    func open(_ minutes: Range<Int>) async throws {
+        try await mac.fetch(minutes)
+        try await phone.fetch(minutes)
+    }
+}
+
+@Suite struct PlacesThroughInfluxSync {
+    @Test func aPlaceReachesTheOtherDeviceWithoutICloud() async throws {
+        let pair = try Pair(sharedICloud: false)
+        try await pair.open(0..<20)
+
+        pair.clock.advance(by: 5)
+        pair.mac.scroll(to: 8)
+        try await pair.mac.pause()
+        try await pair.mac.syncPlaces()
+        try await pair.phone.syncPlaces()
+        #expect(pair.phone.screen.topKey == "post:008")
+        #expect(try await pair.phone.storedPlace()?.mergeKey == "post:008")
+
+        // And back, from the phone.
+        pair.clock.advance(by: 5)
+        pair.phone.scroll(to: 3)
+        try await pair.phone.pause()
+        try await pair.phone.syncPlaces()
+        try await pair.mac.syncPlaces()
+        #expect(pair.mac.screen.topKey == "post:003")
+        #expect(try await pair.mac.storedPlace()?.move == 2)
+        #expect(try await !pair.mac.hasUnsentPlaces())
+        #expect(try await !pair.phone.hasUnsentPlaces())
+
+        // Reading down moves the marker, and it crosses too.
+        pair.clock.advance(by: 5)
+        pair.mac.scroll(to: 12)
+        try await pair.mac.pause()
+        try await pair.mac.syncPlaces()
+        try await pair.phone.syncPlaces()
+        let marker = try await pair.mac.store.lastReadMarker(viewID: SimDevice.viewID)
+        #expect(marker != nil)
+        #expect(try await pair.phone.store.lastReadMarker(viewID: SimDevice.viewID)?.mergeKey == marker?.mergeKey)
+    }
+
+    /// A place changed again while its earlier change still waits is one
+    /// record waiting, as before. The app must hear of it all the same, or
+    /// that change waits until the app is put away.
+    @Test func aRecordChangedAgainWhileItWaitsIsNewsToTheApp() async throws {
+        let pair = try Pair(sharedICloud: false)
+        try await pair.open(0..<20)
+        try await pair.mac.syncPlaces()
+
+        pair.clock.advance(by: 5)
+        pair.mac.scroll(to: 8)
+        try await pair.mac.pause()
+        var waiting = pair.mac.store.observePendingSyncServiceChanges().makeAsyncIterator()
+        let first = try #require(try await waiting.next())
+        #expect(first > 0)
+
+        // The same place moves again before anything was sent.
+        pair.clock.advance(by: 5)
+        pair.mac.scroll(to: 9)
+        try await pair.mac.pause()
+        let second = try #require(try await waiting.next())
+        #expect(second > first)
+
+        // Sent, nothing waits. The number may pass through others on the
+        // way down, as one record after another is taken.
+        try await pair.mac.syncPlaces()
+        #expect(try await !pair.mac.hasUnsentPlaces())
+        while let now = try await waiting.next(), now != 0 {}
+    }
+
+    /// Each device moves before hearing of the other's move. One hears the
+    /// other through Influx Sync first, the other through iCloud first:
+    /// the move that stands is counted once, not once per carrier.
+    @Test func movesMadeApartCountOnceWhicheverCarrierLandsFirst() async throws {
+        let pair = try Pair()
+        try await pair.open(0..<30)
+        pair.clock.advance(by: 5)
+        pair.mac.scroll(to: 8)
+        try await pair.mac.pause()
+        try await pair.mac.sync()
+        try await pair.phone.sync()
+        #expect(try await pair.phone.storedPlace()?.move == 1)
+
+        pair.clock.advance(by: 5)
+        pair.mac.scroll(to: 12)
+        try await pair.mac.pause()
+        pair.clock.advance(by: 1)
+        pair.phone.scroll(to: 15)
+        try await pair.phone.pause()
+        try await pair.mac.syncICloud()
+        try await pair.mac.syncPlaces()
+
+        try await pair.phone.syncPlaces()
+        try await pair.phone.syncICloud()
+        try await pair.mac.syncICloud()
+        try await pair.mac.syncPlaces()
+        // The phone's place stood over the mac's through iCloud, so it
+        // goes out once more; then both are quiet.
+        try await pair.phone.sync()
+        try await pair.mac.sync()
+
+        let mac = try await pair.mac.storedPlace(), phone = try await pair.phone.storedPlace()
+        #expect(mac?.mergeKey == "post:015")
+        #expect(phone?.mergeKey == "post:015")
+        #expect(mac?.move == 3)
+        #expect(phone?.move == 3)
+        #expect(try await !pair.mac.hasUnsent())
+        #expect(try await !pair.phone.hasUnsent())
+        #expect(try await !pair.mac.hasUnsentPlaces())
+        #expect(try await !pair.phone.hasUnsentPlaces())
+    }
+
+    @Test func theServerHoldsNothingItCanRead() async throws {
+        let pair = try Pair(sharedICloud: false)
+        try await pair.open(0..<20)
+        pair.clock.advance(by: 5)
+        pair.mac.scroll(to: 8)
+        try await pair.mac.pause()
+        try await pair.mac.syncPlaces()
+        try await pair.phone.syncPlaces()
+
+        #expect(!pair.placeServer.held.isEmpty)
+        for body in pair.placeServer.bodies {
+            let text = String(decoding: body, as: UTF8.self)
+            #expect(!text.contains("post:"))
+            #expect(!text.contains(SimDevice.viewID))
+            #expect(!text.contains("readingPlace"))
+        }
+    }
+
+    @Test func bothCarriersBringOneChangeOnce() async throws {
+        let pair = try Pair()
+        try await pair.open(0..<20)
+
+        pair.clock.advance(by: 5)
+        pair.mac.scroll(to: 8)
+        try await pair.mac.pause()
+        try await pair.mac.sync()
+        // The phone hears it from Influx Sync first, then iCloud brings
+        // the same place: one move, and nothing to send back on either.
+        try await pair.phone.syncPlaces()
+        #expect(pair.phone.screen.topKey == "post:008")
+        try await pair.phone.syncICloud()
+        let place = try await pair.phone.storedPlace()
+        #expect(place?.mergeKey == "post:008")
+        #expect(place?.move == 1)
+        #expect(try await !pair.phone.hasUnsent())
+        #expect(try await !pair.phone.hasUnsentPlaces())
+
+        // Another pass on each sends nothing more to Influx Sync.
+        let puts = pair.placeServer.puts
+        try await pair.mac.sync()
+        try await pair.phone.sync()
+        #expect(pair.placeServer.puts == puts)
+    }
+
+    @Test func iCloudFirstThenInfluxSyncIsTheSameOneChange() async throws {
+        let pair = try Pair()
+        try await pair.open(0..<20)
+
+        pair.clock.advance(by: 5)
+        pair.mac.scroll(to: 8)
+        try await pair.mac.pause()
+        try await pair.mac.sync()
+        try await pair.phone.syncICloud()
+        try await pair.phone.syncPlaces()
+        let place = try await pair.phone.storedPlace()
+        #expect(place?.mergeKey == "post:008")
+        #expect(place?.move == 1)
+        #expect(try await !pair.phone.hasUnsent())
+    }
+
+    @Test func movesMadeApartSettleOnOnePlace() async throws {
+        let pair = try Pair(sharedICloud: false)
+        try await pair.open(0..<30)
+        pair.clock.advance(by: 5)
+        pair.mac.scroll(to: 8)
+        try await pair.mac.pause()
+        try await pair.mac.syncPlaces()
+        try await pair.phone.syncPlaces()
+
+        // Each moves before hearing of the other's move.
+        pair.clock.advance(by: 5)
+        pair.mac.scroll(to: 12)
+        try await pair.mac.pause()
+        pair.clock.advance(by: 1)
+        pair.phone.scroll(to: 15)
+        try await pair.phone.pause()
+        try await pair.mac.syncPlaces()
+        try await pair.phone.syncPlaces()
+        try await pair.mac.syncPlaces()
+
+        let mac = try await pair.mac.storedPlace(), phone = try await pair.phone.storedPlace()
+        #expect(mac?.mergeKey == phone?.mergeKey)
+        #expect(mac?.move == phone?.move)
+        #expect(try await !pair.mac.hasUnsentPlaces())
+        #expect(try await !pair.phone.hasUnsentPlaces())
+    }
+
+    @Test func aPlaceSealedWithAnotherKeyIsLeftToICloud() async throws {
+        let pair = try Pair(phoneKey: .test(9))
+        try await pair.open(0..<20)
+        pair.clock.advance(by: 5)
+        pair.mac.scroll(to: 8)
+        try await pair.mac.pause()
+        try await pair.mac.syncPlaces()
+
+        // The phone can't open the mac's place: it keeps its own, says so,
+        // and doesn't send the same save over and over.
+        try await pair.phone.syncPlaces()
+        #expect(try await pair.phone.storedPlace()?.mergeKey != "post:008")
+        // Its IDs differ from the mac's, so its own places go under them.
+        let puts = pair.placeServer.puts
+        try await pair.phone.syncPlaces()
+        #expect(pair.placeServer.puts == puts)
+
+        // iCloud still carries it.
+        try await pair.mac.syncICloud()
+        try await pair.phone.syncICloud()
+        #expect(try await pair.phone.storedPlace()?.mergeKey == "post:008")
+    }
+
+    @Test func aDeviceConfirmedByInfluxSyncHasThatPlaceAsItsShared() async throws {
+        let pair = try Pair(sharedICloud: false)
+        try await pair.open(0..<20)
+        pair.clock.advance(by: 5)
+        pair.mac.scroll(to: 8)
+        try await pair.mac.pause()
+        try await pair.mac.syncPlaces()
+        let base = try await pair.mac.store.writer.read { db in try ReadingPlaceBase.fetchOne(db, key: SimDevice.viewID) }
+        #expect(base?.mergeKey == "post:008")
+    }
+
+    @Test func aDeletedViewIsDeletedOnTheServer() async throws {
+        let clock = SimClock()
+        let placeServer = FakePlaceServer()
+        let device = try SimDevice("mac", server: InMemorySyncServer(), clock: clock, placeServer: placeServer)
+        let store = device.store
+        let view = SavedView(id: "view-1", name: "Reading", sourceIDs: [], sortIndex: 0)
+        try await store.save(view: view)
+        _ = try await store.moveReadingPlace(viewID: view.id, to: (simStart, "post:001"), at: simStart)
+        try await device.syncICloud()
+        try await device.syncPlaces()
+        #expect(placeServer.held.count == 1)
+
+        try await store.deleteView(id: view.id)
+        try await device.syncPlaces()
+        #expect(placeServer.held.isEmpty)
+        #expect(try await !device.hasUnsentPlaces())
+    }
+}
+
+@Suite struct SyncServicePlacesCarrier {
+    private static func carrier(_ server: FakePlaceServer, sessions: FakeSyncSessions = FakeSyncSessions(),
+                                store: InfluxStore) -> SyncServicePlaces {
+        SyncServicePlaces(store: store, client: server.client(sessions), keys: .test())
+    }
+
+    @Test func signedOutSendsNothing() async throws {
+        let server = FakePlaceServer()
+        let store = try InfluxStore.inMemory()
+        let places = Self.carrier(server, sessions: FakeSyncSessions(nil), store: store)
+        await #expect(throws: SyncServiceError.signedOut) { try await places.sync() }
+        #expect(server.bodies.isEmpty)
+        #expect(try await !store.isSyncServiceCarrierOn())
+    }
+
+    @Test func aLapsedReaderIsLeftToICloudUntilItIsTimeToAskAgain() async throws {
+        let server = FakePlaceServer()
+        server.lapsed = true
+        let store = try InfluxStore.inMemory()
+        let places = Self.carrier(server, store: store)
+        _ = try await store.moveReadingPlace(viewID: "all", to: (simStart, "post:001"), at: simStart)
+        await #expect(throws: SyncServiceError.refused(status: 403, code: "subscription_required")) { try await places.sync() }
+        #expect(await places.subscription.isLapsed)
+        let requests = server.requests
+        #expect(requests > 0)
+        await #expect(throws: SyncServiceError.refused(status: 403, code: "subscription_required")) { try await places.sync() }
+        #expect(server.requests == requests)
+        // The place stays here, waiting.
+        #expect(try await store.readingPlace(viewID: "all")?.mergeKey == "post:001")
+    }
+
+    @Test func aPlaceTooLargeForTheServerIsLeftToICloud() async throws {
+        let server = FakePlaceServer()
+        let store = try InfluxStore.inMemory()
+        let places = Self.carrier(server, store: store)
+        let long = "post:" + String(repeating: "x", count: SyncServiceContract.PlaceLimit.sealedBytes)
+        _ = try await store.moveReadingPlace(viewID: "long", to: (simStart, long), at: simStart)
+        _ = try await store.moveReadingPlace(viewID: "all", to: (simStart, "post:001"), at: simStart)
+        try await places.sync()
+        // The other place went; the long one left Influx Sync's outbox,
+        // and nothing was refused.
+        #expect(server.held.count == 1)
+        let outgoing = try await store.syncServiceOutgoing()
+        #expect(outgoing.saving.isEmpty && outgoing.deleting.isEmpty)
+        #expect(server.puts == 1)
+        // It is still the place here, and the journal says why it stayed.
+        #expect(try await store.readingPlace(viewID: "long")?.mergeKey == long)
+        #expect(try await store.syncJournal().contains { $0.message.contains("too large for it to iCloud") })
+    }
+
+    @Test func anotherReaderStartsTheCarrierOver() async throws {
+        let server = FakePlaceServer()
+        let store = try InfluxStore.inMemory()
+        let sessions = FakeSyncSessions()
+        let places = Self.carrier(server, sessions: sessions, store: store)
+        _ = try await store.moveReadingPlace(viewID: "all", to: (simStart, "post:001"), at: simStart)
+        try await places.sync()
+        #expect(try await store.syncServiceCarrierCursor() != nil)
+
+        #expect(try await store.startSyncServiceCarrier(server: FakePlaceServer.origin.absoluteString, readerID: "reader-0002",
+                                                        keyID: SyncServicePlaceKey.test().id))
+        #expect(try await store.syncServiceCarrierCursor() == nil)
+        let outgoing = try await store.syncServiceOutgoing()
+        #expect(outgoing.saving.map(\.record.type) == [.readingPlace])
+        #expect(outgoing.saving.first?.systemFields == nil)
+    }
+
+    @Test func signingOutForgetsTheCarrierAndKeepsThePlaces() async throws {
+        let server = FakePlaceServer()
+        let store = try InfluxStore.inMemory()
+        let places = Self.carrier(server, store: store)
+        _ = try await store.moveReadingPlace(viewID: "all", to: (simStart, "post:001"), at: simStart)
+        try await places.sync()
+        try await places.stop()
+        #expect(try await !store.isSyncServiceCarrierOn())
+        #expect(try await store.readingPlace(viewID: "all")?.mergeKey == "post:001")
+        // A change made signed out waits for iCloud alone.
+        _ = try await store.moveReadingPlace(viewID: "all", to: (simStart.addingTimeInterval(60), "post:002"), at: simStart.addingTimeInterval(60))
+        let outgoing = try await store.syncServiceOutgoing()
+        #expect(outgoing.saving.isEmpty)
+    }
+
+    @Test func theStreamReadsPlacesOnlyWhenTheyChange() {
+        #expect(SyncServiceEventStream.reads(name: "ready", data: "{}") == [.feeds, .places])
+        #expect(SyncServiceEventStream.reads(name: "place.changed", data: "{}") == [.places])
+        #expect(SyncServiceEventStream.reads(name: "feed.changed", data: #"{"feed":"https://example.com/feed.xml"}"#) == [.feeds])
+        #expect(SyncServiceEventStream.reads(name: "feed.changed", data: "{}").isEmpty)
+        #expect(SyncServiceEventStream.reads(name: "something.else", data: "{}").isEmpty)
+    }
+}

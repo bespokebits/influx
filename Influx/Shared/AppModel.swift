@@ -91,6 +91,11 @@ final class AppModel {
             }
             gate.show()
         }
+        // The places Influx Sync carries are read on each showing too, and
+        // waited for after iCloud's read, within the screen's own limit.
+        if let syncService {
+            gate.setPlacesRead { [weak syncService] in await syncService?.syncPlaces(within: .seconds(10)) }
+        }
         // A place from another device stuck among this device's newest
         // rows waits for the posts before it, while a fetch can bring them.
         gate.placeLoading = { [weak self] in
@@ -128,6 +133,7 @@ final class AppModel {
         #if DEBUG
         if AppSettings.seedTimeline, SyncServiceStub.isRequested {
             return SyncService(server: SyncServiceStub.server, store: store, credentials: InMemoryCredentialStore(),
+                               placeKeys: SyncServiceStub.placeKeys(),
                                http: StubSyncServer(subscription: SyncServiceStub.subscription),
                                apple: StubAppleSignIn(failure: SyncServiceStub.appleFailure), transport: nil,
                                selling: SyncServiceStub.selling)
@@ -136,8 +142,10 @@ final class AppModel {
         guard !isSample, let server = SyncService.configuredServer else { return nil }
         #if canImport(Security)
         let credentials = SyncService.keychain()
+        let placeKeys = SyncService.placeKeys()
         #else
         let credentials = InMemoryCredentialStore()
+        let placeKeys = SyncServicePlaceKeys(store: InMemoryCredentialStore(), cipher: .system)
         #endif
         // The subscription only where the build names its product too.
         let selling = SyncService.configuredProduct.map { product in
@@ -146,7 +154,7 @@ final class AppModel {
                 _ = await StoreKitSubscriptions.manage(productID: $0)
             }
         }
-        return SyncService(server: server, store: store, credentials: credentials, http: URLSession.shared,
+        return SyncService(server: server, store: store, credentials: credentials, placeKeys: placeKeys, http: URLSession.shared,
                            apple: SystemAppleSignIn(), transport: EventStreamSessionTransport(), selling: selling)
     }
 
@@ -162,10 +170,14 @@ final class AppModel {
 
     /// The app is being put away: saves where the reader is and sends it
     /// to iCloud now, rather than after the pause that follows a scroll,
-    /// so another device opened next finds it (influx-dev #125).
+    /// so another device opened next finds it (influx-dev #125), and
+    /// through Influx Sync beside it.
     func putAway() async {
         await TimelineController.saveAllForLeaving()
+        let service = syncService
+        let places = Task { await service?.syncPlaces(within: .seconds(10)) }
         await sync?.sendWaiting()
+        await places.value
     }
 
     #if canImport(UIKit)

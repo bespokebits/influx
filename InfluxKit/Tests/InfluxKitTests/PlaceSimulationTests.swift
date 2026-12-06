@@ -321,12 +321,17 @@ private struct Simulation {
     var lateArrivals = false
     /// What happened, for a failure's message.
     var log: [String] = []
+    /// Influx Sync, when the first two devices carry places through it
+    /// too; a third stays on iCloud alone, as a device not signed in does.
+    let placeServer: FakePlaceServer?
 
-    init(seed: UInt64, devices count: Int) throws {
+    init(seed: UInt64, devices count: Int, influxSync: Bool = false) throws {
         random = SimRandom(seed: seed)
         let server = InMemorySyncServer()
+        let placeServer = influxSync ? FakePlaceServer() : nil
+        self.placeServer = placeServer
         for index in 0..<count {
-            devices.append(try SimDevice("device \(index)", server: server, clock: clock))
+            devices.append(try SimDevice("device \(index)", server: server, clock: clock, placeServer: index < 2 ? placeServer : nil))
             reached.append(Int.random(in: 8...20, using: &random))
             missing.append(Set((0..<Self.universe).filter { _ in Int.random(in: 0..<10, using: &random) == 0 }))
         }
@@ -363,8 +368,18 @@ private struct Simulation {
                 try await device.fetch(posts(of: index, from: from), belowTheLine: lateArrivals)
                 log.append("\(device.name) fetches up to \(reached[index])")
             case 45..<70:
-                try await device.sync()
-                log.append("\(device.name) syncs, now on \(device.screen.topKey ?? "nothing")")
+                // With two carriers, either can land first, or one alone.
+                switch placeServer == nil || device.places == nil ? 0 : Int.random(in: 0..<3, using: &random) {
+                case 1:
+                    try await device.syncICloud()
+                    log.append("\(device.name) syncs with iCloud, now on \(device.screen.topKey ?? "nothing")")
+                case 2:
+                    try await device.syncPlaces()
+                    log.append("\(device.name) syncs with Influx Sync, now on \(device.screen.topKey ?? "nothing")")
+                default:
+                    try await device.sync()
+                    log.append("\(device.name) syncs, now on \(device.screen.topKey ?? "nothing")")
+                }
             case 70..<76:
                 try await device.putAway(sending: Bool.random(using: &random))
                 log.append("\(device.name) is put away")
@@ -397,6 +412,7 @@ private struct Simulation {
                 try await device.sync()
                 if device.saves.count != saved { busy = true }
                 if try await device.hasUnsent() { busy = true }
+                if try await device.hasUnsentPlaces() { busy = true }
             }
             quiet = busy ? 0 : quiet + 1
         }
@@ -426,12 +442,26 @@ private struct Simulation {
         try await check(seed: seed, lateArrivals: true)
     }
 
-    private func check(seed: Int, lateArrivals: Bool) async throws {
-        var simulation = try Simulation(seed: UInt64(seed), devices: seed % 3 == 0 ? 3 : 2)
+    /// The same with Influx Sync beside iCloud (ADR 0053): the two
+    /// carriers land in any order, and the stores still agree, nothing is
+    /// left to send, and the server stops being written.
+    @Test(arguments: seeds)
+    func devicesOnTwoCarriersEndUpAgreeing(seed: Int) async throws {
+        try await check(seed: seed, lateArrivals: seed % 2 == 0, influxSync: true)
+    }
+
+    private func check(seed: Int, lateArrivals: Bool, influxSync: Bool = false) async throws {
+        var simulation = try Simulation(seed: UInt64(seed), devices: seed % 3 == 0 ? 3 : 2, influxSync: influxSync)
         simulation.lateArrivals = lateArrivals
         try await simulation.run(steps: 60)
         try await simulation.settle()
         let story = simulation.log.suffix(25).joined(separator: "\n")
+
+        if let placeServer = simulation.placeServer {
+            let puts = placeServer.puts
+            for device in simulation.devices { try await device.sync() }
+            #expect(placeServer.puts == puts, "seed \(seed): Influx Sync is still written after settling\n\(story)")
+        }
 
         // Every device's store holds the same place.
         var places: [ReadingPlace?] = []

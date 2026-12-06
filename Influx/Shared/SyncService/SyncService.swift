@@ -5,7 +5,8 @@ import InfluxKit
 
 /// Influx Sync in the app (ADR 0045): this device's session with the
 /// server, signing in with Apple and out again, deleting the reader's data
-/// there, the switch that reads feeds through it, and its change stream.
+/// there, the switch that reads feeds through it, the reader's places
+/// carried through it beside iCloud (ADR 0053), and its change stream.
 ///
 /// It exists only when the build names a server (`InfluxSyncServer` in
 /// Info.plist, from the `INFLUX_SYNC_SERVER` build setting, empty in every
@@ -15,7 +16,8 @@ import InfluxKit
 /// The session lives in this device's keychain only, in a service of this
 /// app's own (`SyncServiceSessionStore`): never in iCloud Keychain, never
 /// in CloudKit, never in a log. Influx and Influx Preview each sign in for
-/// themselves.
+/// themselves. The key places are sealed with is the reader's, in iCloud
+/// Keychain, so every device of the reader, in either app, has the same.
 @MainActor
 @Observable
 final class SyncService {
@@ -69,6 +71,9 @@ final class SyncService {
     /// The reader's feeds read from the server, for each refresh pass
     /// (`Feeds`) and the change stream.
     @ObservationIgnored let feeds: SyncServiceFeeds
+    /// The reader's places through the server, beside iCloud: while this
+    /// device holds a session and the server serves the reader.
+    @ObservationIgnored let places: SyncServicePlaces
     @ObservationIgnored let account: SyncServiceSignIn
     /// The subscription, in a build that names a product; nil otherwise,
     /// and then nothing of it shows or runs.
@@ -90,7 +95,7 @@ final class SyncService {
 
     private static let log = Logger(subsystem: "dev.bespokebits.influx", category: "SyncService")
 
-    init(server: URL, store: InfluxStore, credentials: any CredentialStore, http: any HTTPClient,
+    init(server: URL, store: InfluxStore, credentials: any CredentialStore, placeKeys: SyncServicePlaceKeys, http: any HTTPClient,
          apple: any AppleIDSignIn, transport: (any EventStreamTransport)?, selling: Selling? = nil) {
         self.server = server
         self.store = store
@@ -100,6 +105,8 @@ final class SyncService {
         client = SyncServiceClient(server: server, sessions: sessions, http: http)
         let feeds = SyncServiceFeeds(store: store, client: client)
         self.feeds = feeds
+        // One record of the subscription for both: places go where feeds do.
+        places = SyncServicePlaces(store: store, client: client, keys: placeKeys, subscription: feeds.subscription)
         account = SyncServiceSignIn(client: client, sessions: sessions, store: store, apple: apple)
         // The feeds' own record of the subscription, so a purchase the server
         // takes lets them be served at once.
@@ -162,12 +169,23 @@ final class SyncService {
     static func keychain(bundleID: String? = Bundle.main.bundleIdentifier) -> KeychainCredentialStore {
         KeychainCredentialStore(service: "\(bundleID ?? "dev.bespokebits.influx").sync-service", synchronizes: false)
     }
+
+    /// Where the key places are sealed with is kept: one service for both
+    /// apps, in iCloud Keychain in a build that syncs, so each device of
+    /// the reader finds the key the first one made (ADR 0053).
+    static func placeKeys(synchronizes: Bool = Sync.containerID != nil) -> SyncServicePlaceKeys {
+        SyncServicePlaceKeys(store: KeychainCredentialStore(service: placeKeyService, synchronizes: synchronizes), cipher: .system)
+    }
     #endif
+
+    /// The keychain service of the place key, the same in both apps.
+    static let placeKeyService = "dev.bespokebits.influx.place-key"
 
     // MARK: Running
 
-    /// Watches the switch and the session, and runs the change stream while
-    /// both are on and the app is on screen; in a build that sells the
+    /// Watches the switch and the session, runs the change stream while
+    /// this device holds a session and the app is on screen, and sends the
+    /// reader's places as they change; in a build that sells the
     /// subscription, starts it too. The app calls it after the first
     /// screen. Calling it again does nothing.
     func start() {
@@ -179,6 +197,7 @@ final class SyncService {
                     guard let self else { return }
                     // Only a change from refused to served, not the first answer.
                     let refusedBefore = subscription.subscription.map { !$0.serves } ?? false
+                    let servedBefore = subscription.subscription?.serves == true
                     let approvedBefore = subscription.approvedAndServed
                     subscription = status
                     // A purchase that waited for approval was approved and
@@ -190,6 +209,9 @@ final class SyncService {
                     if refusedBefore, status.subscription?.serves == true {
                         servedAgain?()
                     }
+                    if !servedBefore, status.subscription?.serves == true {
+                        cameIntoService()
+                    }
                 }
             })
             // Off the main actor: the first StoreKit call loads InfluxPurchases.
@@ -199,8 +221,16 @@ final class SyncService {
             do {
                 for try await on in store.observeSyncServiceFeedsOn() {
                     guard let self else { return }
-                    isOn = on
-                    updateStream()
+                    noteSwitch(on)
+                }
+            } catch {}
+        })
+        // A place or marker saved here goes up at once, as iCloud's does.
+        watchers.append(Task { [weak self] in
+            do {
+                for try await waiting in store.observePendingSyncServiceChanges() where waiting > 0 {
+                    guard let self else { return }
+                    syncPlaces()
                 }
             } catch {}
         })
@@ -210,6 +240,10 @@ final class SyncService {
                 let before = isSignedIn
                 isSignedIn = signedIn
                 updateStream()
+                // Signed in, the places go through the server too; signed
+                // out, the carrier forgets what it knew and iCloud alone
+                // carries them.
+                if before != signedIn { signedIn ? syncPlaces() : stopPlaces() }
                 // A sign-in reads the subscription and hands over a purchase
                 // that waited for one; a sign-out forgets it.
                 if before != nil, before != signedIn, let purchases = self.purchases {
@@ -217,6 +251,14 @@ final class SyncService {
                 }
             }
         })
+    }
+
+    /// The server serves this reader now: a stream it refused before runs
+    /// again, and the places waiting here go up (ADR 0053).
+    private func cameIntoService() {
+        streamUnavailable = false
+        updateStream()
+        syncPlaces()
     }
 
     /// The app came on screen or left it: the change stream runs only
@@ -230,13 +272,21 @@ final class SyncService {
         updateStream()
     }
 
+    /// The stream carries places as well as feeds, so it runs whether or
+    /// not the reader reads feeds through the server.
     private var wantsStream: Bool {
-        transport != nil && onScreen && isOn && isSignedIn == true && !streamUnavailable
+        transport != nil && onScreen && isSignedIn == true && !streamUnavailable
     }
 
     private func updateStream() {
         if wantsStream, stream == nil, let transport {
-            let events = SyncServiceEventStream(feeds: feeds, transport: transport)
+            let feeds = feeds, places = places
+            let events = SyncServiceEventStream(
+                client: client, transport: transport,
+                // The feeds only when the switch is on: otherwise the
+                // device fetches them itself.
+                read: { if (try? await feeds.isOn()) == true { _ = try? await feeds.read() } },
+                readPlaces: { try? await places.sync() })
             stream = Task { [weak self] in
                 let ending = await events.run()
                 Self.log.info("change stream ended: \(String(describing: ending), privacy: .public)")
@@ -255,6 +305,56 @@ final class SyncService {
 
     /// Whether the change stream runs now, for tests.
     var isStreaming: Bool { stream != nil }
+
+    /// The switch as it now is. The stream reads the feeds only while it
+    /// is on, so a stream already running when it goes on reads them now,
+    /// as a new stream's `ready` would.
+    private func noteSwitch(_ on: Bool) {
+        let wasOn = isOn
+        isOn = on
+        if on, !wasOn, stream != nil {
+            let feeds = feeds
+            Task { _ = try? await feeds.read() }
+        }
+        updateStream()
+    }
+
+    // MARK: Places
+
+    /// A pass over the reader's places, when this device holds a session.
+    /// One runs at a time; one asked for meanwhile runs after it.
+    func syncPlaces() {
+        guard isSignedIn == true else { return }
+        let places = places
+        Task { try? await places.sync() }
+    }
+
+    private func stopPlaces() {
+        let places = places
+        Task { try? await places.stop() }
+    }
+
+    /// A pass over the reader's places, returning once it has ended or
+    /// `limit` has passed: for when the app is put away, and for the
+    /// "Syncing in Progress" screen, which then has the newest place, from
+    /// the first screen at launch on.
+    func syncPlaces(within limit: Duration) async {
+        // At launch the session isn't read yet (nil): the carrier reads it,
+        // and ends at once without one.
+        guard isSignedIn != false else { return }
+        let places = places
+        await Self.wait(for: Task { try? await places.sync() }, upTo: limit)
+    }
+
+    /// Waits for `task` to end, or `limit`, whichever comes first.
+    nonisolated static func wait(for task: Task<Void, Never>, upTo limit: Duration) async {
+        let once = ResumeOnce()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            once.set(continuation)
+            Task { await task.value; once.resume() }
+            Task { try? await Task.sleep(for: limit); once.resume() }
+        }
+    }
 
     // MARK: What the reader does
 
@@ -320,8 +420,7 @@ final class SyncService {
         defer { working = nil }
         do {
             try await account.setFeeds(on: on)
-            isOn = on
-            updateStream()
+            noteSwitch(on)
         } catch SyncServiceError.signedOut {
             notice = Self.signInFirst
         } catch {
@@ -364,8 +463,7 @@ final class SyncService {
         guard !isOn else { return }
         do {
             try await account.setFeeds(on: true)
-            isOn = true
-            updateStream()
+            noteSwitch(true)
         } catch {
             notice = Self.couldNotSwitch
         }
@@ -433,5 +531,25 @@ final class SyncService {
         case .refused, .serverError, .badResponse:
             return "Influx Sync couldn’t \(action). Try again later."
         }
+    }
+}
+
+/// Resumes a continuation once, whichever of two tasks comes first.
+private final class ResumeOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<Void, Never>?
+    private var done = false
+
+    func set(_ continuation: CheckedContinuation<Void, Never>) {
+        lock.withLock { self.continuation = continuation }
+    }
+
+    func resume() {
+        let resuming: CheckedContinuation<Void, Never>? = lock.withLock {
+            guard !done else { return nil }
+            done = true
+            return continuation
+        }
+        resuming?.resume()
     }
 }
