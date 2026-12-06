@@ -24,7 +24,7 @@ enum Outcome: Int {
 /// for an https callback the app isn't associated with.
 let earliestReaderCancel: Duration = .seconds(1)
 
-private let log = Logger(subsystem: "dev.bespokebits.influx", category: "WebSignIn")
+let log = Logger(subsystem: "dev.bespokebits.influx", category: "WebSignIn")
 
 /// One running sign-in, for the app to cancel.
 @objc(InfluxWebSignInHandle)
@@ -65,8 +65,7 @@ public func influx_web_sign_in_start(
         }
         #if canImport(UIKit)
         // The sheet shows over one of the app's scenes; with none it can't.
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else {
+        guard let scene = signInScene() else {
             log.error("Web sign-in had no scene to show in")
             done(nil, Outcome.couldNotStart.rawValue, nil)
             return nil
@@ -126,24 +125,45 @@ private final class PresentationAnchor: NSObject, ASWebAuthenticationPresentatio
         // The system asks on the main thread.
         MainActor.assumeIsolated {
             #if canImport(UIKit)
-            return scene.keyWindow ?? scene.windows.first ?? UIWindow(windowScene: scene)
+            presentationWindow(in: scene)
             #else
-            // An unattached window can't host the sheet, so fall back to
-            // any window that's on screen.
-            let app = NSApplication.shared
-            guard var window = app.keyWindow ?? app.mainWindow ?? app.windows.first(where: \.isVisible) else {
-                log.error("Web sign-in had no window to show in")
-                return ASPresentationAnchor()
-            }
-            // A window that already has a sheet shows another only after
-            // that one closes, so the sign-in goes on the topmost sheet
-            // (an account screen's, say), or it would wait unseen.
-            while let sheet = window.attachedSheet, sheet.isVisible {
-                window = sheet
-            }
-            log.info("Web sign-in shows on a \(String(describing: type(of: window)), privacy: .public), sheet: \(window.isSheet, privacy: .public)")
-            return window
+            presentationWindow()
             #endif
         }
     }
 }
+
+#if canImport(UIKit)
+/// The window a system sign-in sheet shows over, in the scene it started in.
+@MainActor
+func presentationWindow(in scene: UIWindowScene) -> ASPresentationAnchor {
+    scene.keyWindow ?? scene.windows.first ?? UIWindow(windowScene: scene)
+}
+
+/// The scene a sign-in starts in: the active one, or any.
+@MainActor
+func signInScene() -> UIWindowScene? {
+    let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+    return scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+}
+#else
+/// The window a system sign-in sheet shows over.
+@MainActor
+func presentationWindow() -> ASPresentationAnchor {
+    // An unattached window can't host the sheet, so fall back to
+    // any window that's on screen.
+    let app = NSApplication.shared
+    guard var window = app.keyWindow ?? app.mainWindow ?? app.windows.first(where: \.isVisible) else {
+        log.error("Sign-in had no window to show in")
+        return ASPresentationAnchor()
+    }
+    // A window that already has a sheet shows another only after
+    // that one closes, so the sign-in goes on the topmost sheet
+    // (an account screen's, say), or it would wait unseen.
+    while let sheet = window.attachedSheet, sheet.isVisible {
+        window = sheet
+    }
+    log.info("Sign-in shows on a \(String(describing: type(of: window)), privacy: .public), sheet: \(window.isSheet, privacy: .public)")
+    return window
+}
+#endif

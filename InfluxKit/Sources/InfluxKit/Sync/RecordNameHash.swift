@@ -1,9 +1,10 @@
-/// SHA-256 (FIPS 180-4), for naming sync records and for the link back to
-/// an item (`ItemLink`). InfluxKit builds on Linux, which has no CryptoKit,
-/// and record names are made inside store writes, so the store can't take
-/// the hash as a parameter the way `OAuthCrypto` does. Not for anything
-/// secret: it is only a fixed-length name for a key. Not called SHA256,
-/// which would shadow CryptoKit's in OAuthCrypto.
+/// SHA-256 (FIPS 180-4), for naming sync records, for the link back to
+/// an item (`ItemLink`) and for the hash of an Influx Sync sign-in's nonce
+/// (`SyncServiceNonce`), which Apple is shown anyway. InfluxKit builds on
+/// Linux, which has no CryptoKit, and record names are made inside store
+/// writes, so the store can't take the hash as a parameter the way
+/// `OAuthCrypto` does. Not for anything secret, and not constant-time.
+/// Not called SHA256, which would shadow CryptoKit's in OAuthCrypto.
 enum RecordNameHash {
     private static let k: [UInt32] = [
         0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,

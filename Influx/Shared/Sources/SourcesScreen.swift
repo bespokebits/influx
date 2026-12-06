@@ -17,6 +17,9 @@ struct SourcesScreen: View {
     let requests: SourcesRequests
     /// Bookmarks to Sammy Inbox, for each Sammy account's screen.
     var inbox: SammyInbox? = nil
+    /// Influx Sync, in a build that names its server; nil, and no section,
+    /// otherwise.
+    var syncService: SyncService? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var isAdding = false
     @State private var isAddingMastodon = false
@@ -52,6 +55,9 @@ struct SourcesScreen: View {
                     }
                     .listSectionSeparator(.hidden)
                     .listRowBackground(paper)
+                    if let syncService {
+                        SyncServiceSection(service: syncService)
+                    }
                     Section {
                         feedsHeader
                             .modifier(LabelRow(rule: rule))

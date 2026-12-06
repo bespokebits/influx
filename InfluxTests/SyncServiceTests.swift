@@ -1,0 +1,237 @@
+import Foundation
+import Testing
+import InfluxKit
+@testable import Influx
+
+/// Influx Sync in the app (ADR 0045): absent without a server, and against
+/// the stand-in server, signing in, the switch, a served article arriving
+/// through a refresh pass, signing out and deleting.
+@MainActor
+@Suite struct SyncServiceTests {
+    /// The device's own fetcher in a test: records what it was asked for.
+    final class Direct: Connector, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _fetched: [String] = []
+        var fetched: [String] { lock.withLock { _fetched } }
+
+        func handles(_ source: Source) -> Bool { source.kind == .rss }
+
+        func fetch(_ request: FetchRequest, from source: Source) async throws -> FetchedPage {
+            lock.withLock { _fetched.append(source.id) }
+            return FetchedPage(items: [], newer: Cursor(rawValue: "direct"), older: nil)
+        }
+    }
+
+    static let feed = Source(id: "rss:" + SyncServiceStub.feed, kind: .rss, title: "Example", url: SyncServiceStub.feed, colorIndex: 0)
+
+    struct Rig {
+        let store: InfluxStore
+        let server: StubSyncServer
+        let service: SyncService
+        let direct: Direct
+        let feeds: Feeds
+    }
+
+    static func rig(apple: StubAppleSignIn = StubAppleSignIn()) async throws -> Rig {
+        let store = try InfluxStore.inMemory()
+        try await store.save(sources: [feed])
+        let server = StubSyncServer()
+        let service = SyncService(server: SyncServiceStub.server, store: store, credentials: InMemoryCredentialStore(),
+                                  http: server, apple: apple, transport: nil)
+        service.start()
+        let direct = Direct()
+        let feeds = Feeds(store: store, isSample: false, syncFeeds: service.feeds, direct: direct)
+        try await eventually { service.isSignedIn == false }
+        return Rig(store: store, server: server, service: service, direct: direct, feeds: feeds)
+    }
+
+    /// Polls `condition` until it holds, for at most two seconds.
+    static func eventually(_ condition: () async throws -> Bool) async throws {
+        for _ in 0..<400 {
+            if try await condition() { return }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        Issue.record("timed out")
+    }
+
+    // MARK: Without a server
+
+    @Test func aBuildWithoutAServerHasNoInfluxSync() {
+        // The test host is the Test configuration, whose setting is empty.
+        #expect(SyncService.configuredServer == nil)
+        #expect(SyncService.server(from: nil) == nil)
+        #expect(SyncService.server(from: "") == nil)
+        #expect(SyncService.server(from: "  ") == nil)
+        #expect(SyncService.server(from: "http://sync.example.com") == nil)
+        #expect(SyncService.server(from: "https://Sync.Example.com/any") == URL(string: "https://sync.example.com"))
+    }
+
+    @Test func withoutInfluxSyncEveryPassFetchesItself() async throws {
+        let direct = Direct()
+        let feeds = Feeds(store: try InfluxStore.inMemory(), isSample: false, direct: direct)
+        #expect(await feeds.passConnector() as? Direct === direct)
+    }
+
+    @Test func theSessionIsKeptOnThisDeviceUnderTheAppsOwnService() {
+        let keychain = SyncService.keychain(bundleID: "dev.bespokebits.influx.preview")
+        #expect(keychain.service == "dev.bespokebits.influx.preview.sync-service")
+        // Never iCloud Keychain.
+        #expect(keychain.synchronizes == false)
+        #expect(SyncService.keychain(bundleID: nil).service == "dev.bespokebits.influx.sync-service")
+    }
+
+    // MARK: Against the stand-in
+
+    @Test func signInSwitchOnAServedArticleArrivesSwitchOffSignOut() async throws {
+        let rig = try await Self.rig()
+        await rig.service.signIn()
+        try await Self.eventually { rig.service.isSignedIn == true }
+        #expect(rig.service.notice == nil)
+
+        await rig.service.setOn(true)
+        #expect(rig.service.isOn)
+        #expect(try await rig.store.isSyncServiceFeedsOn())
+
+        // A pass asks for its connector at its start, then fetches as any
+        // pass does.
+        let connector = await rig.feeds.passConnector()
+        #expect(connector is SyncServiceConnector)
+        _ = try await Refresher(store: rig.store).refreshAll([Self.feed], with: connector)
+        #expect(rig.server.feedList == [SyncServiceStub.feed])
+        #expect(try await rig.store.rows().contains { $0.body == "An article Influx Sync served." })
+        #expect(rig.direct.fetched.isEmpty)
+
+        await rig.service.setOn(false)
+        #expect(!rig.service.isOn)
+        #expect(await rig.feeds.passConnector() as? Direct === rig.direct)
+
+        await rig.service.setOn(true)
+        await rig.service.signOut()
+        try await Self.eventually { rig.service.isSignedIn == false }
+        #expect(rig.server.requests.last == "DELETE /v1/session")
+        // The switch is every device's, so it stays; this device fetches
+        // for itself again.
+        #expect(rig.service.isOn)
+        #expect(await rig.feeds.passConnector() as? Direct === rig.direct)
+    }
+
+    @Test func removingTheLastFeedTakesItOffTheServer() async throws {
+        let rig = try await Self.rig()
+        await rig.service.signIn()
+        await rig.service.setOn(true)
+        // A pass sends the list with the feed on it.
+        await rig.feeds.refresh()
+        await rig.feeds.feedListSent()
+        #expect(rig.server.feedList == [SyncServiceStub.feed])
+
+        // No feed is left to fall due, so no pass would send the empty list.
+        await rig.feeds.delete(Self.feed)
+        await rig.feeds.feedListSent()
+        #expect(rig.server.feedList.isEmpty)
+        #expect(rig.server.requests.last == "PUT /v1/feeds")
+    }
+
+    @Test func aFailedSendIsTriedAgainLater() async throws {
+        let rig = try await Self.rig()
+        await rig.service.signIn()
+        await rig.service.setOn(true)
+        await rig.feeds.refresh()
+        await rig.feeds.feedListSent()
+        #expect(rig.server.feedList == [SyncServiceStub.feed])
+
+        // Offline as the last feed goes: the empty list doesn't arrive.
+        rig.server.offline = true
+        await rig.feeds.delete(Self.feed)
+        await rig.feeds.feedListSent()
+        #expect(rig.server.feedList == [SyncServiceStub.feed])
+
+        // Back online, the next launch or return to the screen sends it.
+        rig.server.offline = false
+        rig.feeds.sendFeedList()
+        await rig.feeds.feedListSent()
+        #expect(rig.server.feedList.isEmpty)
+
+        // With nothing changed, nothing more is sent.
+        let sent = rig.server.requests.count
+        rig.feeds.sendFeedList()
+        await rig.feeds.feedListSent()
+        #expect(rig.server.requests.count == sent)
+    }
+
+    @Test func removingAFeedWhileSignedOutSendsNothing() async throws {
+        let rig = try await Self.rig()
+        await rig.feeds.refresh()
+        await rig.feeds.delete(Self.feed)
+        await rig.feeds.feedListSent()
+        #expect(rig.server.requests.isEmpty)
+    }
+
+    @Test func theSwitchWontTurnOnWhileSignedOut() async throws {
+        let rig = try await Self.rig()
+        await rig.service.setOn(true)
+        #expect(!rig.service.isOn)
+        #expect(try await !rig.store.isSyncServiceFeedsOn())
+        #expect(rig.service.notice == SyncService.signInFirst)
+    }
+
+    @Test func deletingSignsOutAndTurnsTheSwitchOff() async throws {
+        let rig = try await Self.rig()
+        await rig.service.signIn()
+        await rig.service.setOn(true)
+        await rig.service.delete()
+        try await Self.eventually { rig.service.isSignedIn == false }
+        #expect(rig.server.deleted == 1)
+        #expect(rig.server.requests.last == "DELETE /v1/reader")
+        #expect(try await !rig.store.isSyncServiceFeedsOn())
+        try await Self.eventually { !rig.service.isOn }
+        #expect(rig.service.notice == SyncService.deleted)
+    }
+
+    @Test func closingTheAppleSheetWhileDeletingDeletesNothing() async throws {
+        let rig = try await Self.rig()
+        await rig.service.signIn()
+        let refusing = SyncService(server: SyncServiceStub.server, store: rig.store, credentials: InMemoryCredentialStore(),
+                                   http: rig.server, apple: StubAppleSignIn(failure: .cancelled), transport: nil)
+        // Signed in through the first; the second shares its server, not
+        // its keychain, so sign it in by its sessions directly.
+        try await refusing.sessions.keep(SyncServiceSession(token: "stub-session-1", readerID: "reader-stub"))
+        await refusing.delete()
+        #expect(rig.server.deleted == 0)
+        #expect(refusing.notice == "Nothing was deleted.")
+        #expect(!refusing.offersDeleteWithoutApple)
+    }
+
+    @Test func whenAppleFailsWhileDeletingTheReaderMayDeleteWithoutIt() async throws {
+        let rig = try await Self.rig()
+        await rig.service.signIn()
+        let failing = SyncService(server: SyncServiceStub.server, store: rig.store, credentials: InMemoryCredentialStore(),
+                                  http: rig.server, apple: StubAppleSignIn(failure: .failed), transport: nil)
+        try await failing.sessions.keep(SyncServiceSession(token: "stub-session-1", readerID: "reader-stub"))
+        await failing.delete()
+        #expect(failing.offersDeleteWithoutApple)
+        #expect(rig.server.deleted == 0)
+        await failing.deleteWithoutApple()
+        #expect(rig.server.deleted == 1)
+        #expect(failing.notice == SyncService.deletedWithoutApple)
+    }
+
+    @Test func noNetworkSaysSo() async throws {
+        let rig = try await Self.rig()
+        rig.server.offline = true
+        await rig.service.signIn()
+        #expect(rig.service.notice == "Couldn’t reach Influx Sync. Check your connection and try again.")
+        #expect(rig.service.isSignedIn == false)
+    }
+
+    // MARK: What the screen says
+
+    @Test func eachFailureSaysWhatHappened() {
+        #expect(SyncService.signInMessage(for: .cancelled) == nil)
+        #expect(SyncService.signInMessage(for: .appleFailed)?.contains("Sign in with Apple didn’t finish") == true)
+        #expect(SyncService.signInMessage(for: .server(.retryLater(nil))) == "Influx Sync can’t sign you in right now. Try again in a few minutes.")
+        #expect(SyncService.signInMessage(for: .server(.retryLater(Date())))?.hasPrefix("Influx Sync can’t sign you in right now. Try again after ") == true)
+        #expect(SyncService.deleteMessage(for: .cancelled) == "Nothing was deleted.")
+        #expect(SyncService.deleteMessage(for: .server(.refused(status: 401, code: "unauthorized")))?.contains("nothing was deleted") == true)
+        #expect(SyncService.deleteMessage(for: .server(.offline))?.hasSuffix("Nothing was deleted.") == true)
+    }
+}

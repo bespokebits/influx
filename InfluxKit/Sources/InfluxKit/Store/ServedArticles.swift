@@ -192,6 +192,17 @@ extension InfluxStore {
         try await setting(Self.syncServiceFeedsSettingKey) == Self.syncServiceFeedsOn
     }
 
+    /// The same, delivered again after each change, from this device or
+    /// another, for the switch on screen.
+    public func observeSyncServiceFeedsOn() -> AsyncValueObservation<Bool> {
+        ValueObservation
+            .tracking { db in
+                try SyncedSetting.fetchOne(db, key: Self.syncServiceFeedsSettingKey)?.value == Self.syncServiceFeedsOn
+            }
+            .removeDuplicates()
+            .values(in: writer)
+    }
+
     /// Puts the reader's feeds on Influx Sync, or takes them off, on every
     /// device. Nothing stored moves either way: a device that reads from
     /// the server files each article under the source a fetch of its own

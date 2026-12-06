@@ -47,6 +47,14 @@ settings:
     # Where an app that shares another's keychain group keeps the sign-ins
     # that must stay its own (Preview, below). Empty everywhere else.
     INFLUX_OWN_CREDENTIAL_SERVICE: ""
+    # Influx Sync's server, as an https origin (ADR 0045). Empty in every
+    # committed file: with it empty the app has no Influx Sync section and
+    # nothing it does changes. A build for a server sets it on the
+    # xcodebuild command line, INFLUX_SYNC_SERVER=https://<host>; in an
+    # .xcconfig, write the slashes as https:/$()/<host>, since // starts a
+    # comment there. Only Release and Preview carry Sign in with Apple, and
+    # the server takes identity tokens for those two apps alone.
+    INFLUX_SYNC_SERVER: ""
   configs:
     Debug:
       INFLUX_BUNDLE_IDENTIFIER: dev.bespokebits.influx.dev
@@ -87,6 +95,11 @@ settings:
       # sign without the iCloud entitlement, so a dev or UI-test run never
       # touches the reader's iCloud data. Sync is off wherever INFLUX_CLOUDKIT_CONTAINER
       # is empty.
+      #
+      # The .icloud entitlements also carry Sign in with Apple, for Influx
+      # Sync: its server takes identity tokens for Influx and Influx Preview
+      # only, so Debug, Test and Perf, under other bundle IDs, carry none,
+      # and their app IDs need no such capability. UI tests use a stand-in.
       #
       # The .icloud entitlements list $(INFLUX_CLOUDKIT_CONTAINER), so one
       # override on the xcodebuild command line points both the entitlement
@@ -199,8 +212,8 @@ targets:
         TARGETED_DEVICE_FAMILY: "1"
         CODE_SIGN_STYLE: Automatic
         # Associated Domains, for the Bluesky sign-in universal link, the
-        # keychain groups in Debug and Release, and iCloud in Release (see
-        # INFLUX_IOS_ENTITLEMENTS above).
+        # keychain groups in Debug and Release, and iCloud and Sign in with
+        # Apple in Release and Preview (see INFLUX_IOS_ENTITLEMENTS above).
         CODE_SIGN_ENTITLEMENTS: Influx/iOS/Influx$(INFLUX_IOS_ENTITLEMENTS).entitlements
         ENABLE_TESTABILITY: YES
     info:
@@ -217,6 +230,8 @@ targets:
         InfluxCloudKitContainer: $(INFLUX_CLOUDKIT_CONTAINER)
         # See INFLUX_OWN_CREDENTIAL_SERVICE above.
         InfluxOwnCredentialService: $(INFLUX_OWN_CREDENTIAL_SERVICE)
+        # Influx Sync's server, empty where there is none (INFLUX_SYNC_SERVER).
+        InfluxSyncServer: $(INFLUX_SYNC_SERVER)
         # The link back to an item (ItemLink): dev.bespokebits.influx://item?ref=…
         # Each build registers its own bundle ID, so only the App Store build
         # takes dev.bespokebits.influx and a dev build never takes its links.
@@ -304,6 +319,8 @@ targets:
         InfluxCloudKitContainer: $(INFLUX_CLOUDKIT_CONTAINER)
         # See INFLUX_OWN_CREDENTIAL_SERVICE above.
         InfluxOwnCredentialService: $(INFLUX_OWN_CREDENTIAL_SERVICE)
+        # Influx Sync's server, empty where there is none (INFLUX_SYNC_SERVER).
+        InfluxSyncServer: $(INFLUX_SYNC_SERVER)
         # The link back to an item; see the iOS target.
         CFBundleURLTypes:
           - CFBundleURLName: $(INFLUX_BUNDLE_IDENTIFIER)

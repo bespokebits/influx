@@ -96,8 +96,9 @@ public struct SyncServiceClient: Sendable {
 
     // MARK: Feeds
 
-    /// `PUT /v1/feeds`: replaces the reader's feed list with `feeds`.
-    public func putFeeds(_ feeds: [String]) async throws(SyncServiceError) {
+    /// `PUT /v1/feeds`: replaces the reader's feed list with `feeds`. With
+    /// `session`, the request is that reader's and no other's (`send`).
+    public func putFeeds(_ feeds: [String], as session: SyncServiceSession? = nil) async throws(SyncServiceError) {
         var request = URLRequest(url: url(SyncServiceContract.Path.feeds))
         request.httpMethod = "PUT"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -106,18 +107,20 @@ public struct SyncServiceClient: Sendable {
         } catch {
             throw .badResponse("feed list")
         }
-        _ = try await send(request)
+        _ = try await send(request, as: session)
     }
 
     /// `GET /v1/articles?after=<cursor>&limit=<n>`: the articles the server
     /// stored after `cursor`, oldest first; from the start without one.
-    public func articles(after cursor: String?, limit: Int = pageLimit) async throws(SyncServiceError) -> ArticlePage {
+    /// With `session`, the request is that reader's and no other's (`send`).
+    public func articles(after cursor: String?, limit: Int = pageLimit,
+                         as session: SyncServiceSession? = nil) async throws(SyncServiceError) -> ArticlePage {
         var query = [URLQueryItem]()
         if let cursor { query.append(URLQueryItem(name: "after", value: cursor)) }
         query.append(URLQueryItem(name: "limit", value: String(max(1, limit))))
         var request = URLRequest(url: url(SyncServiceContract.Path.articles, query: query))
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let data = try await send(request)
+        let data = try await send(request, as: session)
         do {
             return try SyncServiceCoding.decoder().decode(ArticlePage.self, from: data)
         } catch {
@@ -146,19 +149,102 @@ public struct SyncServiceClient: Sendable {
         return ServerAddress.isSameOrigin(url, server) && url.path == sent.path
     }
 
+    // MARK: The reader session
+
+    /// `POST /v1/session`: signs this device in with the result of a Sign
+    /// in with Apple request whose nonce was `nonce`'s hash. The request
+    /// carries no session. The caller keeps what comes back.
+    public func signIn(identityToken: String, nonce: SyncServiceNonce) async throws(SyncServiceError) -> SessionResponse {
+        var request = URLRequest(url: url(SyncServiceContract.Path.session))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        do {
+            request.httpBody = try SyncServiceCoding.encoder().encode(SessionRequest(identityToken: identityToken, nonce: nonce.value))
+        } catch {
+            throw .badResponse("session request")
+        }
+        let (data, response) = try await exchange(request)
+        // No session went with it, so a 401 refuses the token, not a session.
+        try Self.check(response, data: data, now: now())
+        let answer: SessionResponse
+        do {
+            answer = try SyncServiceCoding.decoder().decode(SessionResponse.self, from: data)
+        } catch {
+            throw .badResponse("not a session")
+        }
+        guard !answer.session.isEmpty, !answer.reader.id.isEmpty else { throw .badResponse("an empty session") }
+        return answer
+    }
+
+    /// `DELETE /v1/session`: the server forgets this device's session.
+    public func signOut() async throws(SyncServiceError) {
+        var request = URLRequest(url: url(SyncServiceContract.Path.session))
+        request.httpMethod = "DELETE"
+        _ = try await send(request)
+    }
+
+    /// `DELETE /v1/reader`: the server deletes the reader and everything it
+    /// holds for them, and ends every device's session. `deletion`, from a
+    /// Sign in with Apple result taken just before, lets the server end the
+    /// app's authorization at Apple too.
+    ///
+    /// With `deletion`, a 401 can mean the new result was refused (another
+    /// Apple account, a token used before) while the session still holds,
+    /// and nothing was deleted. So a 401 here throws `.refused(status: 401,
+    /// …)` and leaves the session to the next request, which tells.
+    public func deleteReader(_ deletion: ReaderDeletion?) async throws(SyncServiceError) {
+        var request = URLRequest(url: url(SyncServiceContract.Path.reader))
+        request.httpMethod = "DELETE"
+        if let deletion {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            do {
+                request.httpBody = try SyncServiceCoding.encoder().encode(deletion)
+            } catch {
+                throw .badResponse("reader deletion")
+            }
+        }
+        _ = try await send(request, refusalForgetsSession: deletion == nil)
+    }
+
     // MARK: Sending
 
     /// Sends `request` with the session, refusing redirects, and returns
     /// the body of a 2xx answer. Any other status throws what it means; a
-    /// 401 also tells the session's provider.
-    func send(_ request: URLRequest) async throws(SyncServiceError) -> Data {
+    /// 401 also tells the session's provider, unless `refusalForgetsSession`
+    /// is false, when it throws `.refused(status: 401, …)` instead.
+    ///
+    /// Without `bound`, the request carries the session the device holds
+    /// when it is sent. With it, the request carries that session and no
+    /// other: when the device no longer holds it (it signed out, or in as
+    /// another reader, since the caller read it), nothing is sent and this
+    /// throws `.signedOut`, and a sign-in that lands after that check
+    /// still can't put its token on this request. So work that began as
+    /// one reader never reaches the server as another.
+    func send(_ request: URLRequest, as bound: SyncServiceSession? = nil,
+              refusalForgetsSession: Bool = true) async throws(SyncServiceError) -> Data {
+        guard let session = await sessions.session(), bound == nil || bound == session else { throw .signedOut }
+        var request = request
+        request.setValue("Bearer \(session.token)", forHTTPHeaderField: "Authorization")
+        let (data, response) = try await exchange(request)
+        if response.statusCode == 401 {
+            guard refusalForgetsSession else { throw .refused(status: 401, code: Self.errorCode(in: data)) }
+            await sessions.refused(session)
+            throw .signedOut
+        }
+        try Self.check(response, data: data, now: now())
+        return data
+    }
+
+    /// Sends `request` as it is to the server, refusing redirects, and
+    /// returns the answer whatever its status, once it is sure the answer
+    /// came from the server's own origin at the request's path.
+    private func exchange(_ request: URLRequest) async throws(SyncServiceError) -> (Data, HTTPURLResponse) {
         guard let url = request.url, ServerAddress.isSameOrigin(url, server) else {
             throw .badResponse("not on the server")
         }
-        guard let session = await sessions.session() else { throw .signedOut }
         var request = request
         request.cachePolicy = .reloadIgnoringLocalCacheData
-        request.setValue("Bearer \(session.token)", forHTTPHeaderField: "Authorization")
         request.setValue(RSSConnector.userAgent, forHTTPHeaderField: "User-Agent")
         let data: Data, response: HTTPURLResponse
         do {
@@ -171,16 +257,20 @@ public struct SyncServiceClient: Sendable {
             throw .offline
         }
         guard isFromServer(response, for: request) else { throw .badResponse("answered from another address") }
+        return (data, response)
+    }
+
+    /// What a status other than 2xx means. A 401 is `.signedOut`.
+    private static func check(_ response: HTTPURLResponse, data: Data, now: Date) throws(SyncServiceError) {
         switch response.statusCode {
         case 200..<300:
-            return data
+            return
         case 401:
-            await sessions.refused(session)
             throw .signedOut
         case 429, 503:
-            throw .retryLater(ConnectorError.retryAfter(response, now: now()))
+            throw .retryLater(ConnectorError.retryAfter(response, now: now))
         case 400..<500:
-            throw .refused(status: response.statusCode, code: Self.errorCode(in: data))
+            throw .refused(status: response.statusCode, code: errorCode(in: data))
         case 500..<600:
             throw .serverError(status: response.statusCode)
         default:

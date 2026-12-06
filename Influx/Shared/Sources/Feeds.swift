@@ -24,7 +24,13 @@ final class Feeds {
 
     @ObservationIgnored private let store: InfluxStore
     @ObservationIgnored private let subscriptions: RSSSubscriptions
-    @ObservationIgnored private let connector = RSSConnector()
+    /// What each pass fetches the feeds with when Influx Sync is off: the
+    /// device's own connector (`RSSConnector`), or a stand-in in tests.
+    @ObservationIgnored private let direct: any Connector
+    /// The reader's feeds read from Influx Sync, when this build names a
+    /// server (`SyncService`); nil otherwise, and every pass fetches each
+    /// feed itself.
+    @ObservationIgnored private let syncFeeds: SyncServiceFeeds?
     /// Sample runs show SeedFeed and never fetch on their own; only a feed
     /// the reader adds by hand reaches the network.
     @ObservationIgnored private let isSample: Bool
@@ -36,14 +42,30 @@ final class Feeds {
     @ObservationIgnored private var watching: Task<Void, Never>?
     /// The fetch under way, which overlapping calls join.
     @ObservationIgnored private var pass: Task<Void, Never>?
+    /// The feed list being sent to Influx Sync; each send waits for the one
+    /// before it.
+    @ObservationIgnored private var pushing: Task<Void, Never>?
 
     @ObservationIgnored lazy var articles = ArticleLibrary(store: store)
     @ObservationIgnored private var caching: Task<Void, Never>?
 
-    init(store: InfluxStore, isSample: Bool) {
+    /// `direct` is for tests; the app's own is `RSSConnector`.
+    init(store: InfluxStore, isSample: Bool, syncFeeds: SyncServiceFeeds? = nil, direct: (any Connector)? = nil) {
         self.store = store
         self.isSample = isSample
+        self.syncFeeds = syncFeeds
+        let connector = RSSConnector()
+        self.direct = direct ?? connector
         subscriptions = RSSSubscriptions(store: store, connector: connector)
+    }
+
+    /// The connector for one pass over the feeds, asked for at the pass's
+    /// start: with Influx Sync on, the server for each feed it serves and
+    /// `direct` for the rest; otherwise `direct` (ADR 0045). A switch it
+    /// can't read counts as off.
+    func passConnector() async -> any Connector {
+        guard let syncFeeds else { return direct }
+        return (try? await syncFeeds.feedConnector(direct: direct)) ?? direct
     }
 
     /// Starts watching the store, and refreshing every feed now and then
@@ -64,6 +86,7 @@ final class Feeds {
             } catch {}
         }
         guard !isSample else { return }
+        sendFeedList()
         caching = Task(priority: .utility) { [weak self, store] in
             do {
                 for try await _ in store.observeNewestArticleID() {
@@ -85,8 +108,9 @@ final class Feeds {
         await timer.sleep(until: rssSources)
         let due = timer.begin(rssSources)
         guard !due.isEmpty else { return }
-        let store = store, connector = connector
+        let store = store
         isRefreshing = true
+        let connector = await passConnector()
         let outcomes = (try? await Refresher(store: store).refreshAll(due, with: connector)) ?? [:]
         timer.finish(outcomes, begun: due)
         await pruneNowAndThen()
@@ -112,8 +136,9 @@ final class Feeds {
     }
 
     private func fetchAll() async {
-        let store = store, connector = connector
+        let store = store
         let feeds = ((try? await store.sources()) ?? []).filter { $0.kind == .rss }
+        let connector = await passConnector()
         let outcomes = (try? await Refresher(store: store).refreshAll(feeds, with: connector)) ?? [:]
         timer.record(outcomes)
         await pruneNowAndThen(force: true)
@@ -155,6 +180,28 @@ final class Feeds {
         await reloadSources()
     }
 
+    /// Sends the reader's feed list to Influx Sync when it differs from the
+    /// one last sent, while Influx Sync is on, without waiting for a pass: a
+    /// pass starts only when a feed is due, and none is once the last feed
+    /// is gone, so the server would keep fetching a feed the reader
+    /// removed. Called when the feeds change, at launch and each time the
+    /// app comes on screen, so a send that failed (offline, say) is tried
+    /// again. When nothing changed it costs one store read.
+    func sendFeedList() {
+        guard let syncFeeds, !isSample else { return }
+        let previous = pushing
+        pushing = Task {
+            await previous?.value
+            guard (try? await syncFeeds.isOn()) == true else { return }
+            try? await syncFeeds.pushFeedsIfChanged()
+        }
+    }
+
+    /// Waits for the feed list sends started so far, for tests.
+    func feedListSent() async {
+        await pushing?.value
+    }
+
     private func reloadSources() async {
         setSources((try? await store.sources()) ?? sources)
     }
@@ -167,7 +214,8 @@ final class Feeds {
 
 extension Feeds {
     /// A new or removed feed changes what the timer waits for: a new one
-    /// is fetched at once.
+    /// is fetched at once. With Influx Sync on, it also changes the list
+    /// the server fetches, which is sent at once.
     fileprivate func setSources(_ sources: [Source]) {
         let ids = { (sources: [Source]) in Set(sources.lazy.filter { $0.kind == .rss }.map(\.id)) }
         let changed = ids(sources) != ids(self.sources)
@@ -175,6 +223,7 @@ extension Feeds {
         if changed {
             timer.keep(only: ids(sources))
             timer.wake()
+            sendFeedList()
         }
     }
 }

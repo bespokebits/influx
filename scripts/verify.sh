@@ -65,7 +65,8 @@ rules() {
   python3 scripts/test_sync_watch.py
   python3 scripts/test_device_install_queue.py
   python3 scripts/test_test_mac_install.py
-  node --test scripts/test_xcode_cloud_lane.mjs scripts/test_bluesky_scopes.mjs scripts/test_bluesky_scope_proof.mjs
+  node --test scripts/test_xcode_cloud_lane.mjs scripts/test_bluesky_scopes.mjs scripts/test_bluesky_scope_proof.mjs \
+    scripts/test_app_capabilities.mjs
   python3 scripts/check-publication.py
   python3 scripts/check-swift-pins.py --offline --package InfluxKit --copy Package.resolved
   # The public copy has no sync server.

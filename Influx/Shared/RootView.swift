@@ -158,7 +158,8 @@ struct RootView: View {
             .onChange(of: find.focusRequest) { findFocused = true }
             .onChange(of: jumps.rowsChanged) { find.rowsChanged() }
             .sheet(isPresented: $showsSources) {
-                SourcesScreen(feeds: app.feeds, accounts: app.accounts, requests: app.sourcesRequests, inbox: app.sammyInbox)
+                SourcesScreen(feeds: app.feeds, accounts: app.accounts, requests: app.sourcesRequests, inbox: app.sammyInbox,
+                              syncService: app.syncService)
             }
             .sheet(isPresented: $showsViews) {
                 ViewsScreen(views: app.views, feeds: app.feeds)
@@ -181,6 +182,7 @@ struct RootView: View {
                 app.feeds.start()
                 app.accounts.start()
                 app.sammyInbox.start()
+                app.syncService?.start()
                 // Sources synced from another device are fetched right away.
                 app.sync?.onSourcesChanged = { [app] in
                     Task { await app.feeds.refresh() }

@@ -44,6 +44,10 @@ final class FakeSyncServer: @unchecked Sendable {
     private var _puts: [[String]] = []
     private var _gets: [String?] = []
     private var _failAfterGets: Int?
+    private var _beforeGet: (@Sendable () -> Void)?
+
+    /// Runs when a `GET /v1/articles` has arrived, before its answer.
+    func beforeAnsweringGet(_ action: (@Sendable () -> Void)?) { lock.withLock { _beforeGet = action } }
 
     var puts: [[String]] { lock.withLock { _puts } }
     /// The `after` of each `GET /v1/articles`, nil for none.
@@ -77,6 +81,7 @@ final class FakeSyncServer: @unchecked Sendable {
         case ("GET", SyncServiceContract.Path.articles):
             let after = components.queryItems?.first { $0.name == "after" }?.value
             let limit = components.queryItems?.first { $0.name == "limit" }?.value.flatMap(Int.init) ?? 100
+            lock.withLock { _beforeGet }?()
             return try lock.withLock {
                 _gets.append(after)
                 if let fail = _failAfterGets, _gets.count > fail { return .init(status: 500, text: #"{"error":"server_error"}"#) }
@@ -867,6 +872,33 @@ private func eventually(_ condition: () async throws -> Bool) async throws {
         #expect(Set(rows.map(\.mergeKey)).count == 5)
     }
 
+    /// A read belongs to the reader it began as. When the device has signed
+    /// in as another reader before a page came back, the page isn't kept
+    /// under the first reader's key, and the next read is the new reader's
+    /// own, from the start of its list.
+    @Test func aPageAnsweredAfterAnotherReaderSignedInIsNotKept() async throws {
+        let store = try await Rig.store()
+        let server = FakeSyncServer()
+        server.store(articles(2))
+        let sessions = FakeSyncSessions()
+        let feeds = Rig.feeds(store, server: server, sessions: sessions)
+        // The fake server knows one token, so the other reader has it too.
+        let other = SyncServiceSession(token: FakeSyncSessions.session.token, readerID: "reader-0002")
+        server.beforeAnsweringGet { sessions.set(other) }
+        await #expect(throws: SyncServiceError.signedOut) { try await feeds.read() }
+        // The read that stopped leaves the reader who signed in signed in.
+        #expect(await sessions.session() == other)
+        #expect(server.gets == [nil])
+        #expect(try await store.rows().isEmpty)
+        #expect(try await store.servedCursor(key: SyncServiceFeeds.stateKey(server: FakeSyncServer.origin, readerID: "reader-0001")) == nil)
+
+        server.beforeAnsweringGet(nil)
+        #expect(try await feeds.read() == 2)
+        #expect(server.gets == [nil, nil, "seq:2"])
+        #expect(try await store.servedCursor(key: SyncServiceFeeds.stateKey(server: FakeSyncServer.origin, readerID: "reader-0002")) == "seq:2")
+        #expect(try await store.servedCursor(key: SyncServiceFeeds.stateKey(server: FakeSyncServer.origin, readerID: "reader-0001")) == nil)
+    }
+
     @Test func aDeviceThatNeverSentAListSendsNoEmptyOne() async throws {
         // A new install with the switch from iCloud and no feeds yet.
         let store = try await Rig.store([Rig.social])
@@ -1033,6 +1065,99 @@ extension InfluxStore {
         #expect(direct.fetched.sorted() == notServed.map(\.id).sorted())
         // One read answered the served feeds.
         #expect(server.gets.count == 1)
+    }
+
+    /// A server that holds its answer to the first `PUT` until released,
+    /// and applies each list when it answers.
+    final class HeldFirstPut: HTTPClient, @unchecked Sendable {
+        private let lock = NSLock()
+        private var held: CheckedContinuation<Void, Never>?
+        private var holding = false
+        private var heldOnce = false
+        private var _applied: [[String]] = []
+        private var _sent = 0
+
+        var applied: [[String]] { lock.withLock { _applied } }
+        var isHolding: Bool { lock.withLock { held != nil } }
+        var sent: Int { lock.withLock { _sent } }
+        func release() { lock.withLock { () -> CheckedContinuation<Void, Never>? in defer { held = nil }; return held }?.resume() }
+
+        func sendRefusingRedirects(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+            let list = try SyncServiceCoding.decoder().decode(FeedList.self, from: request.httpBody ?? Data()).feeds
+            let hold = lock.withLock { () -> Bool in
+                _sent += 1
+                defer { heldOnce = true }
+                return !heldOnce
+            }
+            if hold { await withCheckedContinuation { continuation in lock.withLock { held = continuation } } }
+            lock.withLock { _applied.append(list) }
+            return (Data(), HTTPURLResponse(url: request.url!, statusCode: 204, httpVersion: "HTTP/1.1", headerFields: [:])!)
+        }
+
+        func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) { try await sendRefusingRedirects(request) }
+        func send(_ request: URLRequest, upTo limit: Int, at address: [UInt8]) async throws -> (Data, HTTPURLResponse) {
+            try await sendRefusingRedirects(request)
+        }
+        func send(_ request: URLRequest, followingRedirectsOnlyTo allowed: @escaping @Sendable (URL) -> Bool) async throws -> (Data, HTTPURLResponse) {
+            try await sendRefusingRedirects(request)
+        }
+    }
+
+    @Test func aNewerListWaitsForTheOlderToBeAnswered() async throws {
+        let store = try await Rig.store([Rig.feed, Rig.other])
+        try await store.setSyncServiceFeeds(on: true)
+        let http = HeldFirstPut()
+        let client = SyncServiceClient(server: FakeSyncServer.origin, sessions: FakeSyncSessions(), http: http)
+        let feeds = SyncServiceFeeds(store: store, client: client)
+        let first = Task { try await feeds.pushFeedsIfChanged() }
+        try await eventually { http.isHolding }
+        // The reader removes a feed while the first list is on its way.
+        try await store.delete(sourceID: Rig.other.id)
+        let second = Task { try await feeds.pushFeedsIfChanged() }
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(http.sent == 1)
+        http.release()
+        try await first.value
+        try await second.value
+        // The server applied the older list first, so it keeps the newer.
+        #expect(http.applied == [[Rig.feedURL, Rig.otherURL], [Rig.feedURL]])
+    }
+
+    /// A send belongs to the reader it began as: when the device has
+    /// signed in as another reader before the answer came, nothing of it
+    /// is kept under the first reader's key, and the new reader's first
+    /// send is its own.
+    @Test func aSendAnsweredAfterAnotherReaderSignedInKeepsNothing() async throws {
+        let store = try await Rig.store([Rig.feed])
+        try await store.setSyncServiceFeeds(on: true)
+        let http = HeldFirstPut()
+        let sessions = FakeSyncSessions()
+        let feeds = SyncServiceFeeds(store: store, client: SyncServiceClient(server: FakeSyncServer.origin, sessions: sessions, http: http))
+        let first = Task { try await feeds.pushFeedsIfChanged() }
+        try await eventually { http.isHolding }
+        sessions.set(SyncServiceSession(token: "session-9876543210", readerID: "reader-0002"))
+        http.release()
+        await #expect(throws: SyncServiceError.signedOut) { try await first.value }
+        #expect(await sessions.session()?.readerID == "reader-0002")
+        #expect(try await store.pushedFeeds(key: SyncServiceFeeds.stateKey(server: FakeSyncServer.origin, readerID: "reader-0001")) == nil)
+
+        try await feeds.pushFeedsIfChanged()
+        #expect(http.applied == [[Rig.feedURL], [Rig.feedURL]])
+        #expect(try await store.pushedFeeds(key: SyncServiceFeeds.stateKey(server: FakeSyncServer.origin, readerID: "reader-0002"))?.feeds == [Rig.feedURL])
+    }
+
+    @Test func aRequestBegunAsOneReaderIsNeverSentAsAnother() async throws {
+        // An empty list sent as the reader who signed in since would take
+        // every feed of theirs off the server.
+        let http = HeldFirstPut()
+        let sessions = FakeSyncSessions()
+        let client = SyncServiceClient(server: FakeSyncServer.origin, sessions: sessions, http: http)
+        let first = FakeSyncSessions.session
+        sessions.set(SyncServiceSession(token: "session-9876543210", readerID: "reader-0002"))
+        await #expect(throws: SyncServiceError.signedOut) { try await client.putFeeds([], as: first) }
+        await #expect(throws: SyncServiceError.signedOut) { _ = try await client.articles(after: nil, as: first) }
+        #expect(http.sent == 0)
+        #expect(await sessions.session()?.readerID == "reader-0002")
     }
 
     @Test func aFeedPastTheLimitIsFetchedHere() async throws {

@@ -56,7 +56,11 @@ final class AppModel {
     let store: InfluxStore
     /// RSS subscriptions and their refresh loop. Idle on sample runs and
     /// when the library didn't open, so nothing writes to a stand-in store.
-    lazy var feeds = Feeds(store: store, isSample: isSample)
+    lazy var feeds = Feeds(store: store, isSample: isSample, syncFeeds: syncService?.feeds)
+    /// Influx Sync (ADR 0045): only when this build names a server, and
+    /// never on a sample or stand-in store. Nil, the default, changes
+    /// nothing the app does.
+    lazy var syncService: SyncService? = makeSyncService()
     /// Bluesky and Mastodon accounts and their refresh loop, idle in the
     /// same cases as `feeds`.
     lazy var accounts = Accounts(store: store, isSample: isSample)
@@ -111,6 +115,30 @@ final class AppModel {
     func setOnScreen(_ onScreen: Bool) {
         feeds.timer.setOnScreen(onScreen)
         accounts.setOnScreen(onScreen)
+        syncService?.setOnScreen(onScreen)
+        // A feed list send that failed while away is tried again.
+        if onScreen { feeds.sendFeedList() }
+    }
+
+    /// Influx Sync against the server this build names, with this device's
+    /// session in a keychain service of its own that never syncs. A debug
+    /// run of the sample timeline with `-InfluxSyncServiceStub YES` gets a
+    /// stand-in server and Sign in with Apple instead, for UI tests.
+    private func makeSyncService() -> SyncService? {
+        #if DEBUG
+        if AppSettings.seedTimeline, SyncServiceStub.isRequested {
+            return SyncService(server: SyncServiceStub.server, store: store, credentials: InMemoryCredentialStore(),
+                               http: StubSyncServer(), apple: StubAppleSignIn(failure: SyncServiceStub.appleFailure), transport: nil)
+        }
+        #endif
+        guard !isSample, let server = SyncService.configuredServer else { return nil }
+        #if canImport(Security)
+        let credentials = SyncService.keychain()
+        #else
+        let credentials = InMemoryCredentialStore()
+        #endif
+        return SyncService(server: server, store: store, credentials: credentials, http: URLSession.shared,
+                           apple: SystemAppleSignIn(), transport: EventStreamSessionTransport())
     }
 
     #if os(macOS)

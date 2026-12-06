@@ -29,6 +29,9 @@ public actor SyncServiceFeeds {
     private var covered = 0
     private var running: Task<Int, any Error>?
     private var lastRead: Date?
+    /// The latest feed list send. Each send waits for the one before it,
+    /// so a newer list can never reach the server before an older one.
+    private var pushingList: Task<Void, any Error>?
 
     /// `freshFor` is how long a read answers the fetches of the reader's
     /// feeds that follow it; `maxPages` bounds one read.
@@ -121,7 +124,7 @@ public actor SyncServiceFeeds {
     private func readAll() async throws -> Int {
         guard let session = await client.sessions.session() else { throw SyncServiceError.signedOut }
         let key = Self.stateKey(server: client.server, readerID: session.readerID)
-        try await pushFeedsIfChanged(key: key)
+        try await pushFeedsIfChanged(as: session)
         // With no feed here the server serves, nothing served could be
         // filed: the cursor waits for the feeds.
         guard try await !store.servedFeedList().isEmpty else { return 0 }
@@ -130,8 +133,9 @@ public actor SyncServiceFeeds {
         var stored = 0
         for _ in 0..<maxPages {
             try Task.checkCancellation()
-            let page = try await client.articles(after: cursor, limit: pageLimit)
+            let page = try await client.articles(after: cursor, limit: pageLimit, as: session)
             try Task.checkCancellation()
+            try await stillSignedIn(as: session)
             guard let new = try await refresher.recordServed(page, after: cursor, key: key, now: now()) else { break }
             stored += new
             if page.articles.isEmpty || page.next == cursor { break }
@@ -158,18 +162,46 @@ public actor SyncServiceFeeds {
     /// feeds, and an empty list would take every feed off the server. A
     /// list that empties after one was sent goes, as the reader removed
     /// their feeds.
+    ///
+    /// One send runs at a time, whichever path asked for it (a read or a
+    /// change to the feeds): each compares the list as it is when its turn
+    /// comes, so the last list sent is always the newest.
     public func pushFeedsIfChanged() async throws {
         guard let session = await client.sessions.session() else { throw SyncServiceError.signedOut }
-        try await pushFeedsIfChanged(key: Self.stateKey(server: client.server, readerID: session.readerID))
+        try await pushFeedsIfChanged(as: session)
     }
 
-    private func pushFeedsIfChanged(key: String) async throws {
+    private func pushFeedsIfChanged(as session: SyncServiceSession) async throws {
+        let previous = pushingList
+        let push = Task {
+            // A send that failed before this one doesn't stop it.
+            _ = try? await previous?.value
+            try await self.sendFeedsIfChanged(as: session)
+        }
+        pushingList = push
+        try await push.value
+    }
+
+    /// A read and a send belong to the reader whose session they began
+    /// with: their state is kept under that reader's key, and each request
+    /// goes out with that session or not at all (`SyncServiceClient.send`).
+    /// When the device has signed out, or in as another reader, while a
+    /// request was under way, this throws before anything that came back
+    /// is kept. The next read begins with the session held then.
+    private func stillSignedIn(as session: SyncServiceSession) async throws {
+        guard await client.sessions.session()?.readerID == session.readerID else { throw SyncServiceError.signedOut }
+    }
+
+    private func sendFeedsIfChanged(as session: SyncServiceSession) async throws {
+        try await stillSignedIn(as: session)
+        let key = Self.stateKey(server: client.server, readerID: session.readerID)
         let served = try await store.servedFeeds()
         let now = PushedFeeds(feeds: served.addresses, sources: served.sourceIDs.sorted())
         let last = try await store.pushedFeeds(key: key)
         if last?.feeds != now.feeds {
             guard last != nil || !now.feeds.isEmpty else { return }
-            try await client.putFeeds(now.feeds)
+            try await client.putFeeds(now.feeds, as: session)
+            try await stillSignedIn(as: session)
         } else if last?.sources == now.sources {
             return
         }
