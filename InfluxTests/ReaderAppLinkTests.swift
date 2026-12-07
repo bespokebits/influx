@@ -22,3 +22,24 @@ import Testing
         #expect(ReaderAppLink.forPost(sourceID: "rss:https://example.com/feed") == .none)
     }
 }
+
+#if os(macOS)
+import AppKit
+
+/// Open in Web on the Mac opens the default browser, not always Safari.
+@Suite struct ReaderWebBrowser {
+    /// The address asked about names no site, so it finds the app for web
+    /// pages and never an app that claims one site's links.
+    @Test func probeNamesNoSite() {
+        #expect(WebBrowser.probe.scheme == "https")
+        #expect(WebBrowser.probe.host == nil)
+    }
+
+    /// The app found is the one the system opens web pages with.
+    @Test func defaultAppIsTheSystemsWebBrowser() throws {
+        let found = try #require(WebBrowser.defaultApp())
+        let system = try #require(NSWorkspace.shared.urlForApplication(toOpen: URL(string: "https://example.com")!))
+        #expect(found.standardizedFileURL == system.standardizedFileURL)
+    }
+}
+#endif

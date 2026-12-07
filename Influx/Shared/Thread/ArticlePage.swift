@@ -173,14 +173,31 @@ struct ReaderExternalLinks: View {
         #if os(iOS)
         showingSafari = true
         #else
-        if let safari = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.Safari") {
-            NSWorkspace.shared.open([url], withApplicationAt: safari, configuration: NSWorkspace.OpenConfiguration())
+        if let browser = WebBrowser.defaultApp() {
+            NSWorkspace.shared.open([url], withApplicationAt: browser, configuration: NSWorkspace.OpenConfiguration())
         } else {
             NSWorkspace.shared.open(url)
         }
         #endif
     }
 }
+
+#if os(macOS)
+import AppKit
+
+/// The browser a web page opens in on the Mac: the one set as default in
+/// System Settings, named outright so the page opens there and not in an
+/// app that claims its link.
+enum WebBrowser {
+    /// A web address with no host, so it asks for the app that opens web
+    /// pages, which no app's claim on its own links can match.
+    static let probe = URL(string: "https:")!
+
+    static func defaultApp() -> URL? {
+        NSWorkspace.shared.urlForApplication(toOpen: probe)
+    }
+}
+#endif
 
 #if os(iOS)
 import SafariServices
