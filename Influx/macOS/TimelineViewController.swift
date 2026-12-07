@@ -390,6 +390,8 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
             interactions.markRead(row)
             openReader(.article(ArticleDestination(row: row, url: url)))
         case .reader(let destination): openReader(destination)
+        case .arrival(let row):
+            presentSheet(ArrivalSheet(store: app.store, row: row) { [weak self] in self?.closeSheet() })
         }
     }
 

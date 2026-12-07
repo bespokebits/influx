@@ -1093,6 +1093,13 @@ public final class InfluxStore: Sendable {
                 -- Served only when the server's copy placed the row, not
                 -- when it joined a row a fetch here placed (ADR 0045).
                 CASE WHEN i.id = p.itemID THEN i.servedAt END AS servedAt,
+                -- Whether the copy that placed the row is a rich feed's
+                -- repost, whose coming late is expected (#415).
+                EXISTS (
+                    SELECT 1 FROM item placing JOIN source ps ON ps.id = placing.sourceID
+                    WHERE placing.id = p.itemID AND placing.boostedBy IS NOT NULL
+                        AND ps.kind = \(Source.Kind.sammyFeed.rawValue)
+                ) AS placedByRepost,
                 -- A rich post's thread: from any of its rich copies in scope
                 -- that names one, its own first (TimelineRow.threadItemID).
                 CASE
@@ -1140,19 +1147,14 @@ public final class InfluxStore: Sendable {
                     LIMIT 1
                 ) AS boosterAvatar,
                 -- When it was first boosted, never after that copy was
-                -- fetched. A rich feed's repost has no time of its own and is
-                -- dated at the original, so a dated copy's boost comes first
-                -- (#270).
-                COALESCE(
-                    (
-                        SELECT MIN(MIN(sortDate, fetchedAt)) FROM item
-                        WHERE mergeKey = i.mergeKey AND boostedBy IS NOT NULL AND \(inScope)
-                            AND sourceID NOT IN (SELECT id FROM source WHERE kind = \(Source.Kind.sammyFeed.rawValue))
-                    ),
-                    (
-                        SELECT MIN(MIN(sortDate, fetchedAt)) FROM item
-                        WHERE mergeKey = i.mergeKey AND boostedBy IS NOT NULL AND \(inScope)
-                    )
+                -- fetched. A rich feed's repost has no time of its own: it
+                -- is dated at the original, so only a dated copy's boost
+                -- counts (#270), and a row boosted only by rich reposts has
+                -- none (#415).
+                (
+                    SELECT MIN(MIN(sortDate, fetchedAt)) FROM item
+                    WHERE mergeKey = i.mergeKey AND boostedBy IS NOT NULL AND \(inScope)
+                        AND sourceID NOT IN (SELECT id FROM source WHERE kind = \(Source.Kind.sammyFeed.rawValue))
                 ) AS boostedAt,
                 COALESCE(r.isRead, 0) AS isRead,
                 COALESCE(b.isBookmarked, 0) AS articleBookmarked

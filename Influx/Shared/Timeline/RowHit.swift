@@ -21,6 +21,9 @@ enum RowHit {
     /// Anywhere on an article: its page, which also marks it read.
     case article(TimelineRow, URL?)
     case reader(ReaderDestination)
+    /// A row's time when it shows when the row arrived: what this device
+    /// knows about why (#415).
+    case arrival(TimelineRow)
 
     /// `point` is measured from the row's top left. The icons come first,
     /// since their tap targets reach a little past the icons themselves.
@@ -48,12 +51,25 @@ enum RowHit {
         if let frame = geometry.context, row.boostedBy.isEmpty, row.replyToHandle != nil, frame.insetBy(dx: 0, dy: -6).contains(point) {
             return row.hasThread ? .thread(row) : nil
         }
+        // Every received time explains itself, the late colour above all
+        // (#415): the whole time, or its own line when it has one.
+        if let frame = arrivalFrame(row, geometry: geometry), frame.insetBy(dx: -4, dy: -8).contains(point) {
+            return .arrival(row)
+        }
         if geometry.header.insetBy(dx: 0, dy: -6).contains(point) || geometry.avatar.contains(point)
             || geometry.handle?.insetBy(dx: 0, dy: -6).contains(point) == true,
            let profile = RowText.profileURL(row) {
             return .link(profile)
         }
         return opening(row)
+    }
+
+    /// Where a tap opens the explanation of `row`'s received time: the
+    /// received time's own line when it has one, else the header's time.
+    /// Nil for a row that shows no received time.
+    static func arrivalFrame(_ row: TimelineRow, geometry: RowGeometry) -> CGRect? {
+        guard RowText.receivedDate(row) != nil else { return nil }
+        return geometry.later ?? geometry.time
     }
 
     /// What a tap on the rest of `row`, away from its links and icons,
@@ -108,6 +124,9 @@ enum RowHit {
         let images = row.media.filter { $0.kind == .image }
         for (index, image) in images.enumerated() {
             actions.append((images.count == 1 ? "Open image" : "Open image \(index + 1)", .image(image)))
+        }
+        if RowText.receivedDate(row) != nil {
+            actions.append((row.isLate ? "Why is this time late?" : "Why this time?", .arrival(row)))
         }
         if let profile = RowText.profileURL(row) {
             actions.append(("Open \(row.authorName)'s profile", .link(profile)))

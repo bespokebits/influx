@@ -75,6 +75,48 @@ import InfluxKit
         #expect(line == "🚀 \((t0 + 1_200).formatted(clock)) → \(received.formatted(clock))")
     }
 
+    /// A rich feed's repost carries no time of its own (#415). One that
+    /// came in after the reader passed its post shows a rocket with no
+    /// time, then the arrow in the ordinary colour, and a tap on the time
+    /// explains it.
+    @Test func anUndatedRepostShowsARocketAndWhenItCameNotLate() async throws {
+        let store = try await store()
+        try await refresh(store, [post("a", at: t0 + 600, fetched: t0 + 1_810), post("c", at: t0 + 1_800, fetched: t0 + 1_810)], at: t0 + 1_810)
+        let c = try #require(try await store.rows().first { $0.body == "c" })
+        #expect(try await store.moveLastReadMarker(viewID: SavedView.allID, to: (c.sortDate, c.mergeKey)))
+        // The rich feed's first fetch keeps its posts' own times, so it
+        // has one before the repost comes.
+        let first = FetchRequest(direction: .newer, cursor: nil, notBefore: t0 - 7 * 86_400, now: t0 + 1_810)
+        let earlier = Item(sourceID: "rich", remoteID: "z", kind: .post, mergeKey: "social/z", authorName: "Ana",
+                           authorHandle: "@ana@example.social", body: "z", publishedAt: t0 + 100, fetchedAt: t0 + 1_810)
+        _ = try await store.record(FetchedPage(items: [earlier], newer: Cursor(rawValue: "n0"), older: Cursor(rawValue: "o")), for: first, sourceID: "rich")
+        let state = try await store.fetchState(sourceID: "rich")
+        let now = t0 + 2_400
+        let request = FetchRequest(direction: .newer, cursor: state?.newerCursor, notBefore: now.addingTimeInterval(-7 * 86_400), now: now)
+        let repost = boost("r", written: t0 + 1_200, boosted: t0 + 1_200, fetched: now, source: "rich")
+        _ = try await store.record(FetchedPage(items: [repost], newer: Cursor(rawValue: "n"), older: Cursor(rawValue: "o")), for: request, sourceID: "rich")
+        let r = try #require(try await store.rows().first { $0.body == "r" })
+        #expect(r.hasUndatedBoost && !r.isLate)
+        #expect(RowText.boostDate(r) == nil)
+        let text = RowText.time(r, type)
+        #expect(text.string == " · \((t0 + 1_200).formatted(day)) 🚀 → \(now.formatted(clock))")
+        let arrow = (text.string as NSString).range(of: "→")
+        let colour = text.attribute(.foregroundColor, at: arrow.location, effectiveRange: nil) as AnyObject?
+        #expect(colour === Broadsheet.ink2 as AnyObject)
+        #expect(RowText.accessibilityLabel(r).contains("boosted, received \(now.formatted(clock))"))
+        #expect(!RowText.accessibilityLabel(r).contains("late"))
+
+        let environment = RowEnvironment(width: 390, scale: 3, dark: false, typography: type)
+        let geometry = RowLayout.geometry(for: r, in: environment)
+        let frame = try #require(RowHit.arrivalFrame(r, geometry: geometry))
+        guard case .arrival(let tapped) = RowHit.at(CGPoint(x: frame.midX, y: frame.midY), in: r, geometry: geometry, typography: type) else {
+            Issue.record("a tap on the time didn't explain it")
+            return
+        }
+        #expect(tapped.id == r.id)
+        #expect(RowHit.accessibilityActions(for: r).contains { $0.name == "Why this time?" })
+    }
+
     /// One person's boost reaching a rich post's row again from its bridged
     /// copy, under the bridge's ID, is named once.
     @Test func aBoosterSeenInTwoCopiesIsNamedOnce() async throws {

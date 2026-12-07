@@ -352,6 +352,12 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
             interactions.markRead(row)
             openReader(.article(ArticleDestination(row: row, url: url)))
         case .reader(let destination): openReader(destination)
+        case .arrival(let row):
+            let screen = ArrivalSheet(store: app.store, row: row) { [weak self] in self?.dismiss(animated: true) }
+            let host = UIHostingController(rootView: screen)
+            host.modalPresentationStyle = .pageSheet
+            host.sheetPresentationController?.detents = [.medium(), .large()]
+            present(host, animated: true)
         }
     }
 

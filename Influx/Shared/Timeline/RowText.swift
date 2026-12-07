@@ -32,6 +32,10 @@ enum RowText {
     /// 🚀 9:58 PM". A row that arrived late can sit below its own time's
     /// place (ADR 0041): it then shows an arrow and when it arrived on this
     /// device, in the late colour (#261, #282): "Sun 5:11 PM → 5:19 PM".
+    /// A rich feed's repost says nothing of when it was reposted, so one
+    /// that came in later shows a rocket with no time, then the arrow, in
+    /// the ordinary colour (#415): "Sun 10:28 AM 🚀 → 6:50 PM". A tap on
+    /// any of these times says why it shows (`RowHit.arrival`).
     /// `withLater` false leaves the boost and received times out, for a
     /// header too narrow to hold them: they then take a line of their own
     /// (`laterLine`).
@@ -61,18 +65,22 @@ enum RowText {
             text.append(NSAttributedString(string: "🚀 \(laterText(boosted, after: previous))",
                                            attributes: attributes(type.meta, Broadsheet.ink2, singleLine: singleLine)))
             previous = boosted
+        } else if row.hasUndatedBoost {
+            text.append(NSAttributedString(string: "🚀", attributes: attributes(type.meta, Broadsheet.ink2, singleLine: singleLine)))
         }
         if let received {
-            text.append(NSAttributedString(string: "\(boosted == nil ? "" : " ")→ \(laterText(received, after: previous))",
-                                           attributes: attributes(type.meta, Broadsheet.late, singleLine: singleLine)))
+            text.append(NSAttributedString(string: "\(text.length == 0 ? "" : " ")→ \(laterText(received, after: previous))",
+                                           attributes: attributes(type.meta, row.isLate ? Broadsheet.late : Broadsheet.ink2,
+                                                                  singleLine: singleLine)))
         }
         return text
     }
 
     /// When a boosted post was boosted, for one boosted at least a minute
-    /// after it was written; nil for any other row.
+    /// after it was written; nil for any other row, and for a boost with no
+    /// time of its own (`TimelineRow.hasUndatedBoost`).
     static func boostDate(_ row: TimelineRow) -> Date? {
-        guard !row.boostedBy.isEmpty, let boosted = row.boostedAt ?? row.postedAt,
+        guard !row.boostedBy.isEmpty, let boosted = row.boostedAt,
               boosted.timeIntervalSince(shownDate(row)) >= 60 else { return nil }
         return boosted
     }
@@ -91,12 +99,10 @@ enum RowText {
             : later.formatted(.dateTime.weekday(.abbreviated).hour().minute())
     }
 
-    /// The time a row shows: when its post was written, which for a boost
-    /// is the boosted post's own time; or where it sits for a row read
-    /// before that was stored.
+    /// The time a row shows: when its post was written
+    /// (`TimelineRow.shownDate`).
     static func shownDate(_ row: TimelineRow) -> Date {
-        guard let posted = row.postedAt else { return row.sortDate }
-        return row.boostedBy.isEmpty ? posted : min(row.publishedAt, posted)
+        row.shownDate
     }
 
     /// The handle on a line of its own, for when it doesn't fit beside the
@@ -164,7 +170,9 @@ enum RowText {
             times.append("boosted \(laterText(boosted, after: previous))")
             previous = boosted
         }
-        if let received = receivedDate(row) { times.append("received \(laterText(received, after: previous))") }
+        if let received = receivedDate(row) {
+            times.append("\(row.hasUndatedBoost ? "boosted, " : "")received \(laterText(received, after: previous))\(row.isLate ? ", late" : "")")
+        }
         parts.append(times.count == 1 ? times[0] : "Posted " + times.joined(separator: ", "))
         if let viewer = row.viewer {
             let state = [viewer.liked ? "Liked" : nil, viewer.boosted ? "Boosted" : nil, viewer.bookmarked ? "Bookmarked" : nil].compactMap { $0 }

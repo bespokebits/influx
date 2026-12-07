@@ -48,7 +48,9 @@ public struct TimelineRow: Sendable, Hashable, Identifiable {
     /// below the reader's line instead (ADR 0041).
     public var postedAt: Date? = nil
     /// When the post was first boosted, for a row with boosters: the
-    /// earliest boost in scope, never after it was fetched.
+    /// earliest dated boost in scope, never after it was fetched. Nil for a
+    /// row boosted only by rich feeds' reposts, which carry no time of
+    /// their own (`hasUndatedBoost`).
     public var boostedAt: Date? = nil
     /// When the row first arrived on this device: the earliest fetch of
     /// any of its copies, which may not be the copy it is shown from. A
@@ -70,6 +72,9 @@ public struct TimelineRow: Sendable, Hashable, Identifiable {
     /// When Influx Sync first stored the article the row is shown from,
     /// for one the server served (ADR 0045); nil for every other row.
     public var servedAt: Date? = nil
+    /// Whether the copy that placed the row here is a rich feed's repost
+    /// (#415): its arriving after the post is then what a repost does.
+    public var placedByRepost: Bool = false
 }
 
 extension TimelineRow {
@@ -81,6 +86,33 @@ extension TimelineRow {
     /// several copies is shown from its rich copy when it has one, so that
     /// copy's rule holds for it.
     public var keepsOwnBookmark: Bool { Item.keepsOwnBookmark(kind: kind, sourceKind: isRich ? .sammyFeed : nil) }
+}
+
+extension TimelineRow {
+    /// When the row's post was written, the time a row shows first: for a
+    /// boost, the boosted post's own time; where it sits for a row stored
+    /// before that was kept.
+    public var shownDate: Date {
+        guard let postedAt else { return sortDate }
+        return boostedBy.isEmpty ? postedAt : min(publishedAt, postedAt)
+    }
+
+    /// Whether the row is boosted but no boost says when: it came only
+    /// from rich feeds' reposts, which the feed places at the original
+    /// post's time (#415). When it arrived here is then the nearest thing
+    /// to a boost time this device has, and its arriving after the post
+    /// is no sign of trouble.
+    public var hasUndatedBoost: Bool {
+        !boostedBy.isEmpty && boostedAt == nil
+    }
+
+    /// Whether the row's received time shows in the late colour: it
+    /// arrived after its own time (`receivedAt`), and not because an
+    /// undated repost placed it. A post that came late itself stays late
+    /// when such a repost joins it after.
+    public var isLate: Bool {
+        receivedAt != nil && !(hasUndatedBoost && placedByRepost)
+    }
 }
 
 extension TimelineRow {
@@ -275,6 +307,7 @@ extension TimelineRow: FetchableRecord {
         let badge: String? = row["badge"]
         self.badge = badge.flatMap { try? JSONDecoder().decode(Item.Badge.self, from: Data($0.utf8)) }
         servedAt = row["servedAt"]
+        placedByRepost = row["placedByRepost"]
         isRich = kind == .post && sourceKind == .sammyFeed
         threadItemID = isRich ? row["threadItemID"] : nil
         hasThread = kind == .post && (sourceKind?.hasThreads == true || threadItemID != nil)

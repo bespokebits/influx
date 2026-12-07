@@ -47,6 +47,36 @@ import InfluxKit
         #expect(RowText.accessibilityLabel(b).contains("received \(received.formatted(.dateTime.hour().minute()))"))
     }
 
+    /// A tap on a late time explains it (#415), on the header's line or
+    /// on the received time's own line at a large text size; the name
+    /// still opens the profile.
+    @Test func aTapOnALateTimeExplainsIt() async throws {
+        let rows = try await rows()
+        let b = try #require(rows["b"]), a = try #require(rows["a"])
+        #expect(b.isLate)
+        let arrow = (RowText.time(b, type).string as NSString).range(of: "→")
+        let colour = RowText.time(b, type).attribute(.foregroundColor, at: arrow.location, effectiveRange: nil) as AnyObject?
+        #expect(colour === Broadsheet.late as AnyObject)
+        for typography in [type, Typography(scale: 2.5)] {
+            let geometry = RowLayout.geometry(for: b, in: RowEnvironment(width: 390, scale: 3, dark: false, typography: typography))
+            let frame = try #require(RowHit.arrivalFrame(b, geometry: geometry))
+            #expect(frame == (geometry.later ?? geometry.time))
+            guard case .arrival = RowHit.at(CGPoint(x: frame.midX, y: frame.midY), in: b, geometry: geometry, typography: typography) else {
+                Issue.record("a tap on the late time didn't explain it at scale \(typography.scale)")
+                continue
+            }
+            let name = geometry.header
+            guard case .link = RowHit.at(CGPoint(x: name.minX + 2, y: name.midY), in: b, geometry: geometry, typography: typography) else {
+                Issue.record("the name no longer opens the profile")
+                continue
+            }
+        }
+        #expect(RowHit.accessibilityActions(for: b).contains { $0.name == "Why is this time late?" })
+        let geometry = RowLayout.geometry(for: a, in: RowEnvironment(width: 390, scale: 3, dark: false, typography: type))
+        #expect(RowHit.arrivalFrame(a, geometry: geometry) == nil)
+        #expect(!RowHit.accessibilityActions(for: a).contains { $0.name.hasPrefix("Why") })
+    }
+
     @Test func aRowAtItsOwnTimeShowsOneTime() async throws {
         let rows = try await rows()
         for body in ["a", "c"] {
