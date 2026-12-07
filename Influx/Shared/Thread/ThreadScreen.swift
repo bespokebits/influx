@@ -16,8 +16,32 @@ enum ReaderDestination: Hashable {
     case thread(Item)
     /// A post with no thread to open, on its own.
     case post(Item)
+
+    /// The page's name, as its navigation title says it. The Mac's Reader
+    /// panel shows it in its own header, since it has no navigation bar.
+    var title: String {
+        switch self {
+        case .article(let article): article.source
+        case .quote: "Quoted post"
+        case .thread: "Thread"
+        case .post: "Post"
+        }
+    }
+
+    /// Which page this is, apart from anything in it that can change: a
+    /// post fetched again after a like or a refresh is the same page.
+    var identity: String {
+        switch self {
+        case .article(let article): "article:\(article.itemID.map(String.init) ?? "-"):\(article.url?.absoluteString ?? "")"
+        case .quote(let quote): "quote:\(quote.mergeKey)"
+        case .thread(let post): "thread:\(post.mergeKey)"
+        case .post(let post): "post:\(post.mergeKey)"
+        }
+    }
 }
 
+/// The Reader on iOS: a sheet with its own navigation bar. The Mac shows
+/// the same pages in a panel over the timeline (`ReaderPanel`).
 struct ReaderSheet: View {
     let root: ReaderDestination
     let interactions: RowInteractions
@@ -25,8 +49,8 @@ struct ReaderSheet: View {
 
     var body: some View {
         NavigationStack {
-            page(root)
-                .navigationDestination(for: ReaderDestination.self) { page($0) }
+            ReaderPage(destination: root, interactions: interactions)
+                .navigationDestination(for: ReaderDestination.self) { ReaderPage(destination: $0, interactions: interactions) }
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Done", action: close)
@@ -40,8 +64,14 @@ struct ReaderSheet: View {
         .frame(minWidth: 480, idealWidth: 680, minHeight: 520, idealHeight: 720)
         #endif
     }
+}
 
-    @ViewBuilder private func page(_ destination: ReaderDestination) -> some View {
+/// One page of the Reader, wherever it is shown.
+struct ReaderPage: View {
+    let destination: ReaderDestination
+    let interactions: RowInteractions
+
+    var body: some View {
         switch destination {
         case .article(let article): ArticlePage(page: article, library: interactions.articles)
         case .thread(let post): ThreadPage(post: post, interactions: interactions)

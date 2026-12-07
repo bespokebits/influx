@@ -26,6 +26,9 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     private var liveScrolling = false
     /// A link's request that came before the timeline was on screen.
     private var waitingRequest: TimelineItems.Request?
+    /// The Reader panel while it is open, and the constraint it slides by.
+    private(set) var reader: ReaderPanel?
+    private var readerTrailing: NSLayoutConstraint?
 
     init(app: AppModel, viewID: String, jumps: TimelineJumps, items: TimelineItems) {
         self.app = app
@@ -148,6 +151,7 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     /// Stops watching the store and, with diagnostics on, the display link,
     /// which the run loop would otherwise keep alive.
     func tearDown() {
+        closeReader(animated: false)
         jumps.detach(timeline)
         items.detach(self)
         timeline.stop()
@@ -176,12 +180,15 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
             closeSheet()
             if let hit = RowHit.opening(row) { perform(hit) }
         case .reveal(let key):
-            // A sheet from before would hide the row.
+            // A sheet or the Reader panel from before could hide the row.
             closeSheet()
+            closeReader()
             timeline.reveal(key)
         case .notice(let message):
-            // Shown over the timeline, so a sheet from before closes first.
+            // Shown over the timeline, so a sheet or the Reader panel from
+            // before closes first.
             closeSheet()
+            closeReader()
             showNotice(message)
         }
     }
@@ -386,8 +393,72 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
         }
     }
 
-    private func openReader(_ destination: ReaderDestination) {
-        presentSheet(ReaderSheet(root: destination, interactions: interactions) { [weak self] in self?.closeSheet() })
+    /// Opens the Reader panel on `destination`. With the panel already open
+    /// it shows `destination` in place, and the post it already shows
+    /// closes it, like a second click on a selected row.
+    func openReader(_ destination: ReaderDestination) {
+        if let reader {
+            if reader.root.identity == destination.identity { closeReader() } else { reader.show(destination) }
+            return
+        }
+        let panel = ReaderPanel(root: destination, interactions: interactions) { [weak self] in self?.closeReader() }
+        panel.translatesAutoresizingMaskIntoConstraints = false
+        // Over the timeline and its pills, under the notice of a refused action.
+        view.addSubview(panel, positioned: .below, relativeTo: notice)
+        let width = panel.widthAnchor.constraint(equalToConstant: ReaderPanel.width)
+        width.priority = .defaultHigh
+        let trailing = panel.trailingAnchor.constraint(equalTo: view.trailingAnchor)
+        NSLayoutConstraint.activate([
+            panel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
+            panel.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            width,
+            panel.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, multiplier: 0.62),
+            trailing,
+        ])
+        // Start just past the window's trailing edge, then slide in.
+        view.layoutSubtreeIfNeeded()
+        trailing.constant = panel.frame.width + ReaderPanel.shadowReach
+        view.layoutSubtreeIfNeeded()
+        reader = panel
+        readerTrailing = trailing
+        slide(trailing, to: 0, opening: true)
+    }
+
+    /// Slides the Reader panel out and removes it: closing the page closes
+    /// the panel, and no empty panel stays behind.
+    private func closeReader(animated: Bool = true) {
+        guard let panel = reader, let trailing = readerTrailing else { return }
+        reader = nil
+        readerTrailing = nil
+        if let window = view.window, let responder = window.firstResponder as? NSView, responder.isDescendant(of: panel) {
+            window.makeFirstResponder(collectionView)
+        }
+        slide(trailing, to: panel.frame.width + ReaderPanel.shadowReach, opening: false, animated: animated) {
+            panel.removeFromSuperview()
+        }
+    }
+
+    /// Moves the panel by its trailing constraint. Only its place changes,
+    /// never its size or the timeline's, so nothing is laid out again.
+    private func slide(_ trailing: NSLayoutConstraint, to constant: CGFloat, opening: Bool, animated: Bool = true,
+                       completion: (@MainActor () -> Void)? = nil) {
+        let still = !animated || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = still ? 0 : (opening ? 0.3 : 0.24)
+            context.timingFunction = opening
+                ? CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
+                : CAMediaTimingFunction(controlPoints: 0.4, 0, 1, 1)
+            context.allowsImplicitAnimation = true
+            trailing.animator().constant = constant
+        } completionHandler: {
+            completion?()
+        }
+    }
+
+    /// Esc closes the Reader panel when the timeline has the keyboard; the
+    /// panel's Close button takes Esc when it does.
+    override func cancelOperation(_ sender: Any?) {
+        if reader != nil { closeReader() } else { super.cancelOperation(sender) }
     }
 
     /// The row's post in the Reader: with its thread, or on its own.
