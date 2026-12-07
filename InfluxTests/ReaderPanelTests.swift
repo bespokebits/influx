@@ -48,7 +48,8 @@ import Testing
 
 // A window too narrow for the panel grows when the panel opens. Closing the
 // panel gives the window back the size it had before, with its top edge in
-// place; a window the reader resized in between keeps the new size.
+// place. A window the reader resized in between still gets its width back,
+// and keeps the height they gave it.
 @MainActor
 @Test func closingTheMacReaderGivesTheWindowBackItsSize() async throws {
     let (controller, window) = narrowWindow()
@@ -69,20 +70,50 @@ import Testing
 }
 
 @MainActor
-@Test func aWindowResizedWhileTheMacReaderIsOpenKeepsItsNewSize() async throws {
+@Test func aWindowResizedWhileTheMacReaderIsOpenGetsItsWidthBackAndKeepsItsHeight() async throws {
     let (controller, window) = narrowWindow()
     defer { controller.tearDown() }
+    let before = window.frame
     controller.openReader(sampleArticle())
 
-    // The reader drags the window's edge.
+    // The reader drags the window's edge, wider and taller.
     NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: window)
-    window.setContentSize(NSSize(width: 1500, height: 700))
-    let resized = window.frame.size
+    window.setFrame(NSRect(x: before.minX, y: before.maxY - 820, width: 1500, height: 820), display: false)
     let panel = try #require(controller.reader)
     controller.closeReader(animated: false)
     try await waitUntilGone(panel)
 
-    #expect(window.frame.size == resized)
+    #expect(window.frame == NSRect(x: before.minX, y: before.maxY - 820, width: before.width, height: 820))
+}
+
+// The panel's leading edge drags it wider or narrower, between the
+// narrowest a Reader page lays out at and its share of the window, so a
+// drag never pushes the window wider.
+@MainActor
+@Test func draggingTheMacReaderEdgeResizesItInsideTheWindow() throws {
+    let app = AppModel.sample(count: 20)
+    let controller = TimelineViewController(app: app, viewID: "all", jumps: TimelineJumps(), items: TimelineItems())
+    defer { controller.tearDown() }
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1400, height: 900),
+                          styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+    window.contentViewController = controller
+    window.setContentSize(NSSize(width: 1400, height: 900))
+    let frame = window.frame
+    controller.openReader(sampleArticle())
+    let panel = try #require(controller.reader)
+
+    panel.setWidth(600)
+    controller.view.layoutSubtreeIfNeeded()
+    #expect(panel.frame.width == 600)
+
+    panel.setWidth(100)
+    controller.view.layoutSubtreeIfNeeded()
+    #expect(panel.frame.width == ReaderPanel.minWidth)
+
+    panel.setWidth(5000)
+    controller.view.layoutSubtreeIfNeeded()
+    #expect(panel.frame.width == (controller.view.bounds.width * ReaderPanel.maxShare).rounded(.down))
+    #expect(window.frame == frame)
 }
 
 @MainActor

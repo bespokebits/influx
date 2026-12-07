@@ -3,7 +3,8 @@
 // window tied to the main one, and a drag that started on a sheet moved both
 // windows in jumps. The panel is part of the main window, so it moves with
 // it. The timeline under it keeps its width, so opening and closing the
-// panel never lays the rows out again.
+// panel never lays the rows out again. Its leading edge drags to make it
+// wider or narrower, and the width it is left at is the one it opens at next.
 import AppKit
 import SwiftUI
 import InfluxKit
@@ -12,8 +13,30 @@ import InfluxKit
 /// leading edge. `TimelineViewController` places it and slides it in and out.
 @MainActor
 final class ReaderPanel: NSView {
-    /// The width it takes in a wide window; a narrow one gives it less.
+    /// The width it takes in a wide window until the reader drags it to
+    /// another; a narrow window gives it less.
     static let width: CGFloat = 780
+    /// The narrowest a drag of its edge makes it: the narrowest a Reader
+    /// page lays out at.
+    static let minWidth: CGFloat = 480
+    /// The most of the window it takes. A drag stops there, so it never
+    /// pushes the window wider.
+    static let maxShare: CGFloat = 0.62
+    private static let widthKey = "InfluxReaderPanelWidth"
+    /// Unit tests keep nothing, so one test's drag can't reach another.
+    private static var defaults: UserDefaults? { AppSettings.isUnitTestHost ? nil : .standard }
+
+    /// The width it opens at: the last one the reader dragged it to.
+    static var preferredWidth: CGFloat {
+        get {
+            let stored = defaults?.double(forKey: widthKey) ?? 0
+            return stored > 0 ? max(minWidth, CGFloat(stored)) : width
+        }
+        set { defaults?.set(Double(newValue), forKey: widthKey) }
+    }
+
+    /// The constraint that holds its width, set by whoever places it.
+    var widthConstraint: NSLayoutConstraint?
     /// How far past its leading edge the shadow reaches, so a closed panel
     /// can be moved wholly out of sight.
     static let shadowReach: CGFloat = 40
@@ -39,6 +62,19 @@ final class ReaderPanel: NSView {
             hosting.topAnchor.constraint(equalTo: topAnchor),
             hosting.bottomAnchor.constraint(equalTo: bottomAnchor),
         ])
+        let handle = ReaderPanelEdge { [weak self] in self?.frame.width ?? 0 } resize: { [weak self] in
+            self?.setWidth($0)
+        } end: { [weak self] in
+            if let self, let width = widthConstraint?.constant { Self.preferredWidth = width }
+        }
+        handle.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(handle)
+        NSLayoutConstraint.activate([
+            handle.leadingAnchor.constraint(equalTo: leadingAnchor),
+            handle.widthAnchor.constraint(equalToConstant: ReaderPanelEdge.width),
+            handle.topAnchor.constraint(equalTo: topAnchor),
+            handle.bottomAnchor.constraint(equalTo: bottomAnchor),
+        ])
         wantsLayer = true
         let edge = NSShadow()
         edge.shadowColor = NSColor.black.withAlphaComponent(0.3)
@@ -50,9 +86,58 @@ final class ReaderPanel: NSView {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
+    /// Sets its width, kept between `minWidth` and `maxShare` of the view
+    /// it is in, so a drag never pushes the window wider.
+    func setWidth(_ proposed: CGFloat) {
+        guard let widthConstraint, let container = superview else { return }
+        let most = max(Self.minWidth, (container.bounds.width * Self.maxShare).rounded(.down))
+        widthConstraint.constant = min(max(proposed.rounded(), Self.minWidth), most)
+    }
+
     /// Shows another post or article in the open panel, from its first page.
     func show(_ root: ReaderDestination) {
         state.root = root
+    }
+}
+
+/// The strip along the panel's leading edge that drags it wider or
+/// narrower, with the left-right resize pointer over it.
+@MainActor
+private final class ReaderPanelEdge: NSView {
+    static let width: CGFloat = 8
+    private let current: () -> CGFloat
+    private let resize: (CGFloat) -> Void
+    private let end: () -> Void
+    private var start: (x: CGFloat, width: CGFloat)?
+
+    init(current: @escaping () -> CGFloat, resize: @escaping (CGFloat) -> Void, end: @escaping () -> Void) {
+        self.current = current
+        self.resize = resize
+        self.end = end
+        super.init(frame: .zero)
+        setAccessibilityElement(false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func resetCursorRects() {
+        addCursorRect(bounds, cursor: .resizeLeftRight)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        start = (event.locationInWindow.x, current())
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start else { return }
+        // The panel's trailing edge stays put, so a drag to the left widens it.
+        resize(start.width + start.x - event.locationInWindow.x)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard start != nil else { return }
+        start = nil
+        end()
     }
 }
 

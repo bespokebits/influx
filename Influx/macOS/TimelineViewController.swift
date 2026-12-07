@@ -31,9 +31,10 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     private var readerTrailing: NSLayoutConstraint?
     /// The window's size before the Reader panel opened. A window too narrow
     /// for the panel grows when it opens; closing the panel gives the window
-    /// back this size, unless the reader resized it, or took it full screen,
-    /// in between.
+    /// back this width, and this height too unless the reader resized the
+    /// window in between. Full screen leaves the window as it is.
     private(set) var sizeBeforeReader: NSSize?
+    private var windowResizedWithReader = false
     private var sizeWatch: [any NSObjectProtocol] = []
 
     init(app: AppModel, viewID: String, jumps: TimelineJumps, items: TimelineItems) {
@@ -416,8 +417,9 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
         panel.translatesAutoresizingMaskIntoConstraints = false
         // Over the timeline and its pills, under the notice of a refused action.
         view.addSubview(panel, positioned: .below, relativeTo: notice)
-        let width = panel.widthAnchor.constraint(equalToConstant: ReaderPanel.width)
+        let width = panel.widthAnchor.constraint(equalToConstant: ReaderPanel.preferredWidth)
         width.priority = .defaultHigh
+        panel.widthConstraint = width
         let trailing = panel.trailingAnchor.constraint(equalTo: view.trailingAnchor)
         NSLayoutConstraint.activate([
             panel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
@@ -451,39 +453,49 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     }
 
     /// Notes the window's size as the Reader panel opens, and watches for the
-    /// reader resizing the window, or taking it full screen, while it is open.
-    /// A panel opened while the last one is still sliding out keeps the size
-    /// from before the first.
+    /// reader resizing the window, or taking it full screen, while it is
+    /// open. A panel opened while the last one is still sliding out keeps the
+    /// size from before the first.
     private func rememberWindowSize() {
         guard sizeBeforeReader == nil, let window = view.window,
               !window.styleMask.contains(.fullScreen) else { return }
         sizeBeforeReader = window.frame.size
+        windowResizedWithReader = false
         let center = NotificationCenter.default
-        sizeWatch = [NSWindow.willStartLiveResizeNotification, NSWindow.willEnterFullScreenNotification].map { name in
-            center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+        sizeWatch = [
+            center.addObserver(forName: NSWindow.willStartLiveResizeNotification, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.windowResizedWithReader = true }
+            },
+            // Full screen keeps its own size, and the window comes out of it
+            // at the size it went in at: leave it alone.
+            center.addObserver(forName: NSWindow.willEnterFullScreenNotification, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.forgetWindowSize() }
-            }
-        }
+            },
+        ]
     }
 
     private func forgetWindowSize() {
         sizeBeforeReader = nil
+        windowResizedWithReader = false
         sizeWatch.forEach { NotificationCenter.default.removeObserver($0) }
         sizeWatch = []
     }
 
-    /// Once the panel is gone, gives the window back its size from before
-    /// the panel opened, keeping its top edge where it is. Nothing changes
-    /// when the window never grew, when the reader resized it in between,
-    /// or when it is full screen.
+    /// Once the panel is gone, gives the window back its width from before
+    /// the panel opened, keeping its top-left corner where it is. Its height
+    /// goes back too, unless the reader resized the window in between, when
+    /// the height they chose stays. Nothing changes if they took it full
+    /// screen in between.
     private func restoreWindowSize() {
         guard reader == nil, let size = sizeBeforeReader else { return }
+        let keepHeight = windowResizedWithReader
         forgetWindowSize()
-        guard let window = view.window, !window.styleMask.contains(.fullScreen),
-              window.frame.size != size else { return }
+        guard let window = view.window, !window.styleMask.contains(.fullScreen) else { return }
         var frame = window.frame
-        frame.origin.y += frame.height - size.height
-        frame.size = size
+        let restored = NSSize(width: size.width, height: keepHeight ? frame.height : size.height)
+        guard restored != frame.size else { return }
+        frame.origin.y += frame.height - restored.height
+        frame.size = restored
         window.setFrame(frame, display: true)
     }
 
