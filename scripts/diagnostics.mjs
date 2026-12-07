@@ -171,5 +171,8 @@ async function main(args) {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  process.exit(await main(process.argv.slice(2)));
+  // Not process.exit: a pipe takes output without the process waiting, and
+  // an exit drops what the pipe has not taken yet. A long answer read
+  // through one, as a workflow's log is, then lost all but its first part.
+  process.exitCode = await main(process.argv.slice(2));
 }
