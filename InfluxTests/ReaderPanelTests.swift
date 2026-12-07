@@ -45,4 +45,69 @@ import Testing
     controller.openReader(secondAgain)
     #expect(controller.reader == nil)
 }
+
+// A window too narrow for the panel grows when the panel opens. Closing the
+// panel gives the window back the size it had before, with its top edge in
+// place; a window the reader resized in between keeps the new size.
+@MainActor
+@Test func closingTheMacReaderGivesTheWindowBackItsSize() async throws {
+    let (controller, window) = narrowWindow()
+    defer { controller.tearDown() }
+    let before = window.frame
+    controller.openReader(sampleArticle())
+    #expect(controller.sizeBeforeReader == before.size)
+
+    // Grown as AppKit grows a window for its content: wider, and taller if
+    // anything pushed it, with its top-left corner in place.
+    window.setFrame(NSRect(x: before.minX, y: before.maxY - 760, width: 1300, height: 760), display: false)
+    let panel = try #require(controller.reader)
+    controller.closeReader(animated: false)
+    try await waitUntilGone(panel)
+
+    #expect(window.frame == before)
+    #expect(controller.sizeBeforeReader == nil)
+}
+
+@MainActor
+@Test func aWindowResizedWhileTheMacReaderIsOpenKeepsItsNewSize() async throws {
+    let (controller, window) = narrowWindow()
+    defer { controller.tearDown() }
+    controller.openReader(sampleArticle())
+
+    // The reader drags the window's edge.
+    NotificationCenter.default.post(name: NSWindow.willStartLiveResizeNotification, object: window)
+    window.setContentSize(NSSize(width: 1500, height: 700))
+    let resized = window.frame.size
+    let panel = try #require(controller.reader)
+    controller.closeReader(animated: false)
+    try await waitUntilGone(panel)
+
+    #expect(window.frame.size == resized)
+}
+
+@MainActor
+private func narrowWindow() -> (TimelineViewController, NSWindow) {
+    let app = AppModel.sample(count: 20)
+    let controller = TimelineViewController(app: app, viewID: "all", jumps: TimelineJumps(), items: TimelineItems())
+    let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 900, height: 700),
+                          styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+    window.contentViewController = controller
+    window.setContentSize(NSSize(width: 900, height: 700))
+    return (controller, window)
+}
+
+private func sampleArticle() -> ReaderDestination {
+    let url = URL(string: "https://example.com/coast-path")!
+    return .article(ArticleDestination(
+        card: Item.LinkCard(url: url.absoluteString, site: "example.com", title: "Walking the coast path in winter"), url: url))
+}
+
+/// The panel leaves its superview once its slide out ends.
+@MainActor
+private func waitUntilGone(_ panel: ReaderPanel) async throws {
+    for _ in 0..<100 where panel.superview != nil {
+        try await Task.sleep(for: .milliseconds(20))
+    }
+    #expect(panel.superview == nil)
+}
 #endif

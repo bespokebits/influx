@@ -29,6 +29,12 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     /// The Reader panel while it is open, and the constraint it slides by.
     private(set) var reader: ReaderPanel?
     private var readerTrailing: NSLayoutConstraint?
+    /// The window's size before the Reader panel opened. A window too narrow
+    /// for the panel grows when it opens; closing the panel gives the window
+    /// back this size, unless the reader resized it, or took it full screen,
+    /// in between.
+    private(set) var sizeBeforeReader: NSSize?
+    private var sizeWatch: [any NSObjectProtocol] = []
 
     init(app: AppModel, viewID: String, jumps: TimelineJumps, items: TimelineItems) {
         self.app = app
@@ -152,6 +158,8 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     /// which the run loop would otherwise keep alive.
     func tearDown() {
         closeReader(animated: false)
+        // The window is going: leave its size alone.
+        forgetWindowSize()
         jumps.detach(timeline)
         items.detach(self)
         timeline.stop()
@@ -403,6 +411,7 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
             if reader.root.identity == destination.identity { closeReader() } else { reader.show(destination) }
             return
         }
+        rememberWindowSize()
         let panel = ReaderPanel(root: destination, interactions: interactions) { [weak self] in self?.closeReader() }
         panel.translatesAutoresizingMaskIntoConstraints = false
         // Over the timeline and its pills, under the notice of a refused action.
@@ -428,16 +437,54 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
 
     /// Slides the Reader panel out and removes it: closing the page closes
     /// the panel, and no empty panel stays behind.
-    private func closeReader(animated: Bool = true) {
+    func closeReader(animated: Bool = true) {
         guard let panel = reader, let trailing = readerTrailing else { return }
         reader = nil
         readerTrailing = nil
         if let window = view.window, let responder = window.firstResponder as? NSView, responder.isDescendant(of: panel) {
             window.makeFirstResponder(collectionView)
         }
-        slide(trailing, to: panel.frame.width + ReaderPanel.shadowReach, opening: false, animated: animated) {
+        slide(trailing, to: panel.frame.width + ReaderPanel.shadowReach, opening: false, animated: animated) { [weak self] in
             panel.removeFromSuperview()
+            self?.restoreWindowSize()
         }
+    }
+
+    /// Notes the window's size as the Reader panel opens, and watches for the
+    /// reader resizing the window, or taking it full screen, while it is open.
+    /// A panel opened while the last one is still sliding out keeps the size
+    /// from before the first.
+    private func rememberWindowSize() {
+        guard sizeBeforeReader == nil, let window = view.window,
+              !window.styleMask.contains(.fullScreen) else { return }
+        sizeBeforeReader = window.frame.size
+        let center = NotificationCenter.default
+        sizeWatch = [NSWindow.willStartLiveResizeNotification, NSWindow.willEnterFullScreenNotification].map { name in
+            center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.forgetWindowSize() }
+            }
+        }
+    }
+
+    private func forgetWindowSize() {
+        sizeBeforeReader = nil
+        sizeWatch.forEach { NotificationCenter.default.removeObserver($0) }
+        sizeWatch = []
+    }
+
+    /// Once the panel is gone, gives the window back its size from before
+    /// the panel opened, keeping its top edge where it is. Nothing changes
+    /// when the window never grew, when the reader resized it in between,
+    /// or when it is full screen.
+    private func restoreWindowSize() {
+        guard reader == nil, let size = sizeBeforeReader else { return }
+        forgetWindowSize()
+        guard let window = view.window, !window.styleMask.contains(.fullScreen),
+              window.frame.size != size else { return }
+        var frame = window.frame
+        frame.origin.y += frame.height - size.height
+        frame.size = size
+        window.setFrame(frame, display: true)
     }
 
     /// Moves the panel by its trailing constraint. Only its place changes,
