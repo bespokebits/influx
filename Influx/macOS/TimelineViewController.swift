@@ -469,7 +469,8 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
                 showNotice("This post is no longer on this device.")
                 return
             }
-            openReader(withThread ? .thread(post) : .post(post))
+            let boost = ReaderBoost.line(for: row)
+            openReader(withThread ? .thread(post, boost: boost) : .post(post, boost: boost))
         }
     }
 

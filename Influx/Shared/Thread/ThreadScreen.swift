@@ -13,9 +13,10 @@ import InfluxKit
 enum ReaderDestination: Hashable {
     case article(ArticleDestination)
     case quote(Item.Quote)
-    case thread(Item)
+    /// `boost` is the timeline row's boost line, for the opened post.
+    case thread(Item, boost: String? = nil)
     /// A post with no thread to open, on its own.
-    case post(Item)
+    case post(Item, boost: String? = nil)
 
     /// The page's name, as its navigation title says it. The Mac's Reader
     /// panel shows it in its own header, since it has no navigation bar.
@@ -34,8 +35,8 @@ enum ReaderDestination: Hashable {
         switch self {
         case .article(let article): "article:\(article.itemID.map(String.init) ?? "-"):\(article.url?.absoluteString ?? "")"
         case .quote(let quote): "quote:\(quote.mergeKey)"
-        case .thread(let post): "thread:\(post.mergeKey)"
-        case .post(let post): "post:\(post.mergeKey)"
+        case .thread(let post, _): "thread:\(post.mergeKey)"
+        case .post(let post, _): "post:\(post.mergeKey)"
         }
     }
 }
@@ -74,8 +75,8 @@ struct ReaderPage: View {
     var body: some View {
         switch destination {
         case .article(let article): ArticlePage(page: article, library: interactions.articles)
-        case .thread(let post): ThreadPage(post: post, interactions: interactions)
-        case .post(let post): ThreadPage(post: post, interactions: interactions, alone: true)
+        case .thread(let post, let boost): ThreadPage(post: post, interactions: interactions, boost: boost)
+        case .post(let post, let boost): ThreadPage(post: post, interactions: interactions, alone: true, boost: boost)
         case .quote(let quote):
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -105,6 +106,8 @@ private struct ThreadPage: View {
     let interactions: RowInteractions
     /// The post has no thread to fetch: it shows on its own.
     var alone = false
+    /// The boost line of the row it was opened from, shown above the post.
+    var boost: String? = nil
     @State private var thread: PostThread?
     @State private var failure: String?
     /// The latest state of each post the reader acted on here.
@@ -211,7 +214,10 @@ private struct ThreadPage: View {
         // A post opens its own thread only where it has one: on a rich
         // feed, the context around the post names none.
         let opensThread = interactions.connector(forSource: item.sourceID)?.offersThread(of: ItemReference(item)) ?? false
-        return ThreadPostView(item: shown, depth: depth, isFocus: isFocus, opensThread: opensThread,
+        // The opened post keeps the boost that put its row in the feed: a
+        // fetched thread holds only the original post.
+        return ThreadPostView(item: shown, depth: depth, isFocus: isFocus, boost: isFocus ? boost : nil,
+                              opensThread: opensThread,
                               actions: ownBookmark ? [.bookmark] : [.boost, .like, .bookmark],
                               reply: interactions.replyConnector(for: item) == nil ? nil : { replyTarget = item }, open: open) { toggle in
             // Shows the change at once, as the timeline does.
@@ -296,6 +302,8 @@ private struct ThreadPostView: View {
     let item: Item
     let depth: Int
     let isFocus: Bool
+    /// "Boosted by …" above the opened post, when a boost put it in the feed.
+    var boost: String? = nil
     /// Whether tapping the post opens its own thread on top.
     let opensThread: Bool
     /// The icons under the post, shown when it has viewer state.
@@ -372,6 +380,12 @@ private struct ThreadPostView: View {
 
     private var postText: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let boost {
+                Text(boost)
+                    .font(.caption)
+                    .foregroundStyle(Color.paint(Broadsheet.ink2))
+                    .accessibilityIdentifier("reader-boost")
+            }
             HStack(spacing: 6) {
                 Text(item.authorName).fontWeight(.medium).foregroundStyle(Color.paint(Broadsheet.ink))
                 Text("\(item.authorHandle) · \(item.publishedAt.formatted(.dateTime.month(.abbreviated).day().hour().minute()))")
@@ -396,6 +410,19 @@ private struct ThreadPostView: View {
             string.addAttribute(.link, value: url, range: NSRange(location: link.start, length: link.length))
         }
         return AttributedString(string)
+    }
+}
+
+/// The boost line the Reader shows above a boosted post. It comes from the
+/// timeline row, not the opened item: a row joins every copy of its post and
+/// names the boosters of all of them, while the Reader opens one copy. It
+/// says what the row says: who boosted it (`RowText.contextLine`) and, for a
+/// boost at least a minute after the post, when (`RowText.boostDate`).
+enum ReaderBoost {
+    static func line(for row: TimelineRow) -> String? {
+        guard !row.boostedBy.isEmpty, let boosters = RowText.contextLine(row) else { return nil }
+        guard let boosted = RowText.boostDate(row) else { return boosters }
+        return "\(boosters) · 🚀 \(boosted.formatted(.dateTime.month(.abbreviated).day().hour().minute()))"
     }
 }
 
