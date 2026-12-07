@@ -43,16 +43,16 @@ public struct ArrivalExplanation: Sendable, Hashable {
 
         // What the times are.
         if row.hasUndatedBoost, !row.placedByRepost {
-            paragraphs.append("Written \(time(row.shownDate)). Boosted by \(boosters(row)), through a Sammy feed, which doesn't say when. This device first got the post itself at \(time(received)), before the repost.")
+            paragraphs.append("Written \(time(row.shownDate)). Boosted by \(boosters(row)), through a Sammy feed that didn't say when. \(firstGot(row, received)) first got the post itself at \(time(received)), before the repost.")
         } else if row.hasUndatedBoost {
             paragraphs.append("Written \(time(row.shownDate)). Boosted by \(boosters(row)).")
-            paragraphs.append("\(firstSource.map { "\($0) is a" } ?? "This came from a") Sammy feed. A Sammy feed doesn't say when a post was reposted, so Influx can't show when it was boosted. It shows when this device first got the repost instead: \(time(received)).")
+            paragraphs.append("\(firstSource.map { "\($0) is a" } ?? "This came from a") Sammy feed. It didn't say when this post was reposted, so Influx can't show when it was boosted. It shows when \(firstGot(row, received).lowercased()) first got the repost instead: \(time(received)).")
         } else if !row.boostedBy.isEmpty, let boosted = row.boostedAt {
-            paragraphs.append("Written \(time(row.shownDate)), and boosted by \(boosters(row)) at \(time(boosted)). This device first got it at \(time(received)).")
+            paragraphs.append("Written \(time(row.shownDate)), and boosted by \(boosters(row)) at \(time(boosted)). \(arrival(row, received, time: time))")
         } else if let served = row.servedAt {
             paragraphs.append("Written \(time(row.shownDate)). Influx Sync first stored it at \(time(served)), more than one of its feed checks later. Its time on every device is when Influx Sync stored it.")
         } else {
-            paragraphs.append("Written \(time(row.shownDate)). This device first got it at \(time(received)).")
+            paragraphs.append("Written \(time(row.shownDate)). \(arrival(row, received, time: time))")
         }
 
         // Where it came from, and this device's check before.
@@ -82,6 +82,20 @@ public struct ArrivalExplanation: Sendable, Hashable {
     /// The text to copy or read aloud: the title, then each paragraph.
     public var text: String {
         ([title] + paragraphs).joined(separator: "\n\n")
+    }
+
+    /// "This device", or "Another of your devices" when one got the row
+    /// first (#419).
+    private static func firstGot(_ row: TimelineRow, _ received: Date) -> String {
+        row.arrivedElsewhereAt == received ? "Another of your devices" : "This device"
+    }
+
+    /// Which device first got the row, and when (#419).
+    private static func arrival(_ row: TimelineRow, _ received: Date, time: (Date) -> String) -> String {
+        guard row.arrivedElsewhereAt == received, let fetched = row.fetchedAt else {
+            return "This device first got it at \(time(received))."
+        }
+        return "Another of your devices first got it at \(time(received)), and shared where it put it through iCloud. This device first got it at \(time(fetched)). The time after the arrow is the first, the same on each device."
     }
 
     private static func boosters(_ row: TimelineRow) -> String {

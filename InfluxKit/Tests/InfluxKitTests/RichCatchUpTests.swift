@@ -184,6 +184,33 @@ private func caughtUpStore() async throws -> InfluxStore {
     }
 }
 
+/// Dated reposts (#418) in a catch-up.
+@Suite struct RichCatchUpsWithRepostTimes {
+    /// A repost the source holds, made after its newest post, doesn't move
+    /// where a catch-up begins: a post written between the two is still
+    /// new. A repost made after that start is new however old its post.
+    @Test func aDatedRepostLeavesTheStartAtThePosts() async throws {
+        let store = try InfluxStore.inMemory()
+        try await store.save(sources: [rich], at: now)
+        var held = post(30, at: date("2026-11-04T10:00:00Z"), repostedBy: "Example Reposter")
+        held["repostedAt"] = "2026-11-04T23:50:00Z"
+        #expect(try await refresh(store, rich, try richConnector([topURL: try page(storedPosts + [held])]), at: now) == 4)
+        let last = try #require(try await store.rows().last)
+        #expect(last.body == "Post 30")
+        #expect(try await store.moveLastReadMarker(viewID: SavedView.allID, to: (last.sortDate, last.mergeKey), at: now))
+        #expect(try await store.newestItemDate(sourceID: rich.id) == date("2026-11-04T22:00:00Z"))
+
+        var made = post(31, at: date("2026-11-04T05:00:00Z"), repostedBy: "Example Reposter")
+        made["repostedAt"] = "2026-11-05T00:40:00Z"
+        let top = try page(newPosts + storedPosts + [held, made, oldPosts[0]], since: sinceURL)
+        #expect(try await refresh(store, rich, try richConnector([topURL: top]), at: now.addingTimeInterval(3600)) == 4)
+        let stored = try await storedRemoteIDs(store)
+        #expect(stored.isSuperset(of: [remoteID(10), remoteID(11), remoteID(12), remoteID(31)]))
+        #expect(!stored.contains(remoteID(100)))
+        #expect(Set(try await unread(store).map(\.body)) == ["Post 10", "Post 11", "Post 12", "Post 31"])
+    }
+}
+
 /// Which reads of a rich feed are catch-ups, and where each begins.
 @Suite struct RichCatchUpReads {
     private typealias Validators = SammyFeedConnector.Validators

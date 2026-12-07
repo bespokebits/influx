@@ -82,6 +82,17 @@ private final class ThreadServer: @unchecked Sendable {
     }
 }
 
+/// A value a fake server's answer reads, changed between refreshes.
+private final class Box<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: Value
+    init(_ value: Value) { stored = value }
+    var value: Value {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+}
+
 @Suite struct SammyRichThreadTests {
     private static let token = "Bearer sao_contract-example-access-token"
     private static let account = RichFixtures.accountID, feed = RichFixtures.richFeedID
@@ -140,6 +151,8 @@ private final class ThreadServer: @unchecked Sendable {
         #expect(page.posts[1].repostedBy == RichFeedPage.Person(name: "Example Author", url: "https://www.example.com/author/",
                                                                  avatarID: "example-avatar-1"))
         #expect(page.posts[1].authorName == "Another Author")
+        // The repost's own time (contract version 10); no other post has one.
+        #expect(page.posts.map(\.repostedAt) == [nil, FeedDate.iso8601("2026-11-03T07:45:00Z"), nil, nil, nil])
         // An author's picture is a media ID; a post whose author has none has none.
         #expect(page.posts.map(\.authorAvatarID) == [nil, "example-avatar-2", nil, nil, "example-avatar-2"])
         // So is a handle.
@@ -180,9 +193,13 @@ private final class ThreadServer: @unchecked Sendable {
         #expect(row.authorAvatar == "sammy-media:\(Self.account)/\(Self.feed)/example-avatar-2")
         #expect(item.boostedByAvatar == "sammy-media:\(Self.account)/\(Self.feed)/example-avatar-1")
         #expect(row.boosterAvatar == item.boostedByAvatar)
-        // The original author's post, placed by its own time.
+        // The original author's post, written at its own time and placed
+        // by the repost's, which the row shows as its boost (#418).
         #expect(row.authorName == "Another Author")
-        #expect(row.sortDate == FeedDate.iso8601("2026-11-02T15:00:00Z"))
+        #expect(row.publishedAt == FeedDate.iso8601("2026-11-02T15:00:00Z"))
+        #expect(row.sortDate == FeedDate.iso8601("2026-11-03T07:45:00Z"))
+        #expect(row.boostedAt == FeedDate.iso8601("2026-11-03T07:45:00Z") && !row.hasUndatedBoost)
+        #expect(row.shownDate == row.publishedAt && row.receivedAt == nil)
         // Its one action is Influx's own bookmark (ADR 0031).
         #expect(row.viewer == Item.Viewer() && !row.hasThread)
     }
@@ -424,6 +441,7 @@ private final class ThreadServer: @unchecked Sendable {
         "an unavailable quote that isn't", "a quote with no time", "a quote with empty text", "a quote off https",
         "a quote with a malformed identity", "a quote with too much media", "a null quote", "a null repost",
         "a repost with no name", "a null thread", "a thread reference outside its alphabet", "a thread reference too long",
+        "a repost time on a post that isn't a repost", "a null repost time",
     ])
     func aBrokenAttributionDropsItsPostAlone(_ fault: String) throws {
         let page = try RichFixtures.page("rich-feed-page-attribution.json") { page in
@@ -448,6 +466,8 @@ private final class ThreadServer: @unchecked Sendable {
             case "a null thread": post["thread"] = NSNull()
             case "a thread reference outside its alphabet": post["thread"] = ["ref": "has space"]
             case "a thread reference too long": post["thread"] = ["ref": String(repeating: "a", count: 257)]
+            case "a repost time on a post that isn't a repost": post["repostedAt"] = "2026-11-03T07:45:00Z"
+            case "a null repost time": post["repostedAt"] = NSNull()
             default: Issue.record("unknown fault \(fault)")
             }
             if post["quote"] is [String: Any] { post["quote"] = quote }
@@ -456,6 +476,60 @@ private final class ThreadServer: @unchecked Sendable {
         }
         let decoded = try RichFeedPage.decode(page, feedID: Self.feed, feedURL: URL(string: RichFixtures.richFeedURL)!)
         #expect(decoded.posts.map(\.id) == [Self.threadID, Self.repostID, Self.unavailableID, Self.cardID], "\(fault)")
+    }
+
+    /// A repost's time that isn't one breaks the contract and drops the
+    /// post; one the server would leave off (before the post, or more than
+    /// 5 minutes ahead) leaves the repost without a time, as before (#418).
+    @Test(arguments: [
+        ("2026-11-03 07:45:00Z", nil), ("2026-11-03T07:45:00+00:00", nil), ("2026-11-03T07:45:00.000Z", nil),
+        ("2026-11-02T14:59:59Z", "kept"), ("2026-11-02T15:00:00Z", "kept"), ("2026-11-05T00:05:01Z", "kept"),
+    ] as [(String, String?)])
+    func aRepostTimeIsHeldToTheContract(_ value: String, _ kept: String?) async throws {
+        let page = try RichFixtures.page("rich-feed-page-attribution.json") { page in
+            var items = try #require(page["items"] as? [[String: Any]])
+            items[1]["repostedAt"] = value
+            page["items"] = items
+        }
+        let decoded = try RichFeedPage.decode(page, feedID: Self.feed, feedURL: URL(string: RichFixtures.richFeedURL)!)
+        let repost = decoded.posts.first { $0.id == Self.repostID }
+        guard kept != nil else {
+            #expect(repost == nil, "\(value)")
+            return
+        }
+        let post = try #require(repost, "\(value)")
+        let item = RichFeedMapper.item(from: post, feedID: Self.feed, source: RichFixtures.source(.post), fetchedAt: RichFixtures.now)
+        #expect(item.boostedBy == "Example Author")
+        #expect(item.sortDate == item.publishedAt, "\(value)")
+    }
+
+    /// A repost stored before its feed gave its time gets the time when the
+    /// feed sends it again, and its row shows it, in the same place (#418).
+    @Test func aStoredRepostGetsItsTimeWhenItComesAgain() async throws {
+        let undated = try RichFixtures.page("rich-feed-page-attribution.json") { page in
+            var items = try #require(page["items"] as? [[String: Any]])
+            items[1]["repostedAt"] = nil
+            page["items"] = items
+        }
+        let server = try ThreadServer()
+        let pageHeaders = try RichFixtures.headers("page")
+        let dated = server.page
+        let sends = Box(undated)
+        let base = try server.handler()
+        let http = FakeHTTPClient { request in
+            if request.url?.path == ThreadServer.feedPath { return .init(headers: pageHeaders, body: sends.value) }
+            return try base(request)
+        }
+        let connector = try Self.connector(http)
+        let (store, source) = try await Self.refreshed(connector)
+        let (before, _) = try await Self.row(try await store.rows(), Self.repostID, in: store)
+        #expect(before.boostedAt == nil && before.hasUndatedBoost)
+        sends.value = dated
+        _ = try await Refresher(store: store).refresh(source, with: connector, now: RichFixtures.now.addingTimeInterval(600))
+        let (after, item) = try await Self.row(try await store.rows(), Self.repostID, in: store)
+        #expect(item.sortDate == FeedDate.iso8601("2026-11-03T07:45:00Z"))
+        #expect(after.boostedAt == FeedDate.iso8601("2026-11-03T07:45:00Z") && !after.hasUndatedBoost)
+        #expect(after.sortDate == before.sortDate)
     }
 
     // MARK: Opening a thread

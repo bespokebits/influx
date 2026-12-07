@@ -5,6 +5,15 @@ import Testing
 /// A row's received time says why it shows (#415): a late one in the late
 /// colour, an undated repost in the ordinary one, and a tap on either
 /// explains it from what the device recorded.
+private extension Item {
+    /// The item with its own place set, as a dated boost has.
+    func dated(_ date: Date) -> Item {
+        var item = self
+        item.sortDate = date
+        return item
+    }
+}
+
 @Suite struct ArrivalExplanations {
     private let t0 = Date(timeIntervalSince1970: 1_793_000_000)
     private let social = Source(id: "social", kind: .mastodonHome, title: "Social", colorIndex: 1)
@@ -69,7 +78,7 @@ import Testing
         let explanation = try #require(ArrivalExplanation.make(r, facts: await store.arrivalFacts(for: r), time: time))
         #expect(explanation.title == "Why this time?")
         #expect(explanation.paragraphs[0] == "Written +1200. Boosted by Ben.")
-        #expect(explanation.paragraphs[1].hasPrefix("Followed posts is a Sammy feed. A Sammy feed doesn't say when a post was reposted"))
+        #expect(explanation.paragraphs[1].hasPrefix("Followed posts is a Sammy feed. It didn't say when this post was reposted"))
         #expect(explanation.paragraphs.last == "The time after the arrow isn't yellow: a repost coming in after its post is expected.")
     }
 
@@ -126,6 +135,91 @@ import Testing
         facts.history?.events = [RowEvent(mergeKey: b.mergeKey, at: t0 + 2_600, kind: .joined, sortDate: b.sortDate)]
         let joined = try #require(ArrivalExplanation.make(b, facts: facts, time: time))
         #expect(joined.text.contains("This device has no record of how it placed this post"))
+    }
+
+    private func position(_ key: String, sortDate: Date, placedAt: Date) throws -> FetchedSyncRecord {
+        let payload = try SyncCoding.encode(TimelinePositionPayload(mergeKey: key, sortDate: sortDate, placedAt: placedAt),
+                                            for: .timelinePosition)
+        return FetchedSyncRecord(record: SyncRecord(type: .timelinePosition, key: key, payload: payload), systemFields: Data("1".utf8))
+    }
+
+    /// A late row's time is when the first of the reader's devices got it,
+    /// the same on each: a device that got it later, from the position
+    /// another shared, shows the other's time (#419).
+    @Test func aRowAnotherDeviceGotFirstShowsThatDevicesTime() async throws {
+        let store = try InfluxStore.inMemory()
+        try await store.save(sources: [social, rich])
+        try await refresh(store, [post("a", at: t0 + 600, fetched: t0 + 1_810), post("c", at: t0 + 1_800, fetched: t0 + 1_810)], at: t0 + 1_810)
+        // Another device got b at +2000, below its line, and shared that.
+        let key = "https://example.social/b"
+        _ = try await store.mergeSyncRecords([position(key, sortDate: t0 + 1_800.001, placedAt: t0 + 2_000)])
+        try await refresh(store, [post("b", at: t0 + 1_200, fetched: t0 + 9_000)], at: t0 + 9_000)
+        let b = try await row(store, "b")
+        #expect(b.sortDate == t0 + 1_800.001)
+        #expect(b.fetchedAt == t0 + 9_000 && b.arrivedElsewhereAt == t0 + 2_000)
+        #expect(b.receivedAt == t0 + 2_000 && b.isLate)
+        let explanation = try #require(ArrivalExplanation.make(b, facts: await store.arrivalFacts(for: b), time: time))
+        #expect(explanation.paragraphs[0].hasPrefix("Written +1200. Another of your devices first got it at +2000"))
+        #expect(explanation.paragraphs[0].contains("This device first got it at +9000."))
+        #expect(explanation.text.contains("this device used that place, from iCloud"))
+    }
+
+    /// The same when the other device's position comes after this device
+    /// placed the row itself: the earlier claim wins, and its time with it.
+    @Test func anEarlierClaimThatComesLaterGivesItsTime() async throws {
+        let store = try await store(late: post("b", at: t0 + 1_200, fetched: t0 + 2_400))
+        let key = "https://example.social/b"
+        let placed = try await row(store, "b")
+        #expect(placed.receivedAt == t0 + 2_400 && placed.arrivedElsewhereAt == nil)
+        _ = try await store.mergeSyncRecords([position(key, sortDate: placed.sortDate, placedAt: t0 + 2_000)])
+        let b = try await row(store, "b")
+        #expect(b.sortDate == placed.sortDate)
+        #expect(b.arrivedElsewhereAt == t0 + 2_000 && b.receivedAt == t0 + 2_000)
+    }
+
+    /// This device's own position, offered when it placed the row, is not
+    /// another device's arrival, whatever the clock says at the time.
+    @Test func thisDevicesOwnOfferIsNoOtherDevicesArrival() async throws {
+        // A whole second, as the store keeps times to the millisecond.
+        let base = Date(timeIntervalSince1970: (Date().timeIntervalSince1970 + 400 * 86_400).rounded(.down))
+        let store = try InfluxStore.inMemory()
+        try await store.save(sources: [social])
+        try await refresh(store, [post("c", at: base + 1_800, fetched: base + 1_810)], at: base + 1_810)
+        let c = try await row(store, "c")
+        #expect(try await store.moveLastReadMarker(viewID: SavedView.allID, to: (c.sortDate, c.mergeKey)))
+        try await refresh(store, [post("b", at: base + 1_200, fetched: base + 2_400)], at: base + 2_400)
+        let b = try await row(store, "b")
+        #expect(b.arrivedElsewhereAt == nil)
+        #expect(b.receivedAt == base + 2_400 && b.isLate)
+    }
+
+    /// A row at its shown copy's own time is still late against an earlier
+    /// boost from another copy, and takes the first device's time too.
+    @Test func aRowLateAgainstAnotherCopysBoostTakesTheAgreedTime() async throws {
+        let store = try InfluxStore.inMemory()
+        try await store.save(sources: [social, rich])
+        try await store.insert([post("r", at: t0, fetched: t0 + 7_210, source: "rich", booster: "Ben")
+            .dated(t0 + 7_200)])
+        try await store.insert([post("r", at: t0, fetched: t0 + 7_300, booster: "Cy").dated(t0 + 3_600)])
+        let before = try await row(store, "r")
+        #expect(before.sourceID == "rich" && before.sortDate == t0 + 7_200 && before.boostedAt == t0 + 3_600)
+        #expect(before.receivedAt == t0 + 7_210)
+        _ = try await store.mergeSyncRecords([position("https://example.social/r", sortDate: t0 + 7_200, placedAt: t0 + 5_000)])
+        let r = try await row(store, "r")
+        #expect(r.arrivedElsewhereAt == t0 + 5_000 && r.receivedAt == t0 + 5_000)
+    }
+
+    /// A device that got the row first keeps its own time when another's
+    /// later claim arrives.
+    @Test func aRowThisDeviceGotFirstKeepsItsTime() async throws {
+        let store = try await store(late: post("b", at: t0 + 1_200, fetched: t0 + 2_400))
+        let key = "https://example.social/b"
+        _ = try await store.mergeSyncRecords([position(key, sortDate: t0 + 5_000, placedAt: t0 + 5_000)])
+        let b = try await row(store, "b")
+        #expect(b.arrivedElsewhereAt == nil)
+        #expect(b.receivedAt == t0 + 2_400 && b.isLate)
+        let explanation = try #require(ArrivalExplanation.make(b, facts: await store.arrivalFacts(for: b), time: time))
+        #expect(explanation.paragraphs.first == "Written +1200. This device first got it at +2400.")
     }
 
     /// Every row that shows a received time can explain it; no other row

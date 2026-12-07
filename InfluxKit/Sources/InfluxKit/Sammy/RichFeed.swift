@@ -139,6 +139,10 @@ struct RichFeedPage: Sendable, Hashable {
         /// Who reposted the post into the feed; the post itself stays the
         /// original, its author's.
         var repostedBy: Person?
+        /// When the repost was made (`repostedAt`, contract version 10),
+        /// only on a repost and never before `publishedAt`; nil when the
+        /// source gave no time or one the contract leaves off.
+        var repostedAt: Date?
         /// The one post this one quotes, one level deep.
         var quote: Quote?
         /// The post's thread, as the thread route names it
@@ -415,6 +419,7 @@ struct RichFeedPage: Sendable, Hashable {
         var media: [RawMedia]?
         var publishedAt: String?
         var repostedBy: Author?
+        var repostedAt: String?
         var quote: RawQuote?
         var thread: RawThread?
         var card: RawCard?
@@ -422,7 +427,7 @@ struct RichFeedPage: Sendable, Hashable {
 
         enum CodingKeys: String, CodingKey {
             case id, canonicalId, aliases, classification, url, author, text, links, media, publishedAt, repostedBy, quote, thread, card
-            case replyTo
+            case replyTo, repostedAt
         }
 
         init(from decoder: any Decoder) throws {
@@ -445,6 +450,7 @@ struct RichFeedPage: Sendable, Hashable {
                 container.contains(key) ? try container.decode(type, forKey: key) : nil
             }
             repostedBy = try optional(Author.self, .repostedBy)
+            repostedAt = try optional(String.self, .repostedAt)
             quote = try optional(RawQuote.self, .quote)
             thread = try optional(RawThread.self, .thread)
             card = (try? container.decodeIfPresent(RawCard.self, forKey: .card)) ?? nil
@@ -464,6 +470,14 @@ struct RichFeedPage: Sendable, Hashable {
                 guard let person = RichFeedPage.person(repostedBy) else { return nil }
                 repost = person
             }
+            // A repost's time on a post that isn't a repost, or one that
+            // isn't a time, breaks the contract; one earlier than the post
+            // is one the server leaves off, so the repost keeps no time.
+            var repostTime: Date?
+            if let repostedAt {
+                guard repost != nil, let time = RichFeedPage.publishTime(repostedAt) else { return nil }
+                repostTime = time >= published ? time : nil
+            }
             var quoted: Quote?
             if let quote {
                 guard let valid = RichFeedPage.quote(quote) else { return nil }
@@ -478,7 +492,7 @@ struct RichFeedPage: Sendable, Hashable {
                 authorURL: author.url.flatMap { RichFeedPage.isSafeHTTPS($0) ? $0 : nil }, authorAvatarID: author.avatarID,
                 authorHandle: author.handle,
                 text: text, links: links, media: media, publishedAt: published,
-                repostedBy: repost, quote: quoted, threadRef: thread?.ref, card: shownCard,
+                repostedBy: repost, repostedAt: repostTime, quote: quoted, threadRef: thread?.ref, card: shownCard,
                 replyToHandle: replyTo.flatMap { RichFeedPage.isHandle($0.handle) ? $0.handle : nil }
             )
         }
@@ -719,8 +733,11 @@ enum RichFeedMapper {
             url: post.url,
             publishedAt: post.publishedAt,
             fetchedAt: fetchedAt,
-            // A repost is placed by the original post's time, as the
-            // contract places it, so its row sits where the post's would.
+            // A repost with a time is placed by it, as a Mastodon boost or
+            // a Bluesky repost is (#418). One without is placed by the
+            // original post's time, as the contract places it, so its row
+            // sits where the post's would.
+            sortDate: repostTime(post, fetchedAt: fetchedAt),
             boostedBy: post.repostedBy?.name,
             boostedByID: post.repostedBy?.url,
             boostedByAvatar: avatar(post.repostedBy?.avatarID, feedID: feedID, accountID: source.accountID, thread: thread),
@@ -735,6 +752,19 @@ enum RichFeedMapper {
             links: links
         )
     }
+
+    /// When `post` was reposted, as its row is placed: nil for a post that
+    /// isn't a repost or whose repost has no time, and for one more than
+    /// the contract's 5 minutes ahead of this fetch, which the server would
+    /// not have served yet.
+    static func repostTime(_ post: RichFeedPage.Post, fetchedAt: Date) -> Date? {
+        guard post.repostedBy != nil, let time = post.repostedAt, time >= post.publishedAt,
+              time <= fetchedAt.addingTimeInterval(repostLeeway) else { return nil }
+        return time
+    }
+
+    /// How far ahead of the fetch a repost's time may be (contract § Reposts and quotes).
+    static let repostLeeway: TimeInterval = 300
 
     /// The row's link card: the source's own preview, its picture read
     /// through the same grant as the post's attachments and laid out at the

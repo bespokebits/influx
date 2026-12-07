@@ -114,7 +114,7 @@ enum RichFixtures {
             var files: [File]
         }
         let manifest = try JSONDecoder().decode(Manifest.self, from: Files.data("manifest.json"))
-        #expect(manifest.contractVersion == 9)
+        #expect(manifest.contractVersion == 10)
         #expect(manifest.files.count == 19)
         for file in manifest.files {
             #expect(TestSHA256.hex(try Files.data(file.name)) == file.sha256, "\(file.name)")

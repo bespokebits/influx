@@ -1,5 +1,5 @@
 {
-  "contractVersion": 9,
+  "contractVersion": 10,
   "files": [
     {
       "name": "rich-feed-changes.json",
@@ -51,7 +51,7 @@
     },
     {
       "name": "rich-feed-page-attribution.json",
-      "sha256": "783b1c0e276b6d4d2a9b84bb1cc8de0387e4743639ff187911378ba8b0478fb8"
+      "sha256": "9c63d82b6bf42569e9931b66c945ac637f2196793092b62b147c477e299ea119"
     },
     {
       "name": "rich-feed-page-expired.json",

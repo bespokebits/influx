@@ -73,6 +73,7 @@
           "id": "example-avatar-1"
         }
       },
+      "repostedAt": "2026-11-03T07:45:00Z",
       "text": "A post by another author, shown here because the feed's author reposted it.",
       "links": [],
       "publishedAt": "2026-11-02T15:00:00Z"

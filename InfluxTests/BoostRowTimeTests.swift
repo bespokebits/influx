@@ -128,7 +128,8 @@ import InfluxKit
         let row = try #require(try await store.rows().first)
         #expect(row.boostedBy == ["Bob"])
         #expect(RowText.contextLine(row) == "Boosted by Bob")
-        // The bridged copy dates the boost: a rich repost has no time of its own.
-        #expect(RowText.boostDate(row) == t0 + 620)
+        // The earlier boost dates the row: here the rich repost, which its
+        // feed dated (#418).
+        #expect(RowText.boostDate(row) == t0 + 600)
     }
 }

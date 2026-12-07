@@ -101,7 +101,7 @@ struct RowDetailsScreen: View {
             "Shown from \(row.sourceTitle) (\(row.sourceID)), item \(row.id)",
             "Header time \(stamp(RowText.shownDate(row)))",
             "Published \(stamp(row.publishedAt)); posted \(stamp(row.postedAt)); boosted \(stamp(row.boostedAt))",
-            "First fetched here \(stamp(row.fetchedAt)); arrow shows \(stamp(RowText.receivedDate(row)))",
+            "First fetched here \(stamp(row.fetchedAt)); first on another device \(stamp(row.arrivedElsewhereAt)); arrow shows \(stamp(RowText.receivedDate(row)))",
             "Sits at \(stamp(row.sortDate))",
             "Read \(row.isRead ? "yes" : "no")",
         ]

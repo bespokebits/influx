@@ -239,6 +239,16 @@ public final class InfluxStore: Sendable {
                         WHERE sourceID = \(item.sourceID) AND remoteID = \(item.remoteID)
                             AND (authorAvatar IS NOT \(item.authorAvatar) OR boostedByAvatar IS NOT \(item.boostedByAvatar))
                         """)
+                    // A repost stored before its feed gave its time gets
+                    // it, so its row shows when it was boosted (#418). The
+                    // row keeps its place: only the copy's date changes.
+                    if item.boostedBy != nil, item.sortDate > item.publishedAt {
+                        try db.execute(literal: """
+                            UPDATE item SET sortDate = \(item.sortDate)
+                            WHERE sourceID = \(item.sourceID) AND remoteID = \(item.remoteID)
+                                AND boostedBy IS NOT NULL AND sortDate = publishedAt
+                            """)
+                    }
                 }
             }
             guard isNew, let id = item.id else { continue }
@@ -301,15 +311,16 @@ public final class InfluxStore: Sendable {
                     // Placed by a boost's date, the fetch time, reply order
                     // or below the reader's line, which another device may
                     // not share, so iCloud gets this device's position in
-                    // case it is the first.
-                    event.offered = try SyncLog.offerPosition(db, mergeKey: item.mergeKey, at: now)
+                    // case it is the first. Offered as of the fetch, the
+                    // claim's own time, which the received time reads (#419).
+                    event.offered = try SyncLog.offerPosition(db, mergeKey: item.mergeKey, at: item.fetchedAt)
                 } else if line != nil, item.kind == .article {
                     // An article a refresh brings at its own time. A device
                     // that fetches it later, after the reader passed it here,
                     // has nothing else to tell it this device had it, and
                     // would hold it below the line as unread (influx-dev
                     // #369). With this, it finds the position waiting.
-                    event.offered = try SyncLog.offerPosition(db, mergeKey: item.mergeKey, at: now)
+                    event.offered = try SyncLog.offerPosition(db, mergeKey: item.mergeKey, at: item.fetchedAt)
                 }
                 try RowEvents.record(event, db)
                 // Markers synced before their row arrived can now be placed.
@@ -340,7 +351,7 @@ public final class InfluxStore: Sendable {
                 if held != item.placement, arrivedAt == nil {
                     // A copy that would have placed the row elsewhere: devices
                     // that saw it first can disagree, so offer this position.
-                    event.offered = try SyncLog.offerPosition(db, mergeKey: item.mergeKey, at: now)
+                    event.offered = try SyncLog.offerPosition(db, mergeKey: item.mergeKey, at: item.fetchedAt)
                 }
                 try RowEvents.record(event, db)
             }
@@ -1089,6 +1100,20 @@ public final class InfluxStore: Sendable {
                     WHEN p.sortDate = MIN(i.sortDate, i.fetchedAt) THEN i.fetchedAt
                     ELSE (SELECT MIN(fetchedAt) FROM item WHERE mergeKey = i.mergeKey)
                 END AS fetchedAt,
+                -- When the first of the reader's devices to place the row
+                -- got it (#419): the placing time of the position the
+                -- devices agreed through iCloud, which the earliest claim
+                -- sets (ADR 0016). Only a row away from its shown copy's
+                -- place, or one another copy boosted earlier, can show a
+                -- received time, so no other row pays for the lookup.
+                CASE
+                    WHEN p.sortDate <> MIN(i.sortDate, i.fetchedAt)
+                        OR EXISTS (SELECT 1 FROM item b WHERE b.mergeKey = i.mergeKey AND b.boostedBy IS NOT NULL) THEN (
+                        SELECT modifiedAt FROM syncRecord
+                        WHERE type = \(SyncRecordType.timelinePosition.rawValue) AND key = i.mergeKey
+                            AND isDeleted = 0 AND modifiedAt > \(SyncLog.unknownChangeTime)
+                    )
+                END AS agreedArrival,
                 i.replyToHandle, i.linkCard, i.media, i.quote, i.viewer, i.links, i.badge,
                 -- Served only when the server's copy placed the row, not
                 -- when it joined a row a fetch here placed (ADR 0045).
@@ -1147,14 +1172,16 @@ public final class InfluxStore: Sendable {
                     LIMIT 1
                 ) AS boosterAvatar,
                 -- When it was first boosted, never after that copy was
-                -- fetched. A rich feed's repost has no time of its own: it
+                -- fetched. A rich feed's repost without a time of its own
                 -- is dated at the original, so only a dated copy's boost
-                -- counts (#270), and a row boosted only by rich reposts has
-                -- none (#415).
+                -- counts (#270): a rich repost's only when its feed gave
+                -- the repost's time (#418). A row boosted only by undated
+                -- rich reposts has none (#415).
                 (
                     SELECT MIN(MIN(sortDate, fetchedAt)) FROM item
                     WHERE mergeKey = i.mergeKey AND boostedBy IS NOT NULL AND \(inScope)
-                        AND sourceID NOT IN (SELECT id FROM source WHERE kind = \(Source.Kind.sammyFeed.rawValue))
+                        AND (sortDate > publishedAt
+                             OR sourceID NOT IN (SELECT id FROM source WHERE kind = \(Source.Kind.sammyFeed.rawValue)))
                 ) AS boostedAt,
                 COALESCE(r.isRead, 0) AS isRead,
                 COALESCE(b.isBookmarked, 0) AS articleBookmarked
@@ -1376,13 +1403,16 @@ public final class InfluxStore: Sendable {
         }
     }
 
-    /// The latest placement (`Item.placement`) of the items kept from a
-    /// source's timeline, or nil when there are none: where a catch-up
-    /// read of it begins (`FetchedPage.catchUpFrom`).
+    /// The latest time of a post kept from a source's timeline, never
+    /// after it was fetched, or nil when there are none: where a catch-up
+    /// read of it begins (`FetchedPage.catchUpFrom`). By the posts' own
+    /// times, not a dated repost's (#418): a rich page is ordered by its
+    /// posts' times, so a post written before a recent repost of an older
+    /// one, but after the newest post held, is still new to the reader.
     public func newestItemDate(sourceID: String) async throws -> Date? {
         try await writer.read { db in
             try Date.fetchOne(db, sql: """
-                SELECT MAX(MIN(sortDate, fetchedAt)) FROM item WHERE sourceID = ? AND onlyInBookmarks = 0
+                SELECT MAX(MIN(publishedAt, fetchedAt)) FROM item WHERE sourceID = ? AND onlyInBookmarks = 0
                 """, arguments: [sourceID])
         }
     }

@@ -56,6 +56,11 @@ public struct TimelineRow: Sendable, Hashable, Identifiable {
     /// any of its copies, which may not be the copy it is shown from. A
     /// refetch keeps the first time.
     public var fetchedAt: Date? = nil
+    /// When another of the reader's devices first got the row, when that
+    /// was before this device did (#419): the placing time of the position
+    /// the devices agreed through iCloud. Nil when this device got it
+    /// first, or no device shared a position for it.
+    public var arrivedElsewhereAt: Date? = nil
     /// The score shown beside the title, for a feed that sends one.
     public var badge: Item.Badge? = nil
     /// Whether the post's thread can be opened, which its service decides
@@ -116,8 +121,9 @@ extension TimelineRow {
 }
 
 extension TimelineRow {
-    /// When a late row arrived on this device, for a row that sits at
-    /// least a minute after its own time (its post's, or its boost's for a
+    /// When a late row first arrived on any of the reader's devices
+    /// (`firstArrivedAt`), for a row that sits at least a minute after its
+    /// own time (its post's, or its boost's for a
     /// boosted post): below the reader's line (ADR 0041), where another
     /// device placed it, or where an earlier copy of the post put it. Nil
     /// for a row that sits at its own time, and for one that arrived here
@@ -133,15 +139,27 @@ extension TimelineRow {
     /// every article. So it is late only when the server stored it more
     /// than one poll after its own time (`servedLateAfter`), and the time
     /// shown is when the server stored it, the same on every device.
+    ///
+    /// Any other row's time is the same on every device too, once the
+    /// devices have agreed its position through iCloud: a phone that was
+    /// put away while the Mac got the post shows when the Mac got it, not
+    /// when the phone was next opened (#419).
     public var receivedAt: Date? {
         let own = boostedBy.isEmpty ? postedAt : (boostedAt ?? postedAt)
         if let servedAt {
             guard let own, servedAt.timeIntervalSince(own) > Self.servedLateAfter else { return nil }
             return servedAt
         }
-        guard let own, let fetchedAt, sortDate.timeIntervalSince(own) >= 60,
-              fetchedAt.timeIntervalSince(own) >= 60 else { return nil }
-        return fetchedAt
+        guard let own, let arrived = firstArrivedAt, sortDate.timeIntervalSince(own) >= 60,
+              arrived.timeIntervalSince(own) >= 60 else { return nil }
+        return arrived
+    }
+
+    /// When the row first arrived on any of the reader's devices that
+    /// shared it: this device's first fetch, or another's when earlier.
+    public var firstArrivedAt: Date? {
+        guard let fetchedAt else { return arrivedElsewhereAt }
+        return min(fetchedAt, arrivedElsewhereAt ?? fetchedAt)
     }
 }
 
@@ -279,6 +297,8 @@ extension TimelineRow: FetchableRecord {
         postedAt = row["postedAt"]
         boostedAt = row["boostedAt"]
         fetchedAt = row["fetchedAt"]
+        let agreedArrival: Date? = row["agreedArrival"]
+        if let agreedArrival, let fetchedAt, agreedArrival < fetchedAt { arrivedElsewhereAt = agreedArrival }
         let boosters: String? = row["boosters"]
         boostedBy = boosters.map { $0.components(separatedBy: Self.boosterSeparator) } ?? []
         replyToHandle = row["replyToHandle"]
