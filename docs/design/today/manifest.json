@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "app": "Influx",
+  "uiTreeHash": "909332b0d9a5aa38",
+  "uiPaths": [
+    "Influx",
+    "InfluxKit/Sources/InfluxKit/Store/SeedFeed.swift",
+    "project.yml"
+  ],
+  "xcode": "Xcode 27.2 Build version 27B52",
+  "devices": {
+    "mac": null,
+    "ios": "iOS Simulator"
+  },
+  "generatedAt": "2026-12-06T05:51:22.846Z",
+  "images": [
+    {
+      "file": "ios-sources-dark.webp",
+      "platform": "ios",
+      "screen": "ios-sources",
+      "appearance": "dark",
+      "method": "simulator-screenshot",
+      "test": "TodayTourTests/testCaptureDark()",
+      "capturedAt": "2026-12-06T05:51:19.245Z"
+    },
+    {
+      "file": "ios-sources-light.webp",
+      "platform": "ios",
+      "screen": "ios-sources",
+      "appearance": "light",
+      "method": "simulator-screenshot",
+      "test": "TodayTourTests/testCaptureLight()",
+      "capturedAt": "2026-12-06T05:51:00.465Z"
+    },
+    {
+      "file": "ios-timeline-dark.webp",
+      "platform": "ios",
+      "screen": "ios-timeline",
+      "appearance": "dark",
+      "method": "simulator-screenshot",
+      "test": "TodayTourTests/testCaptureDark()",
+      "capturedAt": "2026-12-06T05:51:16.354Z"
+    },
+    {
+      "file": "ios-timeline-light.webp",
+      "platform": "ios",
+      "screen": "ios-timeline",
+      "appearance": "light",
+      "method": "simulator-screenshot",
+      "test": "TodayTourTests/testCaptureLight()",
+      "capturedAt": "2026-12-06T05:50:57.621Z"
+    }
+  ]
+}
