@@ -146,9 +146,7 @@ private struct ArticleBlock: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         case .image?:
-            if let image = block.image,
-               let size = image.width.flatMap { w in image.height.map { (w, $0) } } ?? (3, 2),
-               let media = Item.Media(kind: .image, url: image.url, width: size.0, height: size.1, altText: image.alt) {
+            if let image = block.image, let media = Self.media(for: image) {
                 VStack(alignment: .leading, spacing: 6) {
                     RemoteImage(media: media, maxHeight: 560, contentMode: .fit, pixels: 1600)
                     if !block.text.isEmpty {
@@ -167,6 +165,13 @@ private struct ArticleBlock: View {
     }
 
     /// Words with their links, underlined so they read as links in ink.
+    /// The picture as media for RemoteImage. Width and height come as a pair or not at all; without
+    /// them a 3:2 frame holds the place until the picture loads.
+    static func media(for image: ReaderArticle.Image) -> Item.Media? {
+        let size = image.width.flatMap { width in image.height.map { (width, $0) } } ?? (3, 2)
+        return Item.Media(kind: .image, url: image.url, width: size.0, height: size.1, altText: image.alt)
+    }
+
     static func text(_ paragraph: ReaderArticle.Paragraph) -> AttributedString {
         var text = AttributedString(paragraph.text)
         let length = paragraph.text.utf16.count
