@@ -48,10 +48,15 @@ struct ArticlePage: View {
                             .frame(width: 40, height: 40).clipShape(Circle())
                     }
                     VStack(alignment: .leading, spacing: 4) {
-                        if let author = page.author { Text(author).font(.headline) }
+                        // The writer named on the page beats the feed's name, which stands in when
+                        // the feed entry has no author of its own.
+                        if let author = article?.byline ?? page.author { Text(author).font(.headline) }
+                        // One small line: where it's from and when, in the reader's own time zone.
                         HStack {
                             Text(page.url?.host() ?? page.source)
-                            if let date = page.date { Text(date, style: .date) }
+                            if let date = page.date ?? article?.published {
+                                Text(date.formatted(date: .abbreviated, time: .shortened))
+                            }
                         }
                         .font(.caption)
                     }
@@ -63,9 +68,9 @@ struct ArticlePage: View {
                     Text("\(article.minutes) min read · Saved on this device")
                         .font(.caption).foregroundStyle(.secondary)
                     Divider()
-                    ForEach(article.paragraphs.indices, id: \.self) { i in
-                        Text(Self.text(article.paragraphs[i]))
-                            .font(.system(.title3, design: .serif)).lineSpacing(5)
+                    let blocks = article.blocks(under: page.title)
+                    ForEach(blocks.indices, id: \.self) { i in
+                        ArticleBlock(block: blocks[i])
                     }
                 } else {
                     if !page.summary.isEmpty { Text(page.summary).font(.system(.title3, design: .serif)) }
@@ -99,14 +104,80 @@ struct ArticlePage: View {
         }
     }
 
-    private static func text(_ paragraph: ReaderArticle.Paragraph) -> AttributedString {
-        let text = NSMutableAttributedString(string: paragraph.text)
-        for link in paragraph.links {
-            guard link.start >= 0, link.length > 0, link.start <= text.length - link.length,
-                  let url = URL(string: link.url) else { continue }
-            text.addAttribute(.link, value: url, range: NSRange(location: link.start, length: link.length))
+}
+
+/// One block of a Reader article, drawn by its kind.
+private struct ArticleBlock: View {
+    let block: ReaderArticle.Paragraph
+
+    var body: some View {
+        switch block.kind {
+        case .heading?:
+            Text(Self.text(block))
+                .font(.system(.title2, design: .serif, weight: .bold))
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, 8)
+        case .subheading?:
+            Text(Self.text(block))
+                .font(.system(.title3, design: .serif, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+                .padding(.top, 4)
+        case .standfirst?:
+            Text(Self.text(block))
+                .font(.system(.title3, design: .serif))
+                .foregroundStyle(.secondary)
+                .lineSpacing(4)
+        case .quote?:
+            Text(Self.text(block))
+                .font(.system(.title3, design: .serif).italic())
+                .lineSpacing(5)
+                .padding(.leading, 14)
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(.secondary).frame(width: 2)
+                }
+        case .item?:
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(verbatim: block.number.map { "\($0)." } ?? "•")
+                Text(Self.text(block)).lineSpacing(5)
+            }
+            .font(.system(.title3, design: .serif))
+        case .caption?:
+            Text(Self.text(block))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        case .image?:
+            if let image = block.image,
+               let size = image.width.flatMap { w in image.height.map { (w, $0) } } ?? (3, 2),
+               let media = Item.Media(kind: .image, url: image.url, width: size.0, height: size.1, altText: image.alt) {
+                VStack(alignment: .leading, spacing: 6) {
+                    RemoteImage(media: media, maxHeight: 560, contentMode: .fit, pixels: 1600)
+                    if !block.text.isEmpty {
+                        Text(Self.text(block))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        case nil:
+            Text(Self.text(block))
+                .font(.system(.title3, design: .serif))
+                .lineSpacing(5)
         }
-        return AttributedString(text)
+    }
+
+    /// Words with their links, underlined so they read as links in ink.
+    static func text(_ paragraph: ReaderArticle.Paragraph) -> AttributedString {
+        var text = AttributedString(paragraph.text)
+        let length = paragraph.text.utf16.count
+        for link in paragraph.links {
+            guard link.start >= 0, link.length > 0, link.start <= length - link.length,
+                  let url = URL(string: link.url),
+                  let range = Range(NSRange(location: link.start, length: link.length), in: text) else { continue }
+            text[range].link = url
+            text[range][AttributeScopes.SwiftUIAttributes.UnderlineStyleAttribute.self] = .single
+        }
+        return text
     }
 }
 

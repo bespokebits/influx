@@ -56,3 +56,197 @@ import Testing
         #expect(await ArticleLibrary(store: store).feedArticle(for: id)?.paragraphs.first?.text == "Inline content")
     }
 }
+
+/// Formatting and pictures: a news-network page laid out like the one that
+/// showed every line as body text (section label, byline, date, credit,
+/// story-stream box, author bio and ads all inline).
+@Suite struct ReaderFormattingTests {
+    let base = URL(string: "https://www.example.com/2026/12/8/ringside-roundup")!
+
+    func fixture() throws -> String {
+        let url = try #require(Bundle.module.url(forResource: "news-network-article", withExtension: "html", subdirectory: "Fixtures/reader"))
+        return try String(contentsOf: url, encoding: .utf8)
+    }
+
+    @Test func aNewsPageKeepsItsShapeAndDropsThePagesFurniture() throws {
+        let article = try #require(ReaderArticle.extract(try fixture(), base: base))
+        let blocks = article.paragraphs.map { "\($0.kind?.rawValue ?? "body"): \($0.text)" }
+        #expect(blocks == [
+            "standfirst: One star’s contract status will be talked about until it gets resolved. Plus, more rumors for the day!",
+            "image: Promotion via Example Images",
+            "heading: Lead rumor: the contract status",
+            "body: The subject of the star and her contract status continues to be a point of interest. There have been too many updates to count and we’ve got another that sounds awfully similar to ones before it.",
+            "body: She still has yet to sign, per a report.",
+            "image: The arena before the show. Example Photos",
+            "subheading: Other notes",
+            "item: A title rematch is being talked about for January, with both sides said to be interested in it.",
+            "item: The halftime show is still on the schedule, according to people who have seen the plans for it.",
+            "quote: All feelings internally are that they expect her to sign.",
+        ])
+        #expect(article.byline == "Jordan Avery")
+        #expect(article.published == ISO8601DateFormatter().date(from: "2026-12-08T06:00:00Z"))
+        #expect(article.format == ReaderArticle.currentFormat)
+    }
+
+    @Test func picturesAreTheArticlesOwnAtAUsefulSize() throws {
+        let article = try #require(ReaderArticle.extract(try fixture(), base: base))
+        let images = article.paragraphs.compactMap(\.image)
+        #expect(images.map(\.url) == [
+            "https://cdn.example.com/uploads/hero.jpg?w=1200",
+            "https://www.example.com/uploads/inline.jpg",
+        ])
+        #expect(images[0].width == 2400 && images[0].height == 1600)
+        #expect(images[0].alt == "A wrestler walks to the ring")
+        let inline = try #require(article.paragraphs.first { $0.image?.url.hasSuffix("inline.jpg") == true })
+        #expect(inline.links == [Item.Link(start: 27, length: 14, url: "https://example.com/photos")])
+    }
+
+    @Test func linksInTheBodyAreKept() throws {
+        let article = try #require(ReaderArticle.extract(try fixture(), base: base))
+        let body = try #require(article.paragraphs.first { $0.text.hasPrefix("The subject") })
+        #expect(body.links.map(\.url) == ["https://www.example.com/2026/12/1/updates"])
+    }
+
+    @Test func anArticlesOwnHeaderKeepsItsSummaryAndPictureOnly() throws {
+        let html = """
+            <head><meta property="og:title" content="A headline"><meta name="description" content="What it is about."></head>
+            <article><header><span>World</span><h1>A headline</h1><p>What it is about.</p><span>Share this</span>
+            <img src="https://cdn.example.com/lead.jpg" width="1600" height="900"></header>
+            <p>The words of the article, which go on for long enough to be read as the body.</p></article>
+            """
+        let article = try #require(ReaderArticle.extract(html, base: base))
+        #expect(article.paragraphs.map { $0.kind?.rawValue ?? "body" } == ["standfirst", "image", "body"])
+    }
+
+    @Test func orderedListsAreNumbered() throws {
+        let article = try #require(ReaderArticle.extract("<article><p>Steps to follow, in the order given here by the team.</p><ol><li>First</li><li>Second</li></ol></article>", base: base))
+        #expect(article.paragraphs.compactMap(\.number) == [1, 2])
+    }
+
+    @Test func orderedListsKeepTheirOwnNumbers() throws {
+        let intro = "<p>Steps to follow, in the order given here by the team.</p>"
+        func numbers(_ list: String) throws -> [Int] {
+            try #require(ReaderArticle.extract("<article>\(intro)\(list)</article>", base: base)).paragraphs.compactMap(\.number)
+        }
+        #expect(try numbers("<ol start='5'><li>Fifth step</li><li>Sixth step</li></ol>") == [5, 6])
+        #expect(try numbers("<ol reversed start='3'><li>Third</li><li>Second</li><li>First</li></ol>") == [3, 2, 1])
+        #expect(try numbers("<ol><li>One</li><li value='7'>Seven</li><li>Eight</li></ol>") == [1, 7, 8])
+        #expect(try numbers("<ol start='9223372036854775807'><li>Last</li><li>After</li></ol>") == [Int.max])
+        #expect(try numbers("<ol reversed start='-9223372036854775808'><li>Least</li><li>After</li></ol>") == [Int.min])
+    }
+
+    @Test func listItemsWithoutClosingTagsEndWithTheirList() throws {
+        let html = "<article><p>Steps to follow, in the order given here by the team.</p><ul><li>First<li>Second</ul><p>Article body.</p></article>"
+        let article = try #require(ReaderArticle.extract(html, base: base))
+        #expect(article.paragraphs.map { $0.kind?.rawValue ?? "body" } == ["body", "item", "item", "body"])
+        let nested = "<article><p>Steps to follow, in the order given here by the team.</p><ul><li>Outer<ul><li>Inner</ul><li>Next</ul><p>Article body.</p></article>"
+        let second = try #require(ReaderArticle.extract(nested, base: base))
+        #expect(second.paragraphs.map { $0.kind?.rawValue ?? "body" } == ["body", "item", "item", "item", "body"])
+    }
+
+    @Test func linkedListItemsAndLinksAfterTheFirstParagraphStay() throws {
+        let html = """
+            <article><p>Here are the resources we leaned on most this week while we planned the move, and each one is worth a read on its own.</p>
+            <ul><li><a href='/first'>First resource</a></li><li><a href='/second'>Second resource</a></li></ul>
+            <p><a href='/third'>Third resource</a></p></article>
+            """
+        let article = try #require(ReaderArticle.extract(html, base: base))
+        #expect(article.paragraphs.map(\.text).suffix(3) == ["First resource", "Second resource", "Third resource"])
+        #expect(article.paragraphs.first { $0.text == "First resource" }?.kind == .item)
+    }
+
+    @Test func aRoundupOfLinksInAFeedEntryStays() throws {
+        let article = try #require(ReaderArticle.extract("<ul><li><a href='/first'>First resource</a></li></ul>", base: base))
+        #expect(article.paragraphs.map(\.text) == ["First resource"])
+    }
+
+    @Test func picturesOnHostsThatOnlyLookLikeTrackersStay() throws {
+        let kept = ["https://static01.nyt.com/images/a.jpg", "https://blogger.googleusercontent.com/img/b.jpg", "https://cdn.example.com/c.jpg"]
+        let dropped = ["https://t.co/i/p.jpg", "https://ads.example.com/a.jpg", "https://c.amazon-adsystem.com/x.jpg",
+                       "https://www.google-analytics.com/c.jpg", "https://securepubads.g.doubleclick.net/p.jpg"]
+        let images = (kept + dropped).map { "<img src='\($0)' width='800' height='600'>" }.joined()
+        let html = "<article><p>The words of the article, long enough to read as its body.</p>\(images)</article>"
+        let article = try #require(ReaderArticle.extract(html, base: base))
+        #expect(article.paragraphs.compactMap(\.image?.url) == kept)
+    }
+
+    @Test func compactAndMultilineSrcsetsPickTheLargePicture() throws {
+        for srcset in ["/thumb.jpg 100w,/large.jpg 1600w", "/thumb.jpg 100w,\n  /large.jpg 1600w", "/thumb.jpg 100w, /large.jpg 1600w"] {
+            let html = "<article><p>The words of the article, long enough to read as its body.</p><img srcset='\(srcset)' src='/thumb.jpg'></article>"
+            let article = try #require(ReaderArticle.extract(html, base: base))
+            #expect(article.paragraphs.compactMap(\.image?.url).first?.hasSuffix("/large.jpg") == true, "\(srcset)")
+        }
+    }
+
+    @Test func aPictureWithOneSizeKeepsNeither() throws {
+        let html = "<article><p>The words of the article, long enough to read as its body.</p><img src='/a.jpg' width='600'><img src='/b.jpg' width='600' height='400'></article>"
+        let images = try #require(ReaderArticle.extract(html, base: base)).paragraphs.compactMap(\.image)
+        #expect(images.map(\.width) == [nil, 600])
+        #expect(images.map(\.height) == [nil, 400])
+    }
+
+    @Test func aPictureAlsoShownOutsideTheArticleStaysInIt() throws {
+        let html = "<img src='/hero.jpg'><article><p>The words of the article, long enough to read as its body.</p><img src='/hero.jpg'><img src='/hero.jpg'></article>"
+        let article = try #require(ReaderArticle.extract(html, base: base))
+        #expect(article.paragraphs.compactMap(\.image?.url) == ["https://www.example.com/hero.jpg"])
+    }
+
+    @Test func aDateThatStartsASentenceIsPartOfIt() throws {
+        let html = "<article><p>The words of the article, long enough to read as its body and then some more.</p><p><time datetime='2026-12-08'>December 8, 2026</time> was the day the strike began.</p></article>"
+        let article = try #require(ReaderArticle.extract(html, base: base))
+        #expect(article.paragraphs.last?.text == "December 8, 2026 was the day the strike began.")
+        #expect(article.published == nil)
+    }
+
+    @Test func theDateInsideABylineIsTheDateNotTheName() throws {
+        let body = "<p>The words of the article, long enough to read as its body and then some more.</p>"
+        let one = "<article><div class='byline'>By Jane Doe <time datetime='2026-12-08T06:00:00Z'>December 8, 2026</time></div>\(body)</article>"
+        let first = try #require(ReaderArticle.extract(one, base: base))
+        #expect(first.byline == "Jane Doe")
+        #expect(first.published == ISO8601DateFormatter().date(from: "2026-12-08T06:00:00Z"))
+        let two = "<article><div class='byline'><span>Jane Doe</span> · <span class='date'>Dec 8, 2026</span></div>\(body)</article>"
+        #expect(try #require(ReaderArticle.extract(two, base: base)).byline == "Jane Doe")
+    }
+
+    @Test func theWinningArticleKeepsItsOwnWriterAndDate() throws {
+        let html = """
+            <article><div class='byline'>By Preview Writer</div><time datetime='2026-12-01T06:00:00Z'>Dec 1</time><p>A short teaser.</p></article>
+            <article><div class='byline'>By Real Writer</div><time datetime='2026-12-08T06:00:00Z'>Dec 8</time>
+            <p>The words of the article, long enough to read as its body and then some more words besides.</p>
+            <p>And another paragraph that makes this article the longest one on the page by far.</p></article>
+            """
+        let article = try #require(ReaderArticle.extract(html, base: base))
+        #expect(article.byline == "Real Writer")
+        #expect(article.published == ISO8601DateFormatter().date(from: "2026-12-08T06:00:00Z"))
+        let outer = "<div class='byline'>By Page Writer</div><article><p>The words of the article, long enough to read as its body.</p></article>"
+        #expect(try #require(ReaderArticle.extract(outer, base: base)).byline == "Page Writer")
+    }
+
+    @Test func thePageHeadlineIsNotShownTwice() throws {
+        let article = try #require(ReaderArticle.extract("<article><h1>Big news today</h1><p>The words of the article, long enough to read.</p></article>", base: base))
+        #expect(article.blocks(under: "Big News Today").map(\.text) == ["The words of the article, long enough to read."])
+        #expect(article.blocks(under: "Something else").count == 2)
+    }
+
+    @Test func articlesKeptBeforeFormatTwoStillDecode() throws {
+        let old = Data(#"{"paragraphs":[{"text":"Kept text","links":[]}]}"#.utf8)
+        let article = try JSONDecoder().decode(ReaderArticle.self, from: old)
+        #expect(article.paragraphs.first?.kind == nil)
+        #expect(article.format == nil)
+    }
+
+    @Test func aPageKeptUnderAnOlderFormatIsFetchedAgainOnce() async throws {
+        let store = try InfluxStore.inMemory()
+        let url = URL(string: "https://example.com/older")!
+        var old = ReaderArticle(paragraphs: [.init(text: "Old text", links: [])], format: nil)
+        old.format = nil
+        try await store.saveReaderArticle(old, at: url)
+        let offline = FakeHTTPClient(routes: [:])
+        #expect(await ArticleLibrary(store: store, resolver: .testing(offline)).article(at: url)?.paragraphs.first?.text == "Old text")
+        let http = FakeHTTPClient(routes: [url.absoluteString: .init(headers: ["Content-Type": "text/html"], text: "<article><h2>New</h2><p>New text.</p></article>")])
+        let library = ArticleLibrary(store: store, resolver: .testing(http))
+        #expect(await library.article(at: url)?.paragraphs.map(\.text) == ["New", "New text."])
+        _ = await library.article(at: url)
+        #expect(http.requests.count == 1)
+    }
+}

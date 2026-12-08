@@ -25,8 +25,11 @@ public actor ArticleLibrary {
     }
 
     public func article(at url: URL) async -> ReaderArticle? {
-        if let cached = try? await store.readerArticle(url) { return cached }
-        if let task = loading[url] { return await task.value }
+        // A page kept under an older format is fetched again, and kept as
+        // it is when the fetch fails.
+        let cached = try? await store.readerArticle(url)
+        if let cached, (cached.format ?? 1) >= ReaderArticle.currentFormat { return cached }
+        if let task = loading[url] { return await task.value ?? cached }
         let task = Task { [store, resolver] () -> ReaderArticle? in
             let limit = 2 * 1024 * 1024
             var article: ReaderArticle?
@@ -43,7 +46,7 @@ public actor ArticleLibrary {
         loading[url] = task
         let article = await task.value
         loading[url] = nil
-        return article
+        return article ?? cached
     }
 
     /// One background fetch at a time. Failed pages can be retried at the
