@@ -5,7 +5,7 @@ import Foundation
 public struct ReaderArticle: Codable, Sendable, Hashable {
     /// Raised whenever extraction gets better. A page kept under an older
     /// format is fetched again when it is opened, and kept if that fails.
-    public static let currentFormat = 2
+    public static let currentFormat = 3
 
     public struct Image: Codable, Sendable, Hashable {
         public var url: String
@@ -124,6 +124,8 @@ private struct ReaderExtractor {
     var outside: (byline: String, published: Date?)?
     var articleLength = 0
     var sections: [String] = []
+    /// Whether the page has a main column the reader went into.
+    var sawMain = false
 
     /// An element whose contents are skipped, and how deep it is nested in itself.
     var ignored: (name: String, depth: Int)?
@@ -189,11 +191,14 @@ private struct ReaderExtractor {
     /// newsletter boxes, related stories and author bios.
     static let furniture = [
         "ad", "ads", "adv", "advert", "adverts", "advertisement", "advertising", "dfp", "gpt", "sponsor", "sponsored",
-        "promo", "promoted", "newsletter", "subscribe", "subscription", "paywall", "social", "share", "sharing",
+        "promo", "promoted", "newsletter", "subscribe", "subscription", "social", "share", "sharing",
         "comment", "comments", "related", "recirc", "recirculation", "storystream", "story-stream", "more-from",
         "read-more", "breadcrumb", "breadcrumbs", "popup", "modal", "sidebar", "toolbar", "outbrain", "taboola",
         "bio", "author-bio", "sr-only", "screen-reader", "visually-hidden", "skip-link", "nav", "menu", "tag-list",
     ]
+    /// A byline is named by what it is: one of these ends one of its class names or its id, as in
+    /// "byline", "author__byline" or "post-author", but not "article-author-ruler", which is a whole
+    /// story laid out with an author line.
     static let bylineWords = ["byline", "author", "authors", "author-name", "contributor", "contributors"]
     static let dateWords = ["date", "dateline", "timestamp", "pubdate", "published", "publish-date", "time-ago"]
     static let captionWords = ["caption", "credit", "photo-credit", "image-credit", "credits"]
@@ -224,6 +229,20 @@ private struct ReaderExtractor {
         }
         if dashed.last != "-" { dashed.append("-") }
         return dashed
+    }
+
+    /// Whether one of the class names or the id ends with one of `list`'s words, as whole words.
+    static func endsWith(_ attributes: [String: String], _ list: [String]) -> Bool {
+        let tokens = ((attributes["class"] ?? "") + " " + (attributes["id"] ?? "")).lowercased()
+            .split(whereSeparator: \.isWhitespace)
+            .filter { token in !modifierPrefixes.contains { token.hasPrefix($0) } }
+        return tokens.contains { token in
+            let parts = token.split { !($0.isLetter || $0.isNumber) }
+            return list.contains { word in
+                let wanted = word.split(separator: "-")
+                return parts.count >= wanted.count && Array(parts.suffix(wanted.count)) == wanted
+            }
+        }
     }
 
     static func matches(_ words: String, _ list: [String]) -> Bool {
@@ -257,6 +276,13 @@ private struct ReaderExtractor {
                 index = html.index(after: end)
                 position = index
                 tagFound(tag)
+                // A script's or style's contents are text, not markup: a "<div" or a "<" comparison
+                // in them must not open, close or hide anything, so jump to the element's end tag.
+                if let raw = Self.rawContent(tag) {
+                    let close = Self.endTag(raw, in: html[index...])
+                    if raw == "title" { text(html[index..<(close ?? html.endIndex)]) }
+                    index = close ?? html.endIndex
+                }
             } else {
                 let end = html[html.index(after: index)...].firstIndex(of: "<") ?? html.endIndex
                 text(html[index..<end])
@@ -270,12 +296,36 @@ private struct ReaderExtractor {
             blocks = bestArticle
             if !bestByline.isEmpty { bylineText = bestByline }
             if let bestPublished { published = bestPublished }
-        } else if let found = candidates.reversed().first(where: { $0.contains { $0.kind != .image } }) {
-            blocks = found
+        } else if let found = candidates.indices.reversed().first(where: { candidates[$0].contains { $0.kind != .image } }),
+                  found > 0 || !sawMain {
+            // A page with a main column that came out empty has lost its story somewhere; the rest of
+            // the page is its banners and footer, so there's no reader view rather than that.
+            blocks = candidates[found]
         } else {
             return nil
         }
         return tidy(blocks)
+    }
+
+    /// Elements whose contents are raw text in HTML, never markup.
+    static let rawContentElements: Set<String> = ["script", "style", "textarea", "title", "noscript", "xmp", "iframe", "noembed", "noframes"]
+
+    /// The name of a raw-text element this opening tag starts, if it starts one.
+    static func rawContent(_ tag: Substring) -> String? {
+        guard tag.first != "/", tag.last != "/" else { return nil }
+        let name = tag.prefix { $0.isLetter || $0.isNumber }.lowercased()
+        return rawContentElements.contains(name) ? name : nil
+    }
+
+    /// Where `</name` starts in the text, as a whole tag name.
+    static func endTag(_ name: String, in text: Substring) -> String.Index? {
+        var from = text.startIndex
+        while let found = text[from...].range(of: "</" + name, options: .caseInsensitive) {
+            let after = text[found.upperBound...].first
+            if after == nil || after == ">" || after == "/" || after!.isWhitespace { return found.lowerBound }
+            from = found.upperBound
+        }
+        return nil
     }
 
     mutating func tagFound(_ tag: Substring) {
@@ -312,6 +362,8 @@ private struct ReaderExtractor {
         // Page furniture and anything hidden is skipped whole.
         let hidden = attributes["aria-hidden"] == "true" || attributes["hidden"] != nil
             || ["navigation", "complementary", "banner", "contentinfo", "dialog", "alert"].contains(attributes["role"] ?? "")
+            // An element an ad server fills or tracks, such as a sponsored video player.
+            || attributes.keys.contains { $0.hasPrefix("data-ad-") || $0.hasSuffix("-ad-id") || $0.hasSuffix("-ad-slot") }
         let words = Self.words(attributes)
         let container = ["html", "body", "main", "article"].contains(name)
         let startsSkip = Self.skippedElements.contains(name)
@@ -323,7 +375,7 @@ private struct ReaderExtractor {
             return
         }
         if bylineElement == nil, !selfClosing, !container, name != "section",
-           Self.matches(words, Self.bylineWords) || attributes["rel"] == "author",
+           Self.endsWith(attributes, Self.bylineWords) || attributes["rel"] == "author",
            paragraph.text.split(whereSeparator: \.isWhitespace).count <= 2 {
             // "by" before the author's name belongs to the byline, not the body.
             if ["by", "written by"].contains(paragraph.text.lowercased()) {
@@ -365,6 +417,7 @@ private struct ReaderExtractor {
         switch name {
         case "article", "main":
             finish()
+            if name == "main" { sawMain = true }
             let wasArticle = level == 2
             if sections.count < 32 { sections.append(name) }
             if !wasArticle, level == 2 {

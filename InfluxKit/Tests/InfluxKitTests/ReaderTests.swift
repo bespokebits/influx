@@ -118,6 +118,39 @@ import Testing
         #expect(article.paragraphs.map { $0.kind?.rawValue ?? "body" } == ["standfirst", "image", "body"])
     }
 
+    /// Script inside an ad box can hold markup in its strings and stray `<` comparisons, and none of
+    /// that may knock the reader off the story into the page's own leftovers.
+    @Test func scriptStringsInsideAdsDontSwallowTheStory() throws {
+        let url = try #require(Bundle.module.url(forResource: "ad-interstitial-article", withExtension: "html", subdirectory: "Fixtures/reader"))
+        let html = try String(contentsOf: url, encoding: .utf8)
+        let article = try #require(ReaderArticle.extract(html, base: base))
+        let text = article.paragraphs.map(\.text).joined(separator: "\n")
+        #expect(text.contains("hospice like a hotel"))
+        #expect(text.contains("opens online this week"))
+        #expect(text.contains("between a parent and child"))
+        for junk in ["redirected", "Newswire", "Powered by", "Copyright", "Not the story", "unrelated", "Related Stories",
+                     "Watch on", "More Stories", "Preferred Source", "Services to share"] {
+            #expect(!text.contains(junk), "kept \(junk)")
+        }
+        #expect(article.paragraphs.contains { $0.image?.url.contains("quiet-hours.jpg") == true })
+    }
+
+    /// "Author" inside a longer class name, as in a story laid out with an author ruler, doesn't make
+    /// the whole story a byline; a class that ends in it does.
+    @Test func aBylineIsNamedByTheEndOfItsClass() throws {
+        let story = "<p>A whole paragraph of the story that has to stay in the body, not the byline.</p>"
+        let ruled = try #require(ReaderArticle.extract("<article><div class='article-author-ruler post'>\(story)</div></article>", base: base))
+        #expect(ruled.paragraphs.map(\.text).contains { $0.contains("has to stay in the body") })
+        let named = try #require(ReaderArticle.extract("<article><div class='post-author'>Sam Writer</div>\(story)</article>", base: base))
+        #expect(named.byline == "Sam Writer")
+    }
+
+    /// A page whose main column comes out empty gives no reader view rather than its footer.
+    @Test func anEmptyMainColumnGivesNothingRatherThanThePagesLeftovers() {
+        let html = "<body><div id='timer'>You will be redirected back to your article in seconds</div><main><script>var a = 1;</script></main><p>Copyright 2026 Example Media, LLC. All Rights Reserved.</p></body>"
+        #expect(ReaderArticle.extract(html, base: base) == nil)
+    }
+
     @Test func orderedListsAreNumbered() throws {
         let article = try #require(ReaderArticle.extract("<article><p>Steps to follow, in the order given here by the team.</p><ol><li>First</li><li>Second</li></ol></article>", base: base))
         #expect(article.paragraphs.compactMap(\.number) == [1, 2])
