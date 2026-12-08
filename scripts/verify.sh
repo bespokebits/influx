@@ -62,7 +62,8 @@ sync_server=server/sync-server
 rules() {
   if [ -x scripts/check-template.sh ]; then scripts/check-template.sh; fi
   python3 scripts/test_check_publication.py
-  python3 scripts/test_sync_watch.py
+  # The watch helper is private and absent from the public mirror.
+  if [ -f scripts/sync-watch.py ]; then python3 scripts/test_sync_watch.py; fi
   python3 scripts/test_device_install_queue.py
   python3 scripts/test_test_mac_install.py
   node --test scripts/test_xcode_cloud_lane.mjs scripts/test_bluesky_scopes.mjs scripts/test_bluesky_scope_proof.mjs \
