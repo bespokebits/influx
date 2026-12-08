@@ -700,6 +700,26 @@ private struct ElsewhereClient: HTTPClient {
         #expect(sources.allSatisfy { $0.kind == .sammyFeed && $0.accountID == accountID })
     }
 
+    /// A feed the server renamed after it was added takes the new name
+    /// from the feed list, and keeps its colour (#435).
+    @Test func aFeedRenamedOnTheServerTakesItsNewName() async throws {
+        let renamed = json([
+            "account": ["id": "sub42", "server": "https://sammy.example"],
+            "feeds": [["id": feedID, "key": "picks", "title": "My posts", "feedUrl": feedURL]],
+        ])
+        let http = FakeHTTPClient { _ in .init(headers: listHeaders, body: renamed) }
+        let store = try InfluxStore.inMemory()
+        var added = source
+        added.colorIndex = 5
+        try await store.save(sources: [added])
+
+        let listed = try await makeConnector(try makeAccount(http), http).availableSources()
+        #expect(try await store.updateTitles(from: listed) == [source.id])
+        let stored = try #require(try await store.sources().first)
+        #expect(stored.title == "My posts")
+        #expect(stored.colorIndex == 5)
+    }
+
     @Test func theAccountAndFeedFieldsDecodeLeniently() throws {
         for id in ["" as Any, 42, NSNull(), ["x"]] {
             let list = try SammyFeedList.decode(json(["account": ["id": id, "server": 7], "feeds": []]))

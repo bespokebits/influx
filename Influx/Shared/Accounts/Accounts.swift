@@ -242,8 +242,14 @@ final class Accounts {
             // Back to the reader's place, so every post after it is here,
             // as it is on their other devices.
             let place = try? await store.earliestLastReadDate()
+            var renamed = false
             for account in accounts where account.isSignedIn {
                 guard let connector = connector(for: account) else { continue }
+                // A Sammy feed's name can change on the server, and only
+                // its feed list says so: read beside the fetches, so it
+                // never holds them up.
+                let readsFeeds = account.service == .sammy && !account.isRefused
+                async let listed = Self.listedFeeds(with: connector, reads: readsFeeds)
                 let refresher = Refresher(store: store)
                 if onlyDue {
                     let due = timer.begin(account.sources)
@@ -261,7 +267,9 @@ final class Accounts {
                 if let home = account.sources.first(where: { Self.homeKinds.contains($0.kind) }) {
                     _ = try? await refresher.refreshBookmarks(of: home, with: connector)
                 }
+                if let feeds = await listed, await updateTitles(from: feeds, of: account) { renamed = true }
             }
+            if renamed { await load() }
             nextPassAt = Date().addingTimeInterval(RefreshCadence.slow * RefreshSchedule.randomJitter())
             onlyDue = false
         } while refreshAgain
@@ -741,13 +749,33 @@ final class Accounts {
     }
 
     /// The lists (Mastodon), saved feeds (Bluesky) or feeds (Sammy) the
-    /// account offers as sources, and whether each is added.
+    /// account offers as sources, and whether each is added. The added
+    /// ones take the names the service gives them now.
     func lists(for account: Account) async throws -> [(source: Source, isAdded: Bool)] {
         guard let connector = connector(for: account) else { return [] }
         let added = Set(account.sources.map(\.id))
-        return try await connector.availableSources()
-            .filter { !Self.homeKinds.contains($0.kind) }
-            .map { ($0, added.contains($0.id)) }
+        let listed = try await connector.availableSources().filter { !Self.homeKinds.contains($0.kind) }
+        if await updateTitles(from: listed, of: account) { await load() }
+        return listed.map { ($0, added.contains($0.id)) }
+    }
+
+    /// Gives the account's added sources the titles in `listed`, what its
+    /// service lists now, so a feed renamed there shows its new name here
+    /// and on the reader's other devices. Only the title changes. Says
+    /// whether any source was renamed; a failure renames nothing.
+    private func updateTitles(from listed: [Source], of account: Account) async -> Bool {
+        let added = Set(account.sources.map(\.id))
+        let ours = listed.filter { $0.accountID == account.id && added.contains($0.id) }
+        guard !ours.isEmpty else { return false }
+        return !((try? await store.updateTitles(from: ours)) ?? []).isEmpty
+    }
+
+    /// The feeds a Sammy account lists now, read beside a refresh pass so
+    /// a feed renamed on the server takes its new name; nil when `reads` is
+    /// false or the read fails, which the pass never waits on or shows.
+    private nonisolated static func listedFeeds(with connector: any Connector, reads: Bool) async -> [Source]? {
+        guard reads else { return nil }
+        return try? await connector.availableSources()
     }
 
     /// Adds or removes `list`, after any change to it asked for before,

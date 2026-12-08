@@ -89,6 +89,30 @@ public final class InfluxStore: Sendable {
         return true
     }
 
+    /// Gives the stored sources the titles their service lists for them
+    /// now, e.g. a feed the server renamed after it was added. Only the
+    /// title changes: a source's colour and everything else stay as
+    /// stored, and a source in `listed` that isn't stored is not added.
+    /// Each source renamed goes to iCloud on the next sync. Returns the IDs
+    /// of the sources renamed.
+    @discardableResult
+    public func updateTitles(from listed: [Source], at now: Date = Date()) async throws -> [String] {
+        let titles = listed.map { ($0.id, $0.title) }
+        guard !titles.isEmpty else { return [] }
+        return try await writer.write { db in
+            var renamed: [String] = []
+            var seen: Set<String> = []
+            // A source listed twice takes its first title.
+            for (id, title) in titles where seen.insert(id).inserted {
+                try db.execute(sql: "UPDATE source SET title = ? WHERE id = ? AND title IS NOT ?", arguments: [title, id, title])
+                guard db.changesCount > 0 else { continue }
+                try SyncLog.recordChange(db, .source, key: id, at: now)
+                renamed.append(id)
+            }
+            return renamed
+        }
+    }
+
     /// Removes a source and every item it brought in, on every device.
     public func delete(sourceID: String, at now: Date = Date()) async throws {
         try await writer.write { db in
