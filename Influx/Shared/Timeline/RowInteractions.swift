@@ -93,6 +93,17 @@ final class RowInteractions {
         try? await app.store.item(id: row.threadItemID ?? row.id)
     }
 
+    /// The long-form article that the stored rich post `itemID`'s thread
+    /// carries, for its link card (ADR 0031). Nil when the post or its
+    /// account isn't on this device, it names no thread, the thread can't
+    /// be read, or it carries none: the card's page is then read instead.
+    func longform(ofPost itemID: Int64) async -> ReaderArticle? {
+        guard let item = try? await app.store.item(id: itemID),
+              let connector = app.connector(forSource: item.sourceID),
+              connector.offersThread(of: ItemReference(item)) else { return nil }
+        return try? await app.postActions.thread(of: item, with: connector).article
+    }
+
     func markRead(_ row: TimelineRow) {
         let store = app.store
         Task { try? await store.setArticle(mergeKey: row.mergeKey, read: true) }

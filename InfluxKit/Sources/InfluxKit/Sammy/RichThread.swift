@@ -47,6 +47,10 @@ struct RichThread: Sendable, Hashable {
     /// Oldest first, none earlier than the focus.
     var continuations: [RichFeedPage.Post]
     var gaps: [PostThread.Gap]
+    /// The focus's long-form body (contract version 11), when the source
+    /// found one and it can be shown. Only the focus's is read: a context
+    /// post's is ignored, as a page item's is.
+    var longform: RichFeedPage.Longform? = nil
 
     /// The thread in `data`, asked for as `ref` on the post `focusID`.
     /// Unlike a page, a thread that breaks any rule is refused whole: the
@@ -104,7 +108,8 @@ struct RichThread: Sendable, Hashable {
             let found = PostThread.Gap(position: position, reason: reason)
             if !gaps.contains(found) { gaps.append(found) }
         }
-        return RichThread(ref: ref, ancestors: ancestors, focus: focus, continuations: continuations, gaps: gaps)
+        return RichThread(ref: ref, ancestors: ancestors, focus: focus, continuations: continuations, gaps: gaps,
+                          longform: raw.focus.longform.flatMap(RichFeedPage.longform))
     }
 
     private struct Raw: Decodable {
@@ -127,13 +132,15 @@ struct RichThread: Sendable, Hashable {
     /// continuations follow the post as its replies, each one level in:
     /// the contract says they continue it, not which one answers which.
     /// Every post's media, and its quote's, is granted by the thread.
+    /// The focus's long-form body is the thread's article, by its author.
     func postThread(feedID: String, source: Source, fetchedAt: Date) -> PostThread {
         let item = { (post: RichFeedPage.Post) in
             RichFeedMapper.item(from: post, feedID: feedID, source: source, fetchedAt: fetchedAt, thread: ref)
         }
         return PostThread(
             ancestors: ancestors.map(item), post: item(focus),
-            replies: continuations.map { PostThread.Reply(item: item($0), depth: 1) }, gaps: gaps
+            replies: continuations.map { PostThread.Reply(item: item($0), depth: 1) }, gaps: gaps,
+            article: longform.map { ReaderArticle.longform($0, byline: focus.authorName, published: focus.publishedAt) }
         )
     }
 }

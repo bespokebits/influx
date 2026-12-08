@@ -74,7 +74,7 @@ struct ReaderPage: View {
 
     var body: some View {
         switch destination {
-        case .article(let article): ArticlePage(page: article, library: interactions.articles)
+        case .article(let article): ArticlePage(page: article, library: interactions.articles, interactions: interactions)
         case .thread(let post, let boost): ThreadPage(post: post, interactions: interactions, boost: boost)
         case .post(let post, let boost): ThreadPage(post: post, interactions: interactions, alone: true, boost: boost)
         case .quote(let quote):
@@ -134,7 +134,7 @@ private struct ThreadPage: View {
                         // since a gap doesn't say where in it they fall.
                         if let note = thread.missingNote(at: .ancestors) { ThreadMissingNoteView(note: note, wholeThread: thread.wholeThread) }
                         ForEach(thread.ancestors, id: \.remoteID) { entry(for: $0, depth: 0, isFocus: false) }
-                        entry(for: thread.post, depth: 0, isFocus: true).id("focus")
+                        entry(for: thread.post, depth: 0, isFocus: true, article: thread.article).id("focus")
                         ForEach(thread.replies, id: \.item.remoteID) { entry(for: $0.item, depth: $0.depth, isFocus: false) }
                         if let note = thread.missingNote(at: .replies) { ThreadMissingNoteView(note: note, wholeThread: thread.wholeThread) }
                     } else {
@@ -207,7 +207,9 @@ private struct ThreadPage: View {
         #endif
     }
 
-    private func entry(for item: Item, depth: Int, isFocus: Bool) -> some View {
+    /// `article` is the post's long-form article, which its link card
+    /// opens (ADR 0031): only the thread's own post has one.
+    private func entry(for item: Item, depth: Int, isFocus: Bool, article: ReaderArticle? = nil) -> some View {
         var shown = item
         if let viewer = viewers[item.mergeKey] { shown.viewer = viewer }
         let ownBookmark = ownBookmarks.contains(item.mergeKey)
@@ -217,6 +219,7 @@ private struct ThreadPage: View {
         // The opened post keeps the boost that put its row in the feed: a
         // fetched thread holds only the original post.
         return ThreadPostView(item: shown, depth: depth, isFocus: isFocus, boost: isFocus ? boost : nil,
+                              longform: article.map { ArticleDestination.Longform.article($0) },
                               opensThread: opensThread,
                               actions: ownBookmark ? [.bookmark] : [.boost, .like, .bookmark],
                               reply: interactions.replyConnector(for: item) == nil ? nil : { replyTarget = item }, open: open) { toggle in
@@ -304,6 +307,9 @@ private struct ThreadPostView: View {
     let isFocus: Bool
     /// "Boosted by …" above the opened post, when a boost put it in the feed.
     var boost: String? = nil
+    /// What its link card opens in place of the page, for a rich post
+    /// that is a long-form article.
+    var longform: ArticleDestination.Longform? = nil
     /// Whether tapping the post opens its own thread on top.
     let opensThread: Bool
     /// The icons under the post, shown when it has viewer state.
@@ -323,7 +329,7 @@ private struct ThreadPostView: View {
                 NavigationLink(value: ReaderDestination.thread(item)) { postText }.buttonStyle(.plain)
             }
             if let card = item.linkCard, let url = URL(string: card.url), ["https", "http"].contains(url.scheme?.lowercased()) {
-                NavigationLink(value: ReaderDestination.article(ArticleDestination(card: card, url: url))) {
+                NavigationLink(value: ReaderDestination.article(ArticleDestination(card: card, url: url, longform: longform))) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(card.site.uppercased()).font(.caption2).foregroundStyle(Color.paint(Broadsheet.ink2))
                         Text("\(card.title) ›").font(.system(.subheadline, design: .serif)).foregroundStyle(Color.paint(Broadsheet.ink))

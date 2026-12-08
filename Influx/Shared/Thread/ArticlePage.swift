@@ -11,6 +11,27 @@ struct ArticleDestination: Hashable {
     var author: String?
     var date: Date?
     var summary: String
+    /// Where the full text comes from in place of the page, for a rich
+    /// post's link card; nil for every other page.
+    var longform: Longform?
+
+    /// A rich post's long-form article (ADR 0031), shown in place of the
+    /// page its card links to, which the Reader can't read: already read
+    /// with the post's thread, or read from it when the page opens. When
+    /// the thread can't be read or carries none, the page is read as any
+    /// other.
+    enum Longform: Hashable {
+        case article(ReaderArticle)
+        /// The stored rich post whose thread carries it.
+        case post(itemID: Int64)
+
+        var article: ReaderArticle? {
+            switch self {
+            case .article(let article): article
+            case .post: nil
+            }
+        }
+    }
 
     init(row: TimelineRow, url: URL?) {
         itemID = row.id
@@ -23,20 +44,29 @@ struct ArticleDestination: Hashable {
         summary = row.body
     }
 
-    init(card: Item.LinkCard, url: URL) {
+    init(card: Item.LinkCard, url: URL, longform: Longform? = nil) {
         self.url = url
         title = card.title
         source = card.site
         summary = card.summary ?? ""
+        self.longform = longform
     }
 }
 
 struct ArticlePage: View {
     let page: ArticleDestination
     let library: ArticleLibrary
+    let interactions: RowInteractions
     @State private var article: ReaderArticle?
     @State private var loading = true
     @State private var attempt = 0
+    /// Whether `article` is a rich post's long-form article, read from its
+    /// thread rather than kept on this device.
+    @State private var fromPost = false
+
+    /// What the page shows: one read here, or the long-form article the
+    /// page was opened with, at once.
+    private var shown: ReaderArticle? { article ?? page.longform?.article }
 
     var body: some View {
         ScrollView {
@@ -50,11 +80,11 @@ struct ArticlePage: View {
                     VStack(alignment: .leading, spacing: 4) {
                         // The writer named on the page beats the feed's name, which stands in when
                         // the feed entry has no author of its own.
-                        if let author = article?.byline ?? page.author { Text(author).font(.headline) }
+                        if let author = shown?.byline ?? page.author { Text(author).font(.headline) }
                         // One small line: where it's from and when, in the reader's own time zone.
                         HStack {
                             Text(page.url?.host() ?? page.source)
-                            if let date = page.date ?? article?.published {
+                            if let date = page.date ?? shown?.published {
                                 Text(date.formatted(date: .abbreviated, time: .shortened))
                             }
                         }
@@ -64,9 +94,16 @@ struct ArticlePage: View {
                 Text(page.title)
                     .font(.system(.largeTitle, design: .serif, weight: .semibold))
                     .accessibilityAddTraits(.isHeader)
-                if let article {
-                    Text("\(article.minutes) min read · Saved on this device")
-                        .font(.caption).foregroundStyle(.secondary)
+                if let article = shown {
+                    Group {
+                        // A long-form article is read from its post's thread, not kept here.
+                        if fromPost || page.longform?.article != nil {
+                            Text("\(article.minutes) min read")
+                        } else {
+                            Text("\(article.minutes) min read · Saved on this device")
+                        }
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
                     Divider()
                     let blocks = article.blocks(under: page.title)
                     ForEach(blocks.indices, id: \.self) { i in
@@ -97,7 +134,18 @@ struct ArticlePage: View {
         .navigationBarTitleDisplayMode(.inline)
         #endif
         .task(id: attempt) {
+            // Opened with its long-form article: nothing to read.
+            guard page.longform?.article == nil else {
+                loading = false
+                return
+            }
             loading = true
+            if case .post(let itemID)? = page.longform, let found = await interactions.longform(ofPost: itemID) {
+                article = found
+                fromPost = true
+                loading = false
+                return
+            }
             if let id = page.itemID { article = await library.feedArticle(for: id) }
             if let url = page.url, let pageArticle = await library.article(at: url) { article = pageArticle }
             loading = false

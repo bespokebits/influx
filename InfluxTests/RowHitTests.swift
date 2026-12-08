@@ -259,6 +259,32 @@ import InfluxKit
         #expect(page.title == "Headline" && page.url?.absoluteString == item.linkCard?.url)
     }
 
+    @Test func aRichPostsCardOpensItsLongFormArticleFromItsThread() async throws {
+        var item = post(viewer: nil)
+        item.actionRef = "thread:contract-thread-1"
+        item.linkCard = .init(url: "https://example.com/long-read", site: "example.com", title: "A long read")
+        let rich = try await row(item, source: .sammyFeed)
+        let threadItemID = try #require(rich.threadItemID)
+        let frame = try #require(RowLayout.geometry(for: rich, in: environment).link)
+        guard case .reader(.article(let page)) = hit(CGPoint(x: frame.midX, y: frame.midY), rich) else {
+            Issue.record("the rich post's link card did not open an article")
+            return
+        }
+        #expect(page.longform == .post(itemID: threadItemID))
+        #expect(page.url?.absoluteString == "https://example.com/long-read" && page.title == "A long read")
+        // Its page is still the same Reader page, whatever it shows.
+        #expect(ReaderDestination.article(page).identity == "article:-:https://example.com/long-read")
+
+        // Another service's card reads the page itself, as before.
+        let other = try await row(item)
+        let otherFrame = try #require(RowLayout.geometry(for: other, in: environment).link)
+        guard case .reader(.article(let otherPage)) = hit(CGPoint(x: otherFrame.midX, y: otherFrame.midY), other) else {
+            Issue.record("the link card did not open an article")
+            return
+        }
+        #expect(otherPage.longform == nil)
+    }
+
     @Test func aQuotedPostIsDrawnAndOpens() async throws {
         var item = post()
         item.quote = Item.Quote(mergeKey: "q", url: "https://example.social/@wnba/9", authorName: "WNBA", authorHandle: "@wnba@example.social",

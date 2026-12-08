@@ -12,7 +12,7 @@
       "Content-Type": "application/vnd.sammy.rich-feed+json; version=1",
       "Cache-Control": "private, no-cache",
       "Vary": "Accept",
-      "ETag": "W/\"rich-thread-v1-7a0d02b659fe262fad8cd1b8ca9e373285b8a782\""
+      "ETag": "W/\"rich-thread-v1-c2df9f622895e169c18ed85a616127752e1270d5\""
     },
     "body": {
       "format": "sammy.rich-thread",
@@ -105,7 +105,8 @@
         "capabilities": [
           "text",
           "thread",
-          "reply"
+          "reply",
+          "longform"
         ],
         "url": "https://www.example.com/author/posts/50",
         "author": {
@@ -119,6 +120,54 @@
         },
         "replyTo": {
           "handle": "@another_author"
+        },
+        "longform": {
+          "title": "A long read about coast paths",
+          "blocks": [
+            {
+              "kind": "paragraph",
+              "text": "Before the walk, read the maps for every stage of the route.",
+              "links": [
+                {
+                  "start": 26,
+                  "length": 4,
+                  "url": "https://example.com/maps"
+                }
+              ]
+            },
+            {
+              "kind": "heading",
+              "text": "Day one"
+            },
+            {
+              "kind": "paragraph",
+              "text": "The first stage climbs from the harbour to the headland.\nIt is short, but steep in places."
+            },
+            {
+              "kind": "quote",
+              "text": "The best light on this coast comes in the last hour of the day."
+            },
+            {
+              "kind": "item",
+              "text": "Water for the whole stage"
+            },
+            {
+              "kind": "item",
+              "text": "A warm layer for the top"
+            },
+            {
+              "kind": "numbered",
+              "text": "Leave the harbour by the north steps."
+            },
+            {
+              "kind": "numbered",
+              "text": "Follow the wall to the headland gate."
+            },
+            {
+              "kind": "code",
+              "text": "start: harbour\nend: headland\ntime: 1h"
+            }
+          ]
         },
         "publishedAt": "2026-11-03T08:00:00Z"
       },
@@ -176,14 +225,14 @@
     "request": {
       "headers": {
         "Accept": "application/vnd.sammy.rich-feed+json; version=1",
-        "If-None-Match": "W/\"rich-thread-v1-7a0d02b659fe262fad8cd1b8ca9e373285b8a782\""
+        "If-None-Match": "W/\"rich-thread-v1-c2df9f622895e169c18ed85a616127752e1270d5\""
       }
     },
     "response": {
       "status": 304,
       "headers": {
         "Cache-Control": "private, no-cache",
-        "ETag": "W/\"rich-thread-v1-7a0d02b659fe262fad8cd1b8ca9e373285b8a782\"",
+        "ETag": "W/\"rich-thread-v1-c2df9f622895e169c18ed85a616127752e1270d5\"",
         "Vary": "Accept"
       }
     }

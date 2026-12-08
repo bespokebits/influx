@@ -658,6 +658,22 @@ private final class Box<Value: Sendable>: @unchecked Sendable {
         #expect(([thread.post] + thread.ancestors).allSatisfy { $0.viewer == nil })
     }
 
+    @Test func theFocussLongFormBodyIsTheThreadsArticleThroughThePostActions() async throws {
+        let server = try ThreadServer()
+        let (_, connector) = try Self.stored(server)
+        let (store, _) = try await Self.refreshed(connector)
+        let focus = try await Self.focus(store)
+        let thread = try await PostActions(store: store).thread(of: focus, with: connector)
+        let article = try #require(thread.article)
+        #expect(article.paragraphs.first?.text == "A long read about coast paths")
+        #expect(article.paragraphs.count == 10)
+        #expect(article.byline == "Example Author")
+        // Read again as a 304, the kept thread still has it.
+        #expect(try await connector.thread(of: ItemReference(focus)).article == article)
+        // Nothing of it is stored.
+        #expect(try await store.item(id: try #require(focus.id))?.body == focus.body)
+    }
+
     @Test func anUnchangedThreadCostsA304() async throws {
         let server = try ThreadServer()
         let (http, connector) = try Self.stored(server)

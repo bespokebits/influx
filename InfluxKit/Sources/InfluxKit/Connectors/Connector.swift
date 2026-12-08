@@ -220,6 +220,12 @@ public struct PostThread: Sendable, Hashable {
     /// say where in its list it falls.
     public var gaps: [Gap]
 
+    /// The post's full text as the Reader shows it, when the service sends
+    /// it with the thread: a rich feed's long-form article (ADR 0031). Its
+    /// link card opens this in place of the page it links to. Nil from
+    /// every other service.
+    public var article: ReaderArticle?
+
     public struct Reply: Sendable, Hashable {
         public var item: Item
         /// 1 for a reply to the post, 2 for a reply to that reply, and so on.
@@ -260,11 +266,12 @@ public struct PostThread: Sendable, Hashable {
         }
     }
 
-    public init(ancestors: [Item], post: Item, replies: [Reply], gaps: [Gap] = []) {
+    public init(ancestors: [Item], post: Item, replies: [Reply], gaps: [Gap] = [], article: ReaderArticle? = nil) {
         self.ancestors = ancestors
         self.post = post
         self.replies = replies
         self.gaps = gaps
+        self.article = article
     }
 }
 

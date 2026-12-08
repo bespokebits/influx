@@ -86,7 +86,10 @@ enum RowHit {
     private static func cardHit(_ card: Item.LinkCard, row: TimelineRow) -> RowHit? {
         guard let url = URL(string: card.url), ["https", "http"].contains(url.scheme?.lowercased()) else { return nil }
         if row.kind == .article, row.url == card.url { return .article(row, url) }
-        return .reader(.article(ArticleDestination(card: card, url: url)))
+        // A rich post's card may open its long-form article, read from the
+        // post's thread when the page opens (ADR 0031).
+        let longform = row.isRich ? row.threadItemID.map { ArticleDestination.Longform.post(itemID: $0) } : nil
+        return .reader(.article(ArticleDestination(card: card, url: url, longform: longform)))
     }
 
     private static func quoteHit(_ quote: Item.Quote) -> RowHit? {

@@ -424,10 +424,13 @@ struct RichFeedPage: Sendable, Hashable {
         var thread: RawThread?
         var card: RawCard?
         var replyTo: RawReplyTo?
+        /// Only a thread's focus may carry one (`RichThread.longform`); a
+        /// page item's is never read.
+        var longform: RawLongform?
 
         enum CodingKeys: String, CodingKey {
             case id, canonicalId, aliases, classification, url, author, text, links, media, publishedAt, repostedBy, quote, thread, card
-            case replyTo, repostedAt
+            case replyTo, repostedAt, longform
         }
 
         init(from decoder: any Decoder) throws {
@@ -455,6 +458,9 @@ struct RichFeedPage: Sendable, Hashable {
             thread = try optional(RawThread.self, .thread)
             card = (try? container.decodeIfPresent(RawCard.self, forKey: .card)) ?? nil
             replyTo = (try? container.decodeIfPresent(RawReplyTo.self, forKey: .replyTo)) ?? nil
+            // Never a reason to drop the post: one that can't be read is
+            // left out, and the thread shows as before.
+            longform = (try? container.decodeIfPresent(RawLongform.self, forKey: .longform)) ?? nil
         }
 
         /// The post, or nil when it breaks a rule of the contract.
