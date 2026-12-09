@@ -7,3 +7,30 @@
 // this include is skipped when that is absent.
 INFLUX_COMMIT =
 #include? "BuildCommit.local.xcconfig"
+
+// Influx Sync's server, as an https origin (ADR 0045), and its
+// subscription (ADR 0051): the App Store product ID, and the https pages of
+// the terms of use and the privacy policy that Subscribe needs beside it
+// (App Review Guideline 3.1.2). Each is empty in every committed file. With
+// the server empty the app has no Influx Sync section and nothing it does
+// changes; with the product or the server empty it sells nothing and never
+// loads StoreKit for it; without both pages it shows the subscription's
+// state but no Subscribe.
+//
+// They are set here, not in project.yml, whose project-level settings would
+// win over this file. A build names a server in one of two ways, and the
+// address is never committed:
+// - Xcode Cloud: ci_scripts/sync_server_config.sh writes the workflow's
+//   secret variable INFLUX_SYNC_SERVER to Configs/Sync.local.xcconfig
+//   (gitignored), for the Release configuration only, and this include
+//   reads it. The include is skipped when the file is absent.
+// - Influx Preview: scripts/preview-testflight.sh passes
+//   INFLUX_SYNC_SERVER=https://<host> on the xcodebuild command line, which
+//   wins over every xcconfig.
+// In an .xcconfig, // starts a comment, so write the slashes as
+// https:/$()/<host>.
+INFLUX_SYNC_SERVER =
+INFLUX_SYNC_PRODUCT =
+INFLUX_SYNC_TERMS =
+INFLUX_SYNC_PRIVACY =
+#include? "Sync.local.xcconfig"

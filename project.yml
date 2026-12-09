@@ -47,25 +47,11 @@ settings:
     # Where an app that shares another's keychain group keeps the sign-ins
     # that must stay its own (Preview, below). Empty everywhere else.
     INFLUX_OWN_CREDENTIAL_SERVICE: ""
-    # Influx Sync's server, as an https origin (ADR 0045). Empty in every
-    # committed file: with it empty the app has no Influx Sync section and
-    # nothing it does changes. A build for a server sets it on the
-    # xcodebuild command line, INFLUX_SYNC_SERVER=https://<host>; in an
-    # .xcconfig, write the slashes as https:/$()/<host>, since // starts a
-    # comment there. scripts/preview-testflight.sh passes it to an Influx
-    # Preview build from the environment or devices.conf. Only Release and Preview carry Sign in with Apple, and
-    # the server takes identity tokens for those two apps alone.
-    INFLUX_SYNC_SERVER: ""
-    # Influx Sync's subscription (ADR 0051): the App Store product ID, and the
-    # https pages of the terms of use and the privacy policy that Subscribe
-    # needs beside it (App Review Guideline 3.1.2). Each is empty in every
-    # committed file. With the product or the server empty, the app sells
-    # nothing and never loads StoreKit for it; without both pages it shows
-    # the subscription's state but no Subscribe. Set them on the xcodebuild
-    # command line, or in an .xcconfig with the slashes written https:/$()/.
-    INFLUX_SYNC_PRODUCT: ""
-    INFLUX_SYNC_TERMS: ""
-    INFLUX_SYNC_PRIVACY: ""
+    # INFLUX_SYNC_SERVER, INFLUX_SYNC_PRODUCT, INFLUX_SYNC_TERMS and
+    # INFLUX_SYNC_PRIVACY (Influx Sync, ADR 0045 and ADR 0051) have their
+    # empty defaults in Configs/Base.xcconfig, not here: a project-level
+    # setting here would win over that file and the gitignored one it
+    # includes, through which an Xcode Cloud build names the server.
   configs:
     Debug:
       INFLUX_BUNDLE_IDENTIFIER: dev.bespokebits.influx.dev
@@ -111,6 +97,10 @@ settings:
       # Sync: its server takes identity tokens for Influx and Influx Preview
       # only, so Debug, Test and Perf, under other bundle IDs, carry none,
       # and their app IDs need no such capability. UI tests use a stand-in.
+      # Release is also the one configuration that an Xcode Cloud build
+      # names the server for, from the workflow's secret variable
+      # (ci_scripts/sync_server_config.sh); Preview gets it on the
+      # xcodebuild command line (scripts/preview-testflight.sh).
       #
       # The .icloud entitlements list $(INFLUX_CLOUDKIT_CONTAINER), so one
       # override on the xcodebuild command line points both the entitlement

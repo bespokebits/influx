@@ -30,6 +30,12 @@ fi
 unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
 
 cd "$CI_PRIMARY_REPOSITORY_PATH"
+
+# Influx Sync's server for a Release build, from the workflow's secret
+# environment variable INFLUX_SYNC_SERVER when it has one (ADR 0045). The
+# address is written only to a gitignored xcconfig and never printed.
+ci_scripts/sync_server_config.sh
+
 /tmp/xcodegen/xcodegen/bin/xcodegen generate
 
 # Xcode Cloud disables automatic SwiftPM resolution and needs Package.resolved

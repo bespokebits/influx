@@ -66,6 +66,7 @@ rules() {
   if [ -f scripts/sync-watch.py ]; then python3 scripts/test_sync_watch.py; fi
   python3 scripts/test_device_install_queue.py
   python3 scripts/test_test_mac_install.py
+  python3 scripts/test_sync_server_config.py
   node --test scripts/test_xcode_cloud_lane.mjs scripts/test_bluesky_scopes.mjs scripts/test_bluesky_scope_proof.mjs \
     scripts/test_app_capabilities.mjs scripts/test_diagnostics.mjs
   python3 scripts/check-publication.py
