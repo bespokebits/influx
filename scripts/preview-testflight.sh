@@ -22,6 +22,13 @@
 # `--print` is for a session that may only start a build as a command of its
 # own: it runs each printed line itself, in order. INFLUX_PREVIEW_OUT names
 # the folder for the archives (default: a new one under TMPDIR).
+#
+# INFLUX_SYNC_SERVER, in the environment or in devices.conf (the environment
+# wins, as for INFLUX_XCODEBUILD), names Influx Sync's server for this build
+# (ADR 0045), as an https origin: https://sync.example.com, a port allowed,
+# no path. Both archives then carry it; without it they name no server, as
+# every committed file does. The address is never written in the
+# repository: keep it in devices.conf or the environment.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -32,9 +39,19 @@ if [[ -z "$devices_env" ]]; then
   [[ -f "$devices_env" ]] || devices_env="$HOME/.config/flux/devices.conf"
 fi
 env_xcodebuild="${INFLUX_XCODEBUILD:-}"
+env_sync_server="${INFLUX_SYNC_SERVER:-}"
 # shellcheck source=/dev/null
 [[ -f "$devices_env" ]] && source "$devices_env"
 read -r -a xcodebuild_cmd <<<"${env_xcodebuild:-${INFLUX_XCODEBUILD:-xcodebuild}}"
+sync_server="${env_sync_server:-${INFLUX_SYNC_SERVER:-}}"
+# An https origin and nothing else: a dotted host of letters, digits and
+# hyphens, an optional port, no path, query or user.
+if [[ -n "$sync_server" && ! "$sync_server" =~ ^https://[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+(:[0-9]{1,5})?$ ]]; then
+  echo "preview-testflight: INFLUX_SYNC_SERVER must be an https origin with no path, such as https://sync.example.com" >&2
+  exit 2
+fi
+sync_setting=()
+[[ -n "$sync_server" ]] && sync_setting=("INFLUX_SYNC_SERVER=$sync_server")
 
 if [[ -n "$(git status --porcelain)" ]]; then
   echo "preview-testflight: the working tree has changes; commit them first, so the build is its commit" >&2
@@ -49,7 +66,7 @@ out="${out%/}"
 archive() { # scheme, platform
   printf '%q ' "${xcodebuild_cmd[@]}" -project "$PWD/Influx.xcodeproj" -scheme "$1" \
     -destination "generic/platform=$2" -archivePath "$out/$1.xcarchive" -allowProvisioningUpdates \
-    "CURRENT_PROJECT_VERSION=$build" "INFLUX_COMMIT=$commit" archive
+    "CURRENT_PROJECT_VERSION=$build" "INFLUX_COMMIT=$commit" ${sync_setting[@]+"${sync_setting[@]}"} archive
   echo
 }
 # Xcode packages the app with `rsync` from the PATH, and only Apple's takes

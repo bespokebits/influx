@@ -52,7 +52,8 @@ settings:
     # nothing it does changes. A build for a server sets it on the
     # xcodebuild command line, INFLUX_SYNC_SERVER=https://<host>; in an
     # .xcconfig, write the slashes as https:/$()/<host>, since // starts a
-    # comment there. Only Release and Preview carry Sign in with Apple, and
+    # comment there. scripts/preview-testflight.sh passes it to an Influx
+    # Preview build from the environment or devices.conf. Only Release and Preview carry Sign in with Apple, and
     # the server takes identity tokens for those two apps alone.
     INFLUX_SYNC_SERVER: ""
     # Influx Sync's subscription (ADR 0051): the App Store product ID, and the
