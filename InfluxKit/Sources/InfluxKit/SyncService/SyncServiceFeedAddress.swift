@@ -14,7 +14,13 @@ import Foundation
 /// - the scheme's own port, written or not;
 /// - a host that is a public name (`PublicAddress.isPublicName`): dotted
 ///   ASCII ending in an alphabetic label, and not a local name. Every IP
-///   address, in any spelling, fails this.
+///   address, in any spelling, fails this;
+/// - a host that isn't under a name that works only on the reader's own
+///   network (`deviceOnlyDomains`): a Tailscale name resolves inside the
+///   reader's Tailscale network, to an address the server must never fetch, or not
+///   at all. Unlike the local names, these stay public names for the
+///   device's own fetches (`FeedDestinations`, `MediaResolver`): this rule
+///   is only about what goes to the server.
 ///
 /// An accepted address is kept as `RSSSubscriptions` keeps a new
 /// subscription's: https, lower-case scheme and host, no fragment, and `/`
@@ -35,10 +41,24 @@ public enum SyncServiceFeedAddress {
         /// whole list with `bad_request`.
         case malformed
         /// A well-formed address the server doesn't fetch: on a private or
-        /// local name, an IP address, another port, or with a password. The
+        /// local name, a Tailscale name, an IP address, another port, or
+        /// with a password. The
         /// server leaves it out of the list and takes the rest; the device
         /// goes on fetching it itself.
         case notServed
+    }
+
+    /// Domains whose names work only from the reader's own network, so a
+    /// feed under one stays on the device and its address never goes to
+    /// the server: Tailscale's MagicDNS names (a host under `ts.net`, and
+    /// the older `beta.tailscale.net`). A Tailscale Funnel feed is
+    /// public, but stays on the device too.
+    public static let deviceOnlyDomains = ["ts.net", "beta.tailscale.net"]
+
+    /// Whether `host` is under one of `deviceOnlyDomains`.
+    static func isDeviceOnly(_ host: String) -> Bool {
+        let name = (host.hasSuffix(".") ? String(host.dropLast()) : host).lowercased()
+        return deviceOnlyDomains.contains { name == $0 || name.hasSuffix("." + $0) }
     }
 
     /// `address` in the form the server keeps and serves it under, or why
@@ -52,7 +72,7 @@ public enum SyncServiceFeedAddress {
         else { throw .malformed }
         guard components.user == nil, components.password == nil else { throw .notServed }
         if let port = components.port, port != (scheme == "https" ? 443 : 80) { throw .notServed }
-        guard PublicAddress.isPublicName(host) else { throw .notServed }
+        guard PublicAddress.isPublicName(host), !isDeviceOnly(host) else { throw .notServed }
 
         // The scheme's own port and a final dot say nothing; with them gone
         // the address is one RSSSubscriptions would keep.

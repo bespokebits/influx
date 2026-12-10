@@ -51,9 +51,32 @@ import Testing
         "https://[::1]/feed.xml",
         "https://[fd00:ec2::254]/feed.xml",
         "https://[::ffff:169.254.169.254]/feed.xml",
+        // Names that work only on the reader's Tailscale network.
+        "https://feeds.example.ts.net/feed.xml",
+        "https://FEEDS.EXAMPLE.TS.NET./feed.xml",
+        "http://feeds.example.ts.net:80/feed.xml",
+        "https://ts.net/feed.xml",
+        "https://nas.example.beta.tailscale.net/feed.xml",
     ])
     func notServed(address: String) {
         #expect(throws: SyncServiceFeedAddress.Refusal.notServed) { try SyncServiceFeedAddress.normalized(address) }
+    }
+
+    /// Only names under a Tailscale domain stay on the device: a name that
+    /// merely ends with the same letters is public.
+    @Test(arguments: [
+        ("https://blog.notts.net/feed.xml", "https://blog.notts.net/feed.xml"),
+        ("https://ts.net.example.com/feed.xml", "https://ts.net.example.com/feed.xml"),
+        ("https://tailscale.net/feed.xml", "https://tailscale.net/feed.xml"),
+    ])
+    func lookalikesAreServed(address: String, kept: String) throws {
+        #expect(try SyncServiceFeedAddress.normalized(address) == kept)
+    }
+
+    /// The device's own fetches still treat a Tailscale name as public:
+    /// the rule is only about what goes to the server.
+    @Test func aTailscaleNameIsStillPublicForTheDevice() {
+        #expect(PublicAddress.isPublicName("feeds.example.ts.net"))
     }
 
     @Test func theLengthLimitCountsBytes() throws {
