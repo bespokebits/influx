@@ -1,12 +1,12 @@
-# Influx Sync contract, version 2
+# Influx Sync contract, version 3
 
 Influx Sync is an optional server. It fetches a reader's feeds and gives each of the reader's devices one list of articles, in one order, and it carries the reader's place in each timeline between their devices, sealed so that it can't read it. A device that doesn't use it fetches its own sources, as before, and its places go through iCloud alone.
 
 This document is the contract between the app and the server: the endpoints, the bodies and the rules. The bodies are Swift types in InfluxKit (`InfluxKit/Sources/InfluxKit/SyncService/`). The files in `InfluxKit/Tests/InfluxKitTests/Fixtures/SyncContract/` are examples of every body; the app's tests and the server's tests both read them, so the two sides agree byte for byte on what each body says. The examples here use `example.com`.
 
-Version 2 covers the reader session, feeds, the subscription and places. The server holds no social account: each device fetches its Bluesky and Mastodon accounts itself.
+Version 3 covers the reader session, feeds, the feeds the server can't reach, the subscription and places. The server holds no social account: each device fetches its Bluesky and Mastodon accounts itself.
 
-**Versions.** A later version of this document adds endpoints, events and members; a change a device of an earlier version would misread gets new paths instead. Version 1 had the reader session, feeds and the subscription. Version 2 (2026-12-06) adds places (`/v1/places`) and the `place.changed` event, and nothing of version 1 changed, so every path still starts with `/v1/`. A device of version 1 never asks for places and ignores the new event, as it ignores every unknown event.
+**Versions.** A later version of this document adds endpoints, events and members; a change a device of an earlier version would misread gets new paths instead. Version 1 had the reader session, feeds and the subscription. Version 2 (2026-12-06) adds places (`/v1/places`) and the `place.changed` event, and nothing of version 1 changed, so every path still starts with `/v1/`. A device of version 1 never asks for places and ignores the new event, as it ignores every unknown event. Version 3 (2026-12-10) adds `unreachable` to the article page (see "A feed the server can't reach"). A device of version 2 ignores it, as it ignores every unknown member, and a device of version 3 reads a page without it as naming no feed.
 
 ## Requests and answers
 
@@ -84,7 +84,7 @@ Before it deletes, the app should sign in with Apple once more and send that res
 {"feeds": ["https://example.com/feed.xml", "https://example.com/blog/atom.xml"]}
 ```
 
-The answer is 204 with no body. A feed the list no longer names stops being served to this reader.
+The answer is 204 with no body. A feed the list no longer names stops being served to this reader, unless the server handed it back (see "A feed the server can't reach").
 
 - **At most 500 feeds.** A longer list is refused whole with `too_large` (413), and so is a body over 2 MiB.
 - **Each address is at most 2,048 bytes** of UTF-8. A longer one, or one that isn't an `http` or `https` address with a host, refuses the whole list with `bad_request` (400), and nothing changes.
@@ -126,13 +126,28 @@ The answer is 204 with no body. A feed the list no longer names stops being serv
 - `next` is the cursor for the next request. Cursors are opaque: the app only ever sends one back as `after`. When nothing newer is stored, `articles` is empty and `next` is the cursor the request sent. A cursor the server didn't write is `bad_request` (400).
 - `limit` is 100 when the request gives none, and at most 500: a larger one reads 500 articles. A limit below 1 is `bad_request` (400).
 - `feed` is the feed's address, in the form the server keeps it (see `PUT /v1/feeds`). It names the source the article is shown under.
-- **Kept 30 days.** The server keeps an article for 30 days after its `arrivedAt`, and a feed nobody follows for 7 days.
+- `unreachable` lists the feeds of the reader's list that the server handed back, in the form it keeps them, sorted (see "A feed the server can't reach"). It is left out when there are none.
+- **Kept 30 days.** The server keeps an article for 30 days after its `arrivedAt`, a feed nobody follows for 7 days, and a feed it handed back for 7 days after it did.
 - **A feed added later.** When a reader starts to follow a feed the server already holds for someone else, the articles the server keeps for it come after the reader's cursor, once on each device, at their own `arrivedAt`. A feed followed, dropped and followed again sends them again; a device already has them by merge key.
 - `arrivedAt` is the article's **position**: the time the server first stored it. Every device places the article there. The articles of a feed's first fetch keep their own time instead (their publish date, never later than the fetch), so adding a feed doesn't put its whole history at the bottom.
 - `item` is InfluxKit's `Item` as the server's feed reader made it: its merge key, its dates and its media with their pixel sizes. Its JSON is `Item`'s own coding, so `remoteID`, `kind`, `mergeKey`, `authorName`, `authorHandle`, `body`, `publishedAt`, `fetchedAt`, `sortDate`, `media`, `links` and `onlyInBookmarks` are always present, and an optional member is left out rather than sent as `null`. The server leaves out `id` and sets `sourceID` to the feed's address; a device files the item under its own source for that feed.
 - The server holds no read state. A reader's places go through `/v1/places`, sealed (see "Places").
 
 **A late article.** An article can reach a device a few seconds after newer rows are already on its screen. A device holds a served article whose `arrivedAt` is less than 60 seconds old below the last row on its screen, so two devices never differ by more than that.
+
+### A feed the server can't reach
+
+A name can look public and still work only from the reader's own network: a name only a VPN or a company's own DNS answers, or one that resolves to a private address. The server never fetches inside a private network, so it can't reach such a feed. It hands the feed back, and the reader's devices fetch it themselves, as they do without the server.
+
+```json
+{"articles": [], "next": "c2VxOjQy", "unreachable": ["https://intranet.example.com/feed.xml"]}
+```
+
+- **When.** Before each fetch, the server looks up the feed's own name. It hands the feed back after the lookup has failed on every fetch in a row: on the second when the name resolves only to addresses that aren't public; on the third when it gives no address and no fetch of the feed has been stored since it was last added. A feed the server has fetched before goes only once another feed has been fetched since the first failed lookup, so a fault in the server's own lookups hands nothing back; when its name gives no address, it also waits until every lookup for at least 6 hours has failed. Only the feed's own name counts: an error, a timeout, or a redirect to an address that isn't public is an ordinary failure, and the server goes on trying.
+- **Then.** The server never fetches the feed again. It names the feed in `unreachable` on every article page of each reader whose list holds it. A list that leaves it out doesn't take it from the reader's list, so each of the reader's devices is told, not only the first to send a new list. 7 days after the server handed the feed back, it deletes the feed, its articles and every follow of it, whoever still names it.
+- **On the device.** A device that reads a page naming a feed fetches that feed itself from then on, and leaves it out of the list it sends to that server. It still files the feed's articles that pages bring, which the server kept from before. It keeps the feeds each server handed back in a synced setting, so every device of the reader does the same and sends the same list. A device sends its list again when it is 7 days old, even if nothing changed, so a device that was away while the server named the feed sends it again, and the server tries it afresh and hands it back again.
+- **Later.** A feed handed back stays on the devices. The server tries it again only when a device offers it after the server has deleted it, 7 days after the hand-back: after the reader turns Influx Cloud off and on, which forgets every feed the server handed back, or from a device that doesn't have the synced setting. While the server still holds the feed, an offer changes nothing: the server names it again and the devices take it back again. A device of version 2 can't take a feed back: it goes on naming it, and the server neither fetches it nor keeps it longer than those 7 days.
+- **What the server keeps.** Nothing more than for any feed: the address and when the server handed it back, for 7 days. Its logs name no feed.
 
 ## Places
 

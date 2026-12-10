@@ -65,10 +65,17 @@ public struct ArticlePage: Codable, Sendable, Hashable {
     /// The cursor for the next request. Opaque to the app: it is only ever
     /// sent back as `after`.
     public var next: String
+    /// The feeds of the reader's list that the server can't reach and
+    /// hands back, in the form it keeps them, sorted: the name gives it no
+    /// address, or none that is public. The device fetches them itself
+    /// and leaves them out of the lists it sends. Left out when there are
+    /// none, and by a server that predates it (contract version 3).
+    public var unreachable: [String]?
 
-    public init(articles: [Served], next: String) {
+    public init(articles: [Served], next: String, unreachable: [String]? = nil) {
         self.articles = articles
         self.next = next
+        self.unreachable = unreachable
     }
 }
 

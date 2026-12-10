@@ -57,6 +57,16 @@ public actor SyncServiceFeeds {
         "\(server.absoluteString) \(readerID)"
     }
 
+    /// The server the feeds a server handed back are kept under
+    /// (`InfluxStore.syncServiceHandedBackSettingKey`).
+    nonisolated var serverKey: String { client.server.absoluteString }
+
+    /// How old the list last sent may get before it is sent again, though
+    /// it hasn't changed: a server deletes a feed it handed back a week
+    /// after, so a device that was away all that time, and never heard,
+    /// sends the feed again and hears then.
+    static let resendAfter: TimeInterval = 7 * 24 * 60 * 60
+
     // MARK: The switch
 
     /// Whether this device reads the reader's feeds from the server: the
@@ -81,7 +91,7 @@ public actor SyncServiceFeeds {
     /// at the start of each pass.
     public func feedConnector(direct: any Connector) async throws -> any Connector {
         guard try await isOn() else { return direct }
-        return SyncServiceConnector(feeds: self, direct: direct, served: try await store.servedFeeds().sourceIDs)
+        return SyncServiceConnector(feeds: self, direct: direct, served: try await store.servedFeeds(server: serverKey).sourceIDs)
     }
 
     // MARK: Reading
@@ -148,24 +158,36 @@ public actor SyncServiceFeeds {
         }
     }
 
+    /// A page that names feeds the server handed back (`unreachable`)
+    /// notes them for every device, and the list goes again without them
+    /// once the read ends: from then on this device fetches them itself.
+    /// Their articles in the page are still stored: the server may hold
+    /// ones that have left the feed.
     private func readAll(key: String, as session: SyncServiceSession) async throws -> Int {
         try await pushFeedsIfChanged(as: session)
         // With no feed here the server serves, nothing served could be
-        // filed: the cursor waits for the feeds.
-        guard try await !store.servedFeedList().isEmpty else { return 0 }
+        // filed: the cursor waits for the feeds. A feed handed back still
+        // counts: the server keeps its articles for a week.
+        guard try await !store.filingSourceIDs(server: serverKey).isEmpty else { return 0 }
         let refresher = Refresher(store: store)
         var cursor = try await store.servedCursor(key: key)
         var stored = 0
+        var handedBack = false
         for _ in 0..<maxPages {
             try Task.checkCancellation()
             let page = try await client.articles(after: cursor, limit: pageLimit, as: session)
             try Task.checkCancellation()
             try await stillSignedIn(as: session)
-            guard let new = try await refresher.recordServed(page, after: cursor, key: key, now: now()) else { break }
+            if let unreachable = page.unreachable, !unreachable.isEmpty,
+               try await store.noteHandedBack(unreachable, server: serverKey, at: now()) {
+                handedBack = true
+            }
+            guard let new = try await refresher.recordServed(page, after: cursor, key: key, server: serverKey, now: now()) else { break }
             stored += new
             if page.articles.isEmpty || page.next == cursor { break }
             cursor = page.next
         }
+        if handedBack { try await pushFeedsIfChanged(as: session) }
         return stored
     }
 
@@ -181,6 +203,9 @@ public actor SyncServiceFeeds {
     /// list already held (a second source of one form), though nothing is
     /// sent for it, so that it gets its copies of what was read. Articles
     /// already stored stay as they are, so the cost is only the read.
+    ///
+    /// A list a week old (`resendAfter`) is sent again, though it hasn't
+    /// changed.
     ///
     /// A device that has never sent a list doesn't send an empty one: a
     /// new install can have the switch from iCloud before the reader's
@@ -220,22 +245,31 @@ public actor SyncServiceFeeds {
     private func sendFeedsIfChanged(as session: SyncServiceSession) async throws {
         try await stillSignedIn(as: session)
         let key = Self.stateKey(server: client.server, readerID: session.readerID)
-        let served = try await store.servedFeeds()
-        let now = PushedFeeds(feeds: served.addresses, sources: served.sourceIDs.sorted())
+        let served = try await store.servedFeeds(server: serverKey)
+        let date = self.now()
+        let filing = try await store.filingSourceIDs(server: serverKey)
+        var current = PushedFeeds(feeds: served.addresses, sources: filing.sorted())
         let last = try await store.pushedFeeds(key: key)
-        if last?.feeds != now.feeds {
-            guard last != nil || !now.feeds.isEmpty else { return }
-            try await client.putFeeds(now.feeds, as: session)
+        let isOld = last?.sentAt.map { date.timeIntervalSince($0) >= Self.resendAfter } ?? false
+        if last?.feeds != current.feeds || isOld {
+            guard last != nil || !current.feeds.isEmpty else { return }
+            try await client.putFeeds(current.feeds, as: session)
             try await stillSignedIn(as: session)
-        } else if last?.sources == now.sources {
-            return
+            current.sentAt = date
+        } else {
+            // A state from before the date was kept starts its week now.
+            current.sentAt = last?.sentAt ?? date
+            if current == last { return }
         }
         // A feed new to the list, or a source new to this device, reads
         // from the start; so does the first list this device sends. A
-        // state from before the sources were kept can't tell a new source.
-        let gainedFeed = last.map { !Set(now.feeds).isSubset(of: Set($0.feeds)) } ?? true
-        let gainedSource = last.map { $0.sources.map { !Set(now.sources ?? []).isSubset(of: Set($0)) } ?? false } ?? true
-        try await store.notePushedFeeds(now, key: key, readingFromStart: gainedFeed || gainedSource)
+        // source counts whenever served articles are filed under it, so a
+        // feed handed back before its source reached this device still
+        // gets what the server kept. A state from before the sources were
+        // kept can't tell a new source.
+        let gainedFeed = last.map { !Set(current.feeds).isSubset(of: Set($0.feeds)) } ?? true
+        let gainedSource = last.map { $0.sources.map { !Set(current.sources ?? []).isSubset(of: Set($0)) } ?? false } ?? true
+        try await store.notePushedFeeds(current, key: key, readingFromStart: gainedFeed || gainedSource)
     }
 }
 
@@ -288,9 +322,9 @@ extension Refresher {
     /// through `record(_:for:sourceID:)`, which is per source; this is
     /// still the one way it reaches the store. Returns how many articles
     /// were new, or nil when the page is stale.
-    func recordServed(_ page: ArticlePage, after cursor: String?, key: String, now: Date) async throws -> Int? {
+    func recordServed(_ page: ArticlePage, after cursor: String?, key: String, server: String, now: Date) async throws -> Int? {
         let notBefore = now.addingTimeInterval(-InfluxStore.articleRetention)
         let kept = page.articles.filter { Self.keeps($0.item.kind, from: $0.item.retainedFrom, notBefore: notBefore, now: now) }
-        return try await store.recordServed(kept, next: page.next, after: cursor, key: key, now: now)
+        return try await store.recordServed(kept, next: page.next, after: cursor, key: key, server: server, now: now)
     }
 }

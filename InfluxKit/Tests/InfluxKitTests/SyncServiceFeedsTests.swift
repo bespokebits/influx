@@ -46,6 +46,13 @@ final class FakeSyncServer: @unchecked Sendable {
     private var _failAfterGets: Int?
     private var _lapsed = false
     private var _beforeGet: (@Sendable () -> Void)?
+    private var _unreachable: [String] = []
+
+    /// The feeds each article page names as handed back.
+    var unreachable: [String] {
+        get { lock.withLock { _unreachable } }
+        set { lock.withLock { _unreachable = newValue } }
+    }
 
     /// Runs when a `GET /v1/articles` has arrived, before its answer.
     func beforeAnsweringGet(_ action: (@Sendable () -> Void)?) { lock.withLock { _beforeGet = action } }
@@ -98,7 +105,8 @@ final class FakeSyncServer: @unchecked Sendable {
                 let page = Array(articles.dropFirst(start).prefix(limit))
                 let next = page.isEmpty ? (after ?? "seq:0") : "seq:\(start + page.count)"
                 return .init(status: 200, headers: ["Content-Type": "application/json"],
-                             body: try SyncServiceCoding.encoder().encode(ArticlePage(articles: page, next: next)))
+                             body: try SyncServiceCoding.encoder().encode(ArticlePage(
+                                 articles: page, next: next, unreachable: _unreachable.isEmpty ? nil : _unreachable)))
             }
         default:
             return .init(status: 404, text: #"{"error":"not_found"}"#)
@@ -155,7 +163,7 @@ private enum Rig {
     @discardableResult
     static func serve(_ store: InfluxStore, _ articles: [Served], at now: Date, after cursor: String? = nil, next: String = "next")
         async throws -> Int? {
-        try await Refresher(store: store).recordServed(ArticlePage(articles: articles, next: next), after: cursor, key: key, now: now)
+        try await Refresher(store: store).recordServed(ArticlePage(articles: articles, next: next), after: cursor, key: key, server: FakeSyncServer.origin.absoluteString, now: now)
     }
 
     static func row(_ store: InfluxStore, _ body: String) async throws -> TimelineRow {
@@ -174,7 +182,7 @@ private enum Rig {
     /// The connector a pass gets with the switch on: the server for what
     /// it serves, `direct` for the rest.
     static func connector(_ feeds: SyncServiceFeeds, direct: any Connector = DirectFetches()) async throws -> SyncServiceConnector {
-        SyncServiceConnector(feeds: feeds, direct: direct, served: try await feeds.store.servedFeeds().sourceIDs)
+        SyncServiceConnector(feeds: feeds, direct: direct, served: try await feeds.store.servedFeeds(server: feeds.serverKey).sourceIDs)
     }
 
     static func feeds(_ store: InfluxStore, server: FakeSyncServer, sessions: FakeSyncSessions = FakeSyncSessions(),
@@ -1188,6 +1196,30 @@ extension InfluxStore {
         #expect(connector.served == Set(sources.dropLast().map(\.id)))
     }
 
+    /// A feed handed back makes room in the list for the first past the
+    /// limit, and what the server serves for each is filed.
+    @Test func aFeedHandedBackLetsTheNextPastTheLimitIn() async throws {
+        let sources = (0...SyncServiceFeedAddress.maximumCount).map {
+            Self.source("https://feed\(String(format: "%03d", $0)).example.com/feed.xml")
+        }
+        let (first, last) = (try #require(sources.first?.url), try #require(sources.last?.url))
+        let store = try await Rig.store(sources)
+        let server = FakeSyncServer()
+        server.unreachable = [first]
+        server.store([
+            Rig.served("a", published: t0, arrived: t0 + 60, feed: first),
+            Rig.served("b", published: t0, arrived: t0 + 120, feed: last),
+        ])
+        let feeds = Rig.feeds(store, server: server)
+        try await feeds.read()
+        let sent = try #require(server.puts.last)
+        #expect(sent.count == SyncServiceFeedAddress.maximumCount)
+        #expect(!sent.contains(first) && sent.contains(last))
+        try await feeds.read()
+        let bodies = try await store.rows().map(\.body).sorted()
+        #expect(bodies == ["a", "b"])
+    }
+
     @Test func aServedArticleFindsASourceStoredInAnotherForm() async throws {
         for address in ["http://Example.com/feed.xml", "https://Example.com:443/feed.xml", "https://example.com./feed.xml"] {
             let source = Self.source(address)
@@ -1272,7 +1304,7 @@ extension InfluxStore {
         try await Rig.feeds(store, server: server).read()
         #expect(server.puts.isEmpty)
         #expect(server.gets.first == "seq:1")
-        #expect(try await store.pushedFeeds(key: key) == PushedFeeds(feeds: [Rig.feedURL], sources: [Rig.feed.id]))
+        #expect(try await store.pushedFeeds(key: key) == PushedFeeds(feeds: [Rig.feedURL], sources: [Rig.feed.id], sentAt: t0 + 3_600))
     }
 
     /// A direct fetch moves an `http://` feed to its https address, the
@@ -1291,6 +1323,137 @@ extension InfluxStore {
         try await feeds.read()
         #expect(server.puts.count == 1)
         #expect(server.gets.dropFirst(gets).first != .some(nil))
+    }
+}
+
+// MARK: - Feeds the server hands back
+
+/// A feed the server can't reach comes back to the devices: each fetches
+/// it itself from then on and leaves it out of the list it sends, through
+/// a synced setting, so every device sends the same list (influx-dev#457).
+@Suite struct HandedBackFeeds {
+    let t0 = Rig.t0
+
+    @Test func aFeedTheServerHandsBackIsFetchedHereFromThen() async throws {
+        let store = try await Rig.store([Rig.feed, Rig.other, Rig.social])
+        let server = FakeSyncServer()
+        let feeds = Rig.feeds(store, server: server)
+        try await feeds.read()
+        #expect(server.puts == [[Rig.feedURL, Rig.otherURL].sorted()])
+
+        server.unreachable = [Rig.otherURL]
+        server.store([Rig.served("a", published: t0, arrived: t0 + 60, feed: Rig.otherURL)])
+        try await feeds.read()
+        #expect(server.puts.last == [Rig.feedURL])
+        #expect(try await store.handedBackFeeds(server: feeds.serverKey) == [Rig.otherURL])
+        // What the server kept for it is still filed: a fetch here can't
+        // bring back articles that have left the feed.
+        #expect(try await store.rows().map(\.body) == ["a"])
+
+        let direct = DirectFetches()
+        let connector = try await Rig.connector(feeds, direct: direct)
+        _ = try await Refresher(store: store).refreshAll([Rig.feed, Rig.other], with: connector, now: t0 + 600)
+        #expect(direct.fetched == [Rig.other.id])
+
+        // The server goes on naming it until it deletes it: nothing more goes.
+        try await feeds.read()
+        #expect(server.puts.count == 2)
+    }
+
+    @Test func anotherDeviceLeavesItOutThroughTheSyncedSetting() async throws {
+        let first = try await Rig.store([Rig.feed, Rig.other])
+        let server = FakeSyncServer()
+        server.unreachable = [Rig.otherURL]
+        let feeds = Rig.feeds(first, server: server)
+        try await feeds.read()
+        #expect(server.puts == [[Rig.feedURL, Rig.otherURL].sorted(), [Rig.feedURL]])
+
+        // The setting reaches the other device through iCloud.
+        let setting = try await first.setting(InfluxStore.syncServiceHandedBackSettingKey)
+        let second = try await Rig.store([Rig.feed, Rig.other])
+        try await second.setSetting(InfluxStore.syncServiceHandedBackSettingKey, to: setting)
+        let quiet = FakeSyncServer()
+        try await Rig.feeds(second, server: quiet).read()
+        #expect(quiet.puts == [[Rig.feedURL]])
+    }
+
+    /// A device that hears of the hand-back through iCloud before it reads
+    /// still files what the server kept, though it has no feed left for
+    /// the server to fetch.
+    @Test func everyFeedHandedBackStillReadsWhatTheServerKept() async throws {
+        let setting = #"{"\#(FakeSyncServer.origin.absoluteString)":["\#(Rig.feedURL)"]}"#
+        let store = try await Rig.store([Rig.feed])
+        try await store.setSetting(InfluxStore.syncServiceHandedBackSettingKey, to: Data(setting.utf8))
+        let server = FakeSyncServer()
+        let feeds = Rig.feeds(store, server: server)
+        #expect(try await store.handedBackFeeds(server: feeds.serverKey) == [Rig.feedURL])
+        server.store([Rig.served("a", published: t0, arrived: t0 + 60, feed: Rig.feedURL)])
+        try await feeds.read()
+        #expect(server.puts.isEmpty)
+        #expect(try await store.rows().map(\.body) == ["a"])
+    }
+
+    /// A feed handed back before its source reaches this device still gets
+    /// what the server kept once the source arrives.
+    @Test func aHandedBackFeedThatArrivesLaterGetsWhatTheServerKept() async throws {
+        let setting = #"{"\#(FakeSyncServer.origin.absoluteString)":["\#(Rig.otherURL)"]}"#
+        let store = try await Rig.store([Rig.feed])
+        try await store.setSetting(InfluxStore.syncServiceHandedBackSettingKey, to: Data(setting.utf8))
+        let server = FakeSyncServer()
+        server.store([
+            Rig.served("a", published: t0, arrived: t0 + 60, feed: Rig.otherURL),
+            Rig.served("b", published: t0, arrived: t0 + 120, feed: Rig.feedURL),
+        ])
+        let feeds = Rig.feeds(store, server: server)
+        try await feeds.read()
+        #expect(try await store.rows().map(\.body) == ["b"])
+        try await store.save(sources: [Rig.other])
+        try await feeds.read()
+        #expect(server.puts == [[Rig.feedURL]])
+        #expect(try await store.rows().map(\.body).sorted() == ["a", "b"])
+    }
+
+    @Test func anotherServerIsOfferedEveryFeed() async throws {
+        let store = try await Rig.store([Rig.feed, Rig.other])
+        let server = FakeSyncServer()
+        server.unreachable = [Rig.otherURL]
+        let feeds = Rig.feeds(store, server: server)
+        try await feeds.read()
+        #expect(try await store.servedFeeds(server: feeds.serverKey).addresses == [Rig.feedURL])
+        #expect(try await store.servedFeeds(server: "https://another.example.com").addresses == [Rig.feedURL, Rig.otherURL].sorted())
+    }
+
+    /// Turning the feeds off and on again offers the server every feed:
+    /// one it couldn't reach may be reachable now.
+    @Test func turningTheSwitchOffForgetsThem() async throws {
+        let store = try await Rig.store([Rig.feed, Rig.other])
+        let server = FakeSyncServer()
+        server.unreachable = [Rig.otherURL]
+        let feeds = Rig.feeds(store, server: server)
+        try await feeds.read()
+        try await store.setSyncServiceFeeds(on: true)
+        #expect(try await store.handedBackFeeds(server: feeds.serverKey) == [Rig.otherURL])
+        try await store.setSyncServiceFeeds(on: false)
+        #expect(try await store.handedBackFeeds(server: feeds.serverKey).isEmpty)
+        #expect(try await store.setting(InfluxStore.syncServiceHandedBackSettingKey) == nil)
+    }
+
+    /// The server deletes a feed it handed back a week later. A device that
+    /// was away all that time never heard, so a list a week old goes again,
+    /// and the server tells it then.
+    @Test func aListAWeekOldGoesAgain() async throws {
+        let store = try await Rig.store([Rig.feed])
+        let server = FakeSyncServer()
+        let clock = MovingClock(t0)
+        let client = SyncServiceClient(server: FakeSyncServer.origin, sessions: FakeSyncSessions(), http: server.http)
+        let feeds = SyncServiceFeeds(store: store, client: client, now: { clock.now })
+        try await feeds.read()
+        clock.advance(6 * 86_400)
+        try await feeds.read()
+        #expect(server.puts == [[Rig.feedURL]])
+        clock.advance(86_400)
+        try await feeds.read()
+        #expect(server.puts == [[Rig.feedURL], [Rig.feedURL]])
     }
 }
 

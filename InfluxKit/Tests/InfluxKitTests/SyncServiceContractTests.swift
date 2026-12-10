@@ -77,6 +77,15 @@ private enum SyncContract {
         try SyncContract.roundTrip("article-page-caught-up.json", as: ArticlePage(articles: [], next: "c2VxOjQy"))
     }
 
+    /// Version 3: a page names the reader's feeds the server handed back.
+    /// A page without the member, from a server that predates it, names none.
+    @Test func pageWithFeedsHandedBack() throws {
+        try SyncContract.roundTrip("article-page-unreachable.json", as: ArticlePage(
+            articles: [], next: "c2VxOjQy", unreachable: ["https://intranet.example.com/feed.xml"]))
+        let older = try SyncServiceCoding.decoder().decode(ArticlePage.self, from: SyncContract.data("article-page-caught-up.json"))
+        #expect(older.unreachable == nil)
+    }
+
     @Test func feedList() throws {
         try SyncContract.roundTrip("feed-list.json", as: FeedList(feeds: [
             "https://example.com/feed.xml", "https://example.com/blog/atom.xml",

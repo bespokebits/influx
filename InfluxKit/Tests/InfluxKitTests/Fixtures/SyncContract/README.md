@@ -1,6 +1,6 @@
 # Influx Sync contract files
 
-The request and response bodies of the Influx Sync contract, version 2
+The request and response bodies of the Influx Sync contract, version 3
 (`docs/sync-contract.md`). Both sides read these same files:
 `SyncServiceContractTests` here, and the server's own tests, so a change on
 either side fails before it can break a device.
@@ -10,6 +10,8 @@ either side fails before it can break a device.
   second arrived later.
 - `article-page-caught-up.json`: `GET /v1/articles` with nothing after the
   cursor.
+- `article-page-unreachable.json`: `GET /v1/articles` naming a feed the
+  server can't reach and hands back (`unreachable`, version 3).
 - `feed-list.json`: the body of `PUT /v1/feeds`.
 - `session-request.json`, `session-response.json`: `POST /v1/session`.
 - `reader-deletion.json`: the optional body of `DELETE /v1/reader`.

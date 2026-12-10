@@ -56,12 +56,15 @@ struct ServedPlacement {
 /// Which of this device's feeds Influx Sync serves, and under which
 /// address (ADR 0045). `PUT /v1/feeds`, the filing of a served article and
 /// the choice of connector for each feed all read this one value, so a feed
-/// is never fetched by both or by neither.
+/// is never fetched by both or by neither. Filing alone leaves out no feed
+/// the server handed back: what the server kept for it is still filed, with
+/// the keys a fetch here gives each article.
 ///
 /// A feed is served when the server takes its address
-/// (`SyncServiceFeedAddress.normalized`): a feed at a private name, on
-/// another port or with a password, and an address that is malformed or too
-/// long, is fetched here, as before. The server keeps each address in one
+/// (`SyncServiceFeedAddress.normalized`) and hasn't handed it back
+/// (`ArticlePage.unreachable`): a feed at a private name, on another port
+/// or with a password, an address that is malformed or too long, and a
+/// feed the server can't reach, is fetched here, as before. The server keeps each address in one
 /// form and names each article's feed in it, so the list is in that form:
 /// sorted, once each, and at most `SyncServiceFeedAddress.maximumCount`;
 /// the feeds past that, the last in that order, are fetched here too. Every
@@ -84,21 +87,25 @@ struct ServedFeeds: Sendable {
     /// moved. Only served sources are named.
     private let byFirstAddress: [String: [Source]]
 
-    init(_ sources: [Source]) {
+    /// `handedBack` holds the addresses the server handed back
+    /// (`InfluxStore.handedBackFeeds`). With `filing`, their sources are
+    /// still served here, past the list, so that what the server kept for
+    /// them is filed (`InfluxStore.recordServed`); the list sent is the same.
+    init(_ sources: [Source], handedBack: Set<String>, filing: Bool = false) {
         var forms: [String: [Source]] = [:]
         for source in sources where source.kind == .rss {
             guard let url = source.url, let address = try? SyncServiceFeedAddress.normalized(url) else { continue }
             forms[address, default: []].append(source)
         }
-        let addresses = Array(forms.keys.sorted().prefix(SyncServiceFeedAddress.maximumCount))
+        let addresses = Array(forms.keys.filter { !handedBack.contains($0) }.sorted().prefix(SyncServiceFeedAddress.maximumCount))
         var byAddress: [String: [Source]] = [:]
-        for address in addresses {
+        for address in addresses + (filing ? Array(handedBack) : []) {
             byAddress[address] = forms[address]?.sorted { $0.id < $1.id }
         }
         var byFirstAddress: [String: [Source]] = [:]
         for source in byAddress.values.joined() {
             for address in Set(RSSSubscriptions.addresses(of: source).compactMap({ try? SyncServiceFeedAddress.normalized($0) }))
-            where byAddress[address] == nil {
+            where byAddress[address] == nil && !handedBack.contains(address) {
                 byFirstAddress[address, default: []].append(source)
             }
         }
@@ -147,13 +154,21 @@ struct ServedFeedState: Codable, Sendable, Hashable, FetchableRecord, Persistabl
 struct PushedFeeds: Codable, Sendable, Hashable {
     /// The addresses sent, sorted.
     var feeds: [String]
-    /// The IDs of the sources they served here, sorted; nil in a state
-    /// written before they were kept, which held only the addresses.
+    /// The IDs of the sources here a served article is filed under, sorted
+    /// (`InfluxStore.filingSourceIDs`): those the list serves, and those of
+    /// feeds the server handed back, whose kept articles still come. Nil in
+    /// a state written before they were kept, which held only the addresses.
     var sources: [String]?
+    /// When the list was last sent, or, for a state written before this
+    /// was kept, when the device first found it unchanged; nil in such a
+    /// state until then. A list is sent again when it is a week old
+    /// (`SyncServiceFeeds.resendAfter`).
+    var sentAt: Date?
 
-    init(feeds: [String], sources: [String]?) {
+    init(feeds: [String], sources: [String]?, sentAt: Date? = nil) {
         self.feeds = feeds
         self.sources = sources
+        self.sentAt = sentAt
     }
 
     init?(json: String) {
@@ -161,7 +176,7 @@ struct PushedFeeds: Codable, Sendable, Hashable {
         if let pushed = try? JSONDecoder().decode(Self.self, from: data) {
             self = pushed
         } else if let feeds = try? JSONDecoder().decode([String].self, from: data) {
-            self.init(feeds: feeds, sources: nil)
+            self.init(feeds: feeds, sources: nil, sentAt: nil)
         } else {
             return nil
         }
@@ -207,8 +222,62 @@ extension InfluxStore {
     /// device. Nothing stored moves either way: a device that reads from
     /// the server files each article under the source a fetch of its own
     /// gives it, with the same merge key.
+    ///
+    /// Turning it off also forgets the feeds a server handed back, so
+    /// turning it on again offers the server every feed. One the server
+    /// handed back less than a week before is named again and taken back;
+    /// later, the server has deleted it and tries it afresh: one it couldn't
+    /// reach before may be reachable now.
     public func setSyncServiceFeeds(on: Bool, at now: Date = Date()) async throws {
         try await setSetting(Self.syncServiceFeedsSettingKey, to: on ? Self.syncServiceFeedsOn : nil, at: now)
+        if !on { try await setSetting(Self.syncServiceHandedBackSettingKey, to: nil, at: now) }
+    }
+
+    // MARK: Feeds handed back
+
+    /// The synced setting that holds the feeds each server handed back
+    /// (`ArticlePage.unreachable`): JSON, each server's origin to the
+    /// addresses it handed back, sorted. A synced setting, so every device
+    /// of the reader fetches those feeds itself and leaves them out of the
+    /// list it sends, and two devices never send different lists for them.
+    /// Another server may reach a feed this one can't, so each server has
+    /// its own.
+    public static let syncServiceHandedBackSettingKey = "syncService.handedBack"
+
+    private static func handedBackByServer(_ db: Database) throws -> [String: [String]] {
+        guard let data = try SyncedSetting.fetchOne(db, key: syncServiceHandedBackSettingKey)?.value else { return [:] }
+        return (try? JSONDecoder().decode([String: [String]].self, from: data)) ?? [:]
+    }
+
+    /// The addresses the server at `server` handed back.
+    static func handedBackFeeds(server: String, _ db: Database) throws -> Set<String> {
+        Set(try handedBackByServer(db)[server] ?? [])
+    }
+
+    /// The addresses the server at `server` handed back.
+    func handedBackFeeds(server: String) async throws -> Set<String> {
+        try await writer.read { db in try Self.handedBackFeeds(server: server, db) }
+    }
+
+    /// Notes that the server at `server` handed `feeds` back, for every
+    /// device. Returns whether any of them is new: the device then sends
+    /// a list without them. An address no feed here is at any more is
+    /// dropped as the list is written, so it never outgrows the reader's
+    /// feeds.
+    func noteHandedBack(_ feeds: [String], server: String, at now: Date) async throws -> Bool {
+        try await writer.write { db in
+            var all = try Self.handedBackByServer(db)
+            let held = Set(all[server] ?? [])
+            let new = Set(feeds).subtracting(held)
+            guard !new.isEmpty else { return false }
+            let here = Set(try Self.feedSources(db).compactMap { $0.url.flatMap { try? SyncServiceFeedAddress.normalized($0) } })
+            all[server] = held.intersection(here).union(new).sorted()
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            try SyncedSetting(key: Self.syncServiceHandedBackSettingKey, value: try encoder.encode(all)).upsert(db)
+            try SyncLog.recordChange(db, .setting, key: Self.syncServiceHandedBackSettingKey, at: now)
+            return true
+        }
     }
 
     // MARK: The read
@@ -219,15 +288,23 @@ extension InfluxStore {
         try await writer.read { db in try ServedFeedState.fetchOne(db, key: key)?.cursor }
     }
 
-    /// Which of this device's feeds Influx Sync serves (`ServedFeeds`).
-    func servedFeeds() async throws -> ServedFeeds {
-        try await writer.read { db in try ServedFeeds(Self.feedSources(db)) }
+    /// Which of this device's feeds the Influx Sync server at `server`
+    /// serves (`ServedFeeds`).
+    func servedFeeds(server: String) async throws -> ServedFeeds {
+        try await writer.read { db in
+            try ServedFeeds(Self.feedSources(db), handedBack: Self.handedBackFeeds(server: server, db))
+        }
     }
 
-    /// The reader's feed list as `PUT /v1/feeds` sends it
-    /// (`ServedFeeds.addresses`).
-    func servedFeedList() async throws -> [String] {
-        try await servedFeeds().addresses
+    /// The sources here an article the server at `server` serves is filed
+    /// under: those its list serves, and those of feeds it handed back
+    /// (`recordServed`).
+    func filingSourceIDs(server: String) async throws -> Set<String> {
+        try await writer.read { db in try Self.filingFeeds(server: server, db).sourceIDs }
+    }
+
+    private static func filingFeeds(server: String, _ db: Database) throws -> ServedFeeds {
+        try ServedFeeds(feedSources(db), handedBack: handedBackFeeds(server: server, db), filing: true)
     }
 
     private static func feedSources(_ db: Database) throws -> [Source] {
@@ -269,11 +346,14 @@ extension InfluxStore {
     /// is left out; the read starts over from the start when that source
     /// arrives (`notePushedFeeds`). An article already stored, from this
     /// server or from a fetch of the device's own, stays as it is.
-    func recordServed(_ articles: [Served], next: String, after cursor: String?, key: String, now: Date) async throws -> Int? {
+    func recordServed(_ articles: [Served], next: String, after cursor: String?, key: String, server: String, now: Date) async throws -> Int? {
         try await writer.write { [onScreen] db in
             let state = try ServedFeedState.fetchOne(db, key: key) ?? ServedFeedState(key: key)
             guard state.cursor == cursor else { return nil }
-            let feeds = ServedFeeds(try Self.feedSources(db))
+            // Filed whether or not the server has handed the feed back:
+            // what it kept for the feed reaches this device only this way,
+            // and a fetch here gives each article the same key.
+            let feeds = try Self.filingFeeds(server: server, db)
             var items: [Item] = []
             var arrivals: [ServedPlacement.Key: Date] = [:]
             for served in articles where served.item.kind == .article {
