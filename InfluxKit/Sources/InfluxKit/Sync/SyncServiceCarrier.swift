@@ -22,7 +22,7 @@ public enum SyncCarrier: String, Sendable, Hashable {
     var name: String {
         switch self {
         case .iCloud: "iCloud"
-        case .influxSync: "Influx Sync"
+        case .influxSync: "Influx Cloud"
         }
     }
 }
@@ -146,7 +146,7 @@ enum SyncServiceWork {
         try SyncServiceCarrierState(server: server, readerID: readerID, keyID: keyID, cursor: nil).upsert(db)
         try SyncServiceLog.queueEverything(db)
         let queued = try SyncServiceRecordState.fetchCount(db)
-        try SyncJournal.note(db, .sync, "Influx Sync carries places from now: \(queued) record\(queued == 1 ? "" : "s") queued to go", at: now)
+        try SyncJournal.note(db, .sync, "Influx Cloud carries places from now: \(queued) record\(queued == 1 ? "" : "s") queued to go", at: now)
         return true
     }
 
@@ -155,7 +155,7 @@ enum SyncServiceWork {
         guard try SyncServiceLog.isOn(db) else { return }
         try SyncServiceRecordState.deleteAll(db)
         try SyncServiceCarrierState.deleteAll(db)
-        try SyncJournal.note(db, .sync, "Influx Sync stopped carrying places", at: now)
+        try SyncJournal.note(db, .sync, "Influx Cloud stopped carrying places", at: now)
     }
 
     /// The records to send, and the names to delete, as the store has them
@@ -198,7 +198,7 @@ enum SyncServiceWork {
                 """, arguments: [record.systemFields, record.version, record.name])
         }
         let rows = try SyncServiceRecordState.filter(keys: saved.map(\.name)).fetchAll(db)
-        var line = "Influx Sync took \(SyncWork.tally(rows.map(\.type)))"
+        var line = "Influx Cloud took \(SyncWork.tally(rows.map(\.type)))"
         for row in rows where row.type == .readingPlace {
             let held = try ReadingPlace.fetchOne(db, key: row.key)
             // With nothing newer waiting, the place here is the one the
@@ -253,7 +253,7 @@ enum SyncServiceWork {
         if merged > 0 || !deletions.isEmpty {
             try SyncJournal.note(db, .merge, """
                 merged \(merged) record\(merged == 1 ? "" : "s") and \(deletions.count) deletion\(deletions.count == 1 ? "" : "s") \
-                from Influx Sync; \(result.toSend.count) of ours won and go up again
+                from Influx Cloud; \(result.toSend.count) of ours won and go up again
                 """, at: now)
         }
         return result
@@ -412,7 +412,7 @@ extension InfluxStore {
                 try db.execute(sql: "UPDATE syncServiceRecord SET pending = NULL WHERE recordName = ? AND pending = ?",
                                arguments: [change.name, change.version])
             }
-            try SyncJournal.note(db, .sync, "Influx Sync left \(changes.count) too large for it to iCloud", at: now)
+            try SyncJournal.note(db, .sync, "Influx Cloud left \(changes.count) too large for it to iCloud", at: now)
         }
     }
 

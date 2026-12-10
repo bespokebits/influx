@@ -95,7 +95,7 @@ final class StubAppStore: AppStoreSubscriptions, @unchecked Sendable {
     }
 
     func product(id: String) async throws(AppStoreFailure) -> SubscriptionProduct? {
-        SubscriptionProduct(id: Self.productID, displayName: "Influx Sync", displayPrice: "$2.99", period: "1 month")
+        SubscriptionProduct(id: Self.productID, displayName: "Influx Cloud", displayPrice: "$2.99", period: "1 month")
     }
 
     func purchase(id: String, accountToken: UUID) async throws(AppStoreFailure) -> AppStorePurchaseResult {
@@ -204,7 +204,7 @@ final class StubSyncServer: HTTPClient, @unchecked Sendable {
         let at = now.addingTimeInterval(-60)
         let item = Item(sourceID: SyncServiceStub.feed, remoteID: "https://example.com/served", kind: .article,
                         mergeKey: "https://example.com/served", authorName: "Example", authorHandle: "example.com",
-                        title: "Served by Influx Sync", body: "An article Influx Sync served.", url: "https://example.com/served",
+                        title: "Served by Influx Cloud", body: "An article Influx Cloud served.", url: "https://example.com/served",
                         publishedAt: at, fetchedAt: at)
         return Served(item: item, feed: SyncServiceStub.feed, arrivedAt: at)
     }

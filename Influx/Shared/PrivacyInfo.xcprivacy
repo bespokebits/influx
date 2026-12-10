@@ -2,13 +2,21 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
   Influx's privacy manifest (#265). No tracking and no tracking domains.
-  It collects two kinds of data, neither linked to the reader. Performance
+  Two kinds of data are not linked to the reader. Performance
   data: test installs (TestFlight or development-signed) send MetricKit's scroll and launch figures and
   Sammy media counts, about once a day, with no account, post or install
   identifier (ADR 0034). A device ID: the Worker keeps each installation's
   App Attest key record, whose key ID is unique to the installation, so
   that only genuine copies of Influx get Bluesky sign-ins signed and send
-  reports (ADR 0013, 0033). Accessed APIs with a
+  reports (ADR 0013, 0033).
+  Influx Sync, the optional server (Influx Cloud in the app), collects two
+  more, each linked to the reader and only once they sign in to it (ADR
+  0045, #450): a user ID (the Sign in with Apple identifier and the
+  server's own reader ID) and other user content (the feed list). No build
+  sells its subscription yet (no INFLUX_SYNC_PRODUCT), so purchase history
+  isn't declared; a build that sells it adds it. Reading places go to it sealed with a
+  key it never has, so it can't access them and they are not collected
+  (ADR 0053). Accessed APIs with a
   required reason: the app's own UserDefaults (CA92.1), and the time since
   boot that the scroll hitch monitor measures intervals with (35F9.1).
 -->
@@ -37,6 +45,30 @@
 			<string>NSPrivacyCollectedDataTypeDeviceID</string>
 			<key>NSPrivacyCollectedDataTypeLinked</key>
 			<false/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeUserID</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeOtherUserContent</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
 			<key>NSPrivacyCollectedDataTypeTracking</key>
 			<false/>
 			<key>NSPrivacyCollectedDataTypePurposes</key>

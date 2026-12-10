@@ -45,7 +45,8 @@ final class SyncServiceTests: XCTestCase {
         // The system's button shows once its framework has loaded.
         XCTAssertTrue(signIn.waitForExistence(timeout: 10))
         reveal(signIn, in: app)
-        XCTAssertEqual(status.label, "This iPhone isn’t signed in to Influx Sync.")
+        XCTAssertEqual(status.label, "This iPhone isn’t signed in to Influx Cloud.")
+        XCTAssertTrue(app.staticTexts["sync-service-lead"].waitForExistence(timeout: 2))
         // Off, and it can't go on before this device signs in.
         XCTAssertEqual(toggle.value as? String, "0")
         XCTAssertFalse(toggle.isEnabled)
@@ -53,7 +54,7 @@ final class SyncServiceTests: XCTestCase {
         signIn.tap()
         let signOut = app.buttons["sync-service-sign-out"]
         XCTAssertTrue(signOut.waitForExistence(timeout: 5))
-        XCTAssertEqual(status.label, "This iPhone is signed in to Influx Sync.")
+        XCTAssertEqual(status.label, "This iPhone is signed in to Influx Cloud.")
         XCTAssertTrue(toggle.isEnabled)
 
         flip(toggle)
@@ -62,7 +63,7 @@ final class SyncServiceTests: XCTestCase {
         // Signing out leaves the switch, which is every device's.
         signOut.tap()
         XCTAssertTrue(signIn.waitForExistence(timeout: 5))
-        XCTAssertEqual(status.label, "This iPhone isn’t signed in to Influx Sync.")
+        XCTAssertEqual(status.label, "This iPhone isn’t signed in to Influx Cloud.")
         XCTAssertEqual(toggle.value as? String, "1")
 
         signIn.tap()
@@ -76,7 +77,7 @@ final class SyncServiceTests: XCTestCase {
         confirm.tap()
         let notice = app.staticTexts["sync-service-notice"]
         XCTAssertTrue(notice.waitForExistence(timeout: 5))
-        XCTAssertEqual(notice.label, "Your Influx Sync data is deleted, and every device is signed out.")
+        XCTAssertEqual(notice.label, "Your Influx Cloud data is deleted, and every device is signed out.")
         XCTAssertTrue(toggle.waitForValue("0"))
         XCTAssertFalse(delete.exists)
     }
@@ -111,9 +112,9 @@ extension SyncServiceTests {
     func testSubscribeShowsThePriceThenTurnsTheFeedsOn() throws {
         let app = openSources(["-InfluxSyncServiceStub", "YES", "-InfluxSyncServiceStubSubscription", "required"])
         let line = signInForSubscription(app)
-        XCTAssertEqual(line.label, "Influx Sync is a subscription. Until you subscribe, your devices fetch your feeds themselves.")
+        XCTAssertEqual(line.label, "Influx Cloud is a subscription. Until you subscribe, your devices fetch your feeds themselves.")
         // The App Store's name, price and period, and the two pages.
-        XCTAssertEqual(app.staticTexts["sync-subscription-title"].label, "Influx Sync")
+        XCTAssertEqual(app.staticTexts["sync-subscription-title"].label, "Influx Cloud")
         XCTAssertEqual(app.staticTexts["sync-subscription-terms"].label, "$2.99 for 1 month. It renews automatically until you cancel it.")
         XCTAssertTrue(app.links["Terms of Use"].exists || app.buttons["Terms of Use"].exists)
         XCTAssertTrue(app.links["Privacy Policy"].exists || app.buttons["Privacy Policy"].exists)
@@ -124,7 +125,7 @@ extension SyncServiceTests {
         subscribe.tap()
         let manage = app.buttons["sync-subscription-manage"]
         XCTAssertTrue(manage.waitForExistence(timeout: 5))
-        XCTAssertTrue(line.label.hasPrefix("You subscribe to Influx Sync until "), line.label)
+        XCTAssertTrue(line.label.hasPrefix("You subscribe to Influx Cloud until "), line.label)
         XCTAssertTrue(line.label.hasSuffix(" It renews automatically."), line.label)
         XCTAssertFalse(subscribe.exists)
         // What the reader paid for is on.
@@ -136,14 +137,14 @@ extension SyncServiceTests {
         let app = openSources(["-InfluxSyncServiceStub", "YES", "-InfluxSyncServiceStubSubscription", "lapsed",
                                "-InfluxSyncServiceStubRestorable", "YES"])
         let line = signInForSubscription(app)
-        XCTAssertTrue(line.label.hasPrefix("Your Influx Sync subscription ended on "), line.label)
+        XCTAssertTrue(line.label.hasPrefix("Your Influx Cloud subscription ended on "), line.label)
         XCTAssertTrue(app.buttons["sync-subscription-subscribeAgain"].exists)
 
         let restore = app.buttons["sync-subscription-restore"]
         reveal(restore, in: app)
         restore.tap()
         XCTAssertTrue(app.buttons["sync-subscription-manage"].waitForExistence(timeout: 5))
-        XCTAssertTrue(line.label.hasPrefix("You subscribe to Influx Sync until "), line.label)
+        XCTAssertTrue(line.label.hasPrefix("You subscribe to Influx Cloud until "), line.label)
         XCTAssertFalse(app.buttons["sync-subscription-subscribeAgain"].exists)
     }
 
@@ -155,7 +156,7 @@ extension SyncServiceTests {
         let subscribe = app.buttons["sync-subscription-subscribe"]
         reveal(subscribe, in: app)
         subscribe.tap()
-        let waiting = app.staticTexts["The purchase is waiting for approval. Influx Sync starts once it is approved."]
+        let waiting = app.staticTexts["The purchase is waiting for approval. Influx Cloud starts once it is approved."]
         XCTAssertTrue(waiting.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["sync-subscription-subscribe"].exists)
     }

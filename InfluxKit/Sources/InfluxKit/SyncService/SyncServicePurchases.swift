@@ -629,7 +629,7 @@ public struct SubscriptionPanel: Sendable, Hashable {
         self.actions = actions
     }
 
-    public static let buys = "Influx Sync fetches your feeds on its server and gives all your devices the same list, in the same order. Without it, each device fetches its feeds itself."
+    public static let buys = "Influx Cloud fetches your feeds on its server and gives all your devices the same list, in the same order. Without it, each device fetches its feeds itself."
 
     /// The panel for `status`, or nil when there is nothing to show: this
     /// device isn't signed in or hasn't heard yet, or the server serves
@@ -694,12 +694,12 @@ public struct SubscriptionPanel: Sendable, Hashable {
 
     // MARK: The words
 
-    public static let required = "Influx Sync is a subscription. Until you subscribe, your devices fetch your feeds themselves."
+    public static let required = "Influx Cloud is a subscription. Until you subscribe, your devices fetch your feeds themselves."
     public static func ended(on date: String) -> String {
-        "Your Influx Sync subscription ended on \(date). Your devices fetch your feeds themselves until you subscribe again."
+        "Your Influx Cloud subscription ended on \(date). Your devices fetch your feeds themselves until you subscribe again."
     }
     public static func active(until date: String?, renews: Bool?) -> String {
-        var line = date.map { "You subscribe to Influx Sync until \($0)." } ?? "You subscribe to Influx Sync."
+        var line = date.map { "You subscribe to Influx Cloud until \($0)." } ?? "You subscribe to Influx Cloud."
         switch renews {
         case true?: line += " It renews automatically."
         case false?: line += " It doesn’t renew."
@@ -707,17 +707,17 @@ public struct SubscriptionPanel: Sendable, Hashable {
         }
         return line
     }
-    public static let refused = "Influx Sync didn’t accept this purchase. A subscription serves the Influx Sync account it was bought for, so sign in with the Apple Account you subscribed with."
-    public static let paidWaiting = "You’re subscribed, but Influx Sync hasn’t heard yet. Influx tells it as soon as it can be reached."
-    public static let waitingForApproval = "The purchase is waiting for approval. Influx Sync starts once it is approved."
-    public static let checking = "The App Store has a subscription for this Apple Account. Influx is telling Influx Sync."
-    public static let unreachable = "Couldn’t reach Influx Sync to check your subscription."
-    public static let unavailable = "The App Store doesn’t offer Influx Sync right now."
-    public static let noToken = "Influx Sync didn’t give an account Influx can buy for. Try again later."
+    public static let refused = "Influx Cloud didn’t accept this purchase. A subscription serves the Influx Cloud account it was bought for, so sign in with the Apple Account you subscribed with."
+    public static let paidWaiting = "You’re subscribed, but Influx Cloud hasn’t heard yet. Influx tells it as soon as it can be reached."
+    public static let waitingForApproval = "The purchase is waiting for approval. Influx Cloud starts once it is approved."
+    public static let checking = "The App Store has a subscription for this Apple Account. Influx is telling Influx Cloud."
+    public static let unreachable = "Couldn’t reach Influx Cloud to check your subscription."
+    public static let unavailable = "The App Store doesn’t offer Influx Cloud right now."
+    public static let noToken = "Influx Cloud didn’t give an account Influx can buy for. Try again later."
 
     public static func text(for notice: SyncSubscriptionStatus.Notice, device: String) -> String {
         switch notice {
-        case .nothingToRestore: "The App Store has no Influx Sync subscription for this Apple Account."
+        case .nothingToRestore: "The App Store has no Influx Cloud subscription for this Apple Account."
         case .unverified: "The App Store couldn’t confirm the purchase. Use Restore Purchases to try again."
         case .notAllowed: "This \(device) doesn’t allow purchases. Check Screen Time in Settings."
         case .appStoreOffline: "Couldn’t reach the App Store. Check your connection and try again."

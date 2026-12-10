@@ -95,6 +95,15 @@ import InfluxKit
         #expect(SyncServiceSection.deleteMessage.contains("places"))
     }
 
+    @Test func theSectionOffersInfluxCloudAsAnImprovementOverICloud() {
+        #expect(SyncServiceSection.title == "Influx Cloud")
+        #expect(SyncServiceSection.lead == "Improve syncing performance with Influx Cloud.")
+        #expect(SyncServiceSection.about.contains("syncs through iCloud without it"))
+        // Neutral until the server is known to remove Influx at Apple.
+        #expect(!SyncServiceSection.deleteMessage.contains("Apple Account"))
+        #expect(SyncServiceSection.deleteMessage.hasSuffix("You sign in with Apple once more to confirm that it’s you."))
+    }
+
     // MARK: Against the stand-in
 
     @Test func signedInThePlaceGoesThroughInfluxSyncAndSignedOutItStops() async throws {
@@ -167,7 +176,7 @@ import InfluxKit
         #expect(connector is SyncServiceConnector)
         _ = try await Refresher(store: rig.store).refreshAll([Self.feed], with: connector)
         #expect(rig.server.feedList == [SyncServiceStub.feed])
-        #expect(try await rig.store.rows().contains { $0.body == "An article Influx Sync served." })
+        #expect(try await rig.store.rows().contains { $0.body == "An article Influx Cloud served." })
         #expect(rig.direct.fetched.isEmpty)
 
         await rig.service.setOn(false)
@@ -288,7 +297,7 @@ import InfluxKit
         let rig = try await Self.rig()
         rig.server.offline = true
         await rig.service.signIn()
-        #expect(rig.service.notice == "Couldn’t reach Influx Sync. Check your connection and try again.")
+        #expect(rig.service.notice == "Couldn’t reach Influx Cloud. Check your connection and try again.")
         #expect(rig.service.isSignedIn == false)
     }
 
@@ -297,8 +306,8 @@ import InfluxKit
     @Test func eachFailureSaysWhatHappened() {
         #expect(SyncService.signInMessage(for: .cancelled) == nil)
         #expect(SyncService.signInMessage(for: .appleFailed)?.contains("Sign in with Apple didn’t finish") == true)
-        #expect(SyncService.signInMessage(for: .server(.retryLater(nil))) == "Influx Sync can’t sign you in right now. Try again in a few minutes.")
-        #expect(SyncService.signInMessage(for: .server(.retryLater(Date())))?.hasPrefix("Influx Sync can’t sign you in right now. Try again after ") == true)
+        #expect(SyncService.signInMessage(for: .server(.retryLater(nil))) == "Influx Cloud can’t sign you in right now. Try again in a few minutes.")
+        #expect(SyncService.signInMessage(for: .server(.retryLater(Date())))?.hasPrefix("Influx Cloud can’t sign you in right now. Try again after ") == true)
         #expect(SyncService.deleteMessage(for: .cancelled) == "Nothing was deleted.")
         #expect(SyncService.deleteMessage(for: .server(.refused(status: 401, code: "unauthorized")))?.contains("nothing was deleted") == true)
         #expect(SyncService.deleteMessage(for: .server(.offline))?.hasSuffix("Nothing was deleted.") == true)

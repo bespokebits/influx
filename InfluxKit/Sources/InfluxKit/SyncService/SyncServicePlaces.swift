@@ -193,7 +193,7 @@ public actor SyncServicePlaces {
         guard !failures.isEmpty else { return }
         try await store.keepSyncServiceTags(unopened, at: now())
         let counts = failures.sorted { "\($0.key)" < "\($1.key)" }.map { "\($0.value) \($0.key)" }.joined(separator: ", ")
-        await store.noteSyncService("Influx Sync: couldn't open \(counts); iCloud carries them", at: now())
+        await store.noteSyncService("Influx Cloud: couldn't open \(counts); iCloud carries them", at: now())
     }
 
     /// The name of every record this device knows, by its ID on the server.

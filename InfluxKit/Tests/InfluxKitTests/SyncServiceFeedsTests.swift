@@ -1011,7 +1011,7 @@ private func eventually(_ condition: () async throws -> Bool) async throws {
         server.fail(afterGets: 0)
         let failing = Rig.feeds(store, server: server)
         let outcome = try await Refresher(store: store).refresh(Rig.feed, with: try await Rig.connector(failing), now: t0)
-        #expect(outcome == .failed(.badResponse("Influx Sync: HTTP 500")))
+        #expect(outcome == .failed(.badResponse("Influx Cloud: HTTP 500")))
 
         let other = try await Rig.store()
         let signedOut = Rig.feeds(other, server: FakeSyncServer(), sessions: FakeSyncSessions(nil))

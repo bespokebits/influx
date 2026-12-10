@@ -96,7 +96,7 @@ import InfluxKit
     @Test func aLapsedReaderRestores() async throws {
         let (service, server) = try await Self.service(.lapsed, store: StubAppStore(purchase: nil, restorable: true))
         #expect(service.subscriptionPanel?.actions == [.subscribeAgain, .restore])
-        #expect(service.subscriptionPanel?.lines.first?.hasPrefix("Your Influx Sync subscription ended on ") == true)
+        #expect(service.subscriptionPanel?.lines.first?.hasPrefix("Your Influx Cloud subscription ended on ") == true)
         await service.restorePurchases()
         #expect(server.purchases.count == 1)
         try await SyncServiceTests.eventually { service.subscriptionPanel?.actions == [.manage] }

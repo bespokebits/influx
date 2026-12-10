@@ -494,9 +494,9 @@ final class SyncService {
     static let device = SammyInbox.device
     static let signInFirst = "Sign in on this \(device) first."
     static let couldNotSwitch = "Influx couldn’t change the setting. Try again."
-    static let signedOutOffline = "Signed out on this \(device). Influx Sync couldn’t be reached, so it ends the session itself after 180 days unused."
-    static let deleted = "Your Influx Sync data is deleted, and every device is signed out."
-    static let deletedWithoutApple = "Your Influx Sync data is deleted, and every device is signed out. Influx stays in the Sign in with Apple list of your Apple Account until you remove it there."
+    static let signedOutOffline = "Signed out on this \(device). Influx Cloud couldn’t be reached, so it ends the session itself after 180 days unused."
+    static let deleted = "Your Influx Cloud data is deleted, and every device is signed out."
+    static let deletedWithoutApple = "Your Influx Cloud data is deleted, and every device is signed out. Influx stays in the Sign in with Apple list of your Apple Account until you remove it there."
 
     static func signInMessage(for error: SyncServiceSignInError) -> String? {
         switch error {
@@ -512,8 +512,8 @@ final class SyncService {
         case .cancelled: "Nothing was deleted."
         case .appleFailed, .notKept: "Nothing was deleted. Try again."
         case .server(.refused(status: 401, _)):
-            "Influx Sync didn’t accept that Apple Account, so nothing was deleted. Use the Apple Account you signed in with."
-        case .server(.signedOut): "This \(device) isn’t signed in to Influx Sync any more. Sign in, then delete."
+            "Influx Cloud didn’t accept that Apple Account, so nothing was deleted. Use the Apple Account you signed in with."
+        case .server(.signedOut): "This \(device) isn’t signed in to Influx Cloud any more. Sign in, then delete."
         case .server(let error): (serverMessage(for: error, doing: "delete your data") ?? "") + " Nothing was deleted."
         }
     }
@@ -521,15 +521,15 @@ final class SyncService {
     private static func serverMessage(for error: SyncServiceError, doing action: String) -> String? {
         switch error {
         case .offline:
-            return "Couldn’t reach Influx Sync. Check your connection and try again."
+            return "Couldn’t reach Influx Cloud. Check your connection and try again."
         case .retryLater(let date?):
-            return "Influx Sync can’t \(action) right now. Try again after \(date.formatted(date: .omitted, time: .shortened))."
+            return "Influx Cloud can’t \(action) right now. Try again after \(date.formatted(date: .omitted, time: .shortened))."
         case .retryLater(nil):
-            return "Influx Sync can’t \(action) right now. Try again in a few minutes."
+            return "Influx Cloud can’t \(action) right now. Try again in a few minutes."
         case .signedOut:
-            return "Influx Sync didn’t accept that sign-in. Try again."
+            return "Influx Cloud didn’t accept that sign-in. Try again."
         case .refused, .serverError, .badResponse:
-            return "Influx Sync couldn’t \(action). Try again later."
+            return "Influx Cloud couldn’t \(action). Try again later."
         }
     }
 }

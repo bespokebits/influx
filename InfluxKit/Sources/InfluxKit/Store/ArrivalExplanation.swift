@@ -50,7 +50,7 @@ public struct ArrivalExplanation: Sendable, Hashable {
         } else if !row.boostedBy.isEmpty, let boosted = row.boostedAt {
             paragraphs.append("Written \(time(row.shownDate)), and boosted by \(boosters(row)) at \(time(boosted)). \(arrival(row, received, time: time))")
         } else if let served = row.servedAt {
-            paragraphs.append("Written \(time(row.shownDate)). Influx Sync first stored it at \(time(served)), more than one of its feed checks later. Its time on every device is when Influx Sync stored it.")
+            paragraphs.append("Written \(time(row.shownDate)). Influx Cloud first stored it at \(time(served)), more than one of its feed checks later. Its time on every device is when Influx Cloud stored it.")
         } else {
             paragraphs.append("Written \(time(row.shownDate)). \(arrival(row, received, time: time))")
         }
@@ -115,7 +115,7 @@ public struct ArrivalExplanation: Sendable, Hashable {
         case .stream: ", through its live stream"
         case .bookmarks: ", with your bookmarks"
         case .direct: ""
-        case .server: ", through Influx Sync"
+        case .server: ", through Influx Cloud"
         }
     }
 
@@ -143,9 +143,9 @@ public struct ArrivalExplanation: Sendable, Hashable {
             case .iCloud:
                 paragraphs.append("Another of your devices had already placed this post, and this device used that place, from iCloud: \(time(placed.sortDate)).")
             case .server:
-                paragraphs.append("Influx put it where Influx Sync stored it, the same place on every device.")
+                paragraphs.append("Influx put it where Influx Cloud stored it, the same place on every device.")
             case .belowScreen:
-                paragraphs.append("Influx Sync had stored it at or above the last post on your screen, so Influx put it just below that post instead, on this device only.")
+                paragraphs.append("Influx Cloud had stored it at or above the last post on your screen, so Influx put it just below that post instead, on this device only.")
             case .relisted, .ownTime, nil:
                 paragraphs.append("Influx put it at its own time, \(time(placed.sortDate)).")
             }

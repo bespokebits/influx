@@ -64,7 +64,7 @@ struct StoreKitSubscriptionsTests {
         let session = try Self.session()
         let store = StoreKitSubscriptions()
         let product = try #require(try await store.product(id: Self.productID))
-        #expect(product.displayName == "Influx Sync Test")
+        #expect(product.displayName == "Influx Cloud Test")
         #expect(product.displayPrice.contains("2.99"))
         #expect(!product.period.isEmpty)
         #expect(try await store.product(id: "com.example.none") == nil)

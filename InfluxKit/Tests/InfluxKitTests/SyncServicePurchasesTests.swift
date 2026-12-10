@@ -12,7 +12,7 @@ import Testing
 /// the entitlement it holds, and the transactions it reports.
 final class FakeAppStore: AppStoreSubscriptions, @unchecked Sendable {
     static let productID = "com.example.influx.sync.monthly"
-    static let product = SubscriptionProduct(id: productID, displayName: "Influx Sync", displayPrice: "$2.99", period: "1 month")
+    static let product = SubscriptionProduct(id: productID, displayName: "Influx Cloud", displayPrice: "$2.99", period: "1 month")
 
     private let lock = NSLock()
     private var _product: SubscriptionProduct? = FakeAppStore.product
@@ -292,7 +292,7 @@ final class HeldSleeps: @unchecked Sendable {
         await rig.purchases.refresh()
         let panel = try #require(await rig.panel())
         #expect(panel.lines == [SubscriptionPanel.required])
-        #expect(panel.offer == SubscriptionPanel.Offer(title: "Influx Sync",
+        #expect(panel.offer == SubscriptionPanel.Offer(title: "Influx Cloud",
                                                        terms: "$2.99 for 1 month. It renews automatically until you cancel it.",
                                                        buys: SubscriptionPanel.buys))
         #expect(panel.actions == [.subscribe, .restore])
@@ -317,10 +317,10 @@ final class HeldSleeps: @unchecked Sendable {
         let held = rig.store.transaction(token: FakeSubscriptionServer.token, purchased: Self.t0.addingTimeInterval(-86_400), expires: Self.t0)
         rig.store.entitlement = AppStoreEntitlement(transaction: held, willAutoRenew: false)
         await rig.purchases.refresh()
-        #expect(await rig.panel() == SubscriptionPanel(lines: ["You subscribe to Influx Sync until the day. It doesn’t renew."], actions: [.manage]))
+        #expect(await rig.panel() == SubscriptionPanel(lines: ["You subscribe to Influx Cloud until the day. It doesn’t renew."], actions: [.manage]))
         // The server already knows this period: nothing is handed over.
         #expect(rig.server.posts.isEmpty)
-        #expect(SubscriptionPanel.active(until: "the day", renews: true) == "You subscribe to Influx Sync until the day. It renews automatically.")
+        #expect(SubscriptionPanel.active(until: "the day", renews: true) == "You subscribe to Influx Cloud until the day. It renews automatically.")
     }
 
     @Test func aServerNotReachedSaysSoAndOffersToTryAgain() async {
@@ -564,7 +564,7 @@ final class HeldSleeps: @unchecked Sendable {
         await rig.purchases.refresh()
         rig.store.restore(failing: nil)
         await rig.purchases.restore()
-        #expect(await rig.panel()?.lines.last == "The App Store has no Influx Sync subscription for this Apple Account.")
+        #expect(await rig.panel()?.lines.last == "The App Store has no Influx Cloud subscription for this Apple Account.")
 
         let held = rig.store.transaction(token: FakeSubscriptionServer.token, purchased: Self.t0, expires: Self.t0.addingTimeInterval(86_400))
         rig.store.restore(failing: nil, gives: AppStoreEntitlement(transaction: held, willAutoRenew: true))

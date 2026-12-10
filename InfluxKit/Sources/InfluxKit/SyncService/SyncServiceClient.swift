@@ -54,9 +54,9 @@ public enum SyncServiceError: Error, Sendable, Hashable {
         case .signedOut: .unauthorized
         case .offline: .offline
         case .retryLater(let until): .rateLimited(retryAfter: until)
-        case .refused(let status, _): .badResponse("Influx Sync: HTTP \(status)")
-        case .serverError(let status): .badResponse("Influx Sync: HTTP \(status)")
-        case .badResponse(let reason): .badResponse("Influx Sync: \(reason)")
+        case .refused(let status, _): .badResponse("Influx Cloud: HTTP \(status)")
+        case .serverError(let status): .badResponse("Influx Cloud: HTTP \(status)")
+        case .badResponse(let reason): .badResponse("Influx Cloud: \(reason)")
         }
     }
 }

@@ -20,7 +20,7 @@
       "localizations" : [
 
       ],
-      "name" : "Influx Sync",
+      "name" : "Influx Cloud",
       "subscriptions" : [
         {
           "adHocOffers" : [
@@ -37,13 +37,13 @@
           "localizations" : [
             {
               "description" : "Your feeds, fetched once for all your devices.",
-              "displayName" : "Influx Sync Test",
+              "displayName" : "Influx Cloud Test",
               "locale" : "en_US"
             }
           ],
           "productID" : "com.example.influx.sync.monthly",
           "recurringSubscriptionPeriod" : "P1M",
-          "referenceName" : "Influx Sync Test Monthly",
+          "referenceName" : "Influx Cloud Test Monthly",
           "subscriptionGroupID" : "21000001",
           "type" : "RecurringSubscription",
           "winbackOffers" : [
