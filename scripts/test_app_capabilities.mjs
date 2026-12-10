@@ -92,3 +92,15 @@ test("a missing app ID is named, and anything else is a usage error", async () =
   assert.equal(await run(["enable-sign-in-with-apple", "--force"], api, () => {}), 2);
   assert.equal(calls.length, 0);
 });
+
+test("it never enables Preview's app ID as a primary app ID: Preview is grouped under Influx's", async () => {
+  const { api, calls } = fakeAPI();
+  const lines = [];
+  const noSignIn = async (path, init) =>
+    /\/v1\/bundleIds\/B2\/bundleIdCapabilities$/.test(path) ? { data: [] } : api(path, init);
+  assert.equal(await run(["enable-sign-in-with-apple", "--apply"], noSignIn, (l) => lines.push(l)), 0);
+  const posts = calls.filter((c) => c.method === "POST");
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0].body.data.relationships.bundleId.data.id, "A1");
+  assert.ok(lines.some((l) => l.startsWith("dev.bespokebits.influx.preview: not enabled here.") && l.includes("group it")));
+});

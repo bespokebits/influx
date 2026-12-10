@@ -11,8 +11,15 @@
 //
 // The app IDs are Influx's and Influx Preview's (ADR 0042); each covers the
 // iPhone and the Mac app. Without --apply nothing in the account changes.
-// With it, the script enables Sign in with Apple as a primary app ID on each
-// app ID that lacks it, and nothing else; run `show` after.
+// With it, the script enables Sign in with Apple as a primary app ID on
+// Influx's app ID if it lacks it, and nothing else; run `show` after.
+//
+// Influx Preview's app ID is grouped under Influx's for Sign in with Apple
+// (since 2026-12-10), so that one Sign in with Apple key serves both apps
+// and Influx Sync can revoke a deleted reader's authorization from either.
+// The script never enables Preview's as a primary app ID: that would split
+// it from the key. If Preview's lacks the capability, it says how to group
+// it in the Apple Developer portal, which the API does not describe.
 //
 // Credentials are those of scripts/testflight.mjs: an App Store Connect API
 // key from the file named by INFLUX_ASC_ENV (default
@@ -34,6 +41,8 @@ import { pathToFileURL } from "node:url";
 
 export const BUNDLE_IDS = ["dev.bespokebits.influx", "dev.bespokebits.influx.preview"];
 export const SIGN_IN_WITH_APPLE = "APPLE_ID_AUTH";
+/** The primary app ID for Sign in with Apple; the others are grouped under it. */
+export const PRIMARY_APP_ID = "dev.bespokebits.influx";
 const API = "https://api.appstoreconnect.apple.com";
 
 /** The body of `POST /v1/bundleIdCapabilities` that enables Sign in with
@@ -107,6 +116,13 @@ export async function run(args, api, print = console.log) {
     return 0;
   }
   for (const r of todo) {
+    if (r.identifier !== PRIMARY_APP_ID) {
+      print(
+        `${r.identifier}: not enabled here. In the Apple Developer portal, turn on Sign in with Apple ` +
+          `for it and group it with the primary app ID ${PRIMARY_APP_ID}.`,
+      );
+      continue;
+    }
     if (!apply) {
       print(`would enable Sign in with Apple on ${r.identifier} (run again with --apply)`);
       continue;
