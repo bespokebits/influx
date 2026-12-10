@@ -59,3 +59,10 @@ server/oauth-worker/test/index.test.ts | email-address | u[@]bsky[.]social
 # TestFlight test information.
 server/oauth-worker/public/privacy.html | email-address | influx-feedback[@]bespokebits[.]dev
 scripts/testflight.mjs | email-address | influx-feedback[@]bespokebits[.]dev
+
+# The feed address rule keeps Tailscale names on the device: a made-up host
+# under that domain is the input it must leave out of the server's list
+# (influx-dev#457).
+InfluxKit/Tests/InfluxKitTests/SyncServiceFeedAddressTests.swift | private-network-name | feeds[.]example[.]ts[.]net
+InfluxKit/Tests/InfluxKitTests/SyncServiceFeedAddressTests.swift | private-network-name | FEEDS[.]EXAMPLE[.]TS[.]NET
+server/sync-server/Tests/InfluxSyncServerTests/FeedAPITests.swift | private-network-name | feeds[.]example[.]ts[.]net
