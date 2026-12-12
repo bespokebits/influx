@@ -244,7 +244,7 @@ final class StubSyncServer: HTTPClient, @unchecked Sendable {
             _requests.append("\(method) \(path)")
             if _offline { throw ConnectorError.offline }
             let bearer = request.value(forHTTPHeaderField: "Authorization").map { String($0.dropFirst("Bearer ".count)) }
-            if !(method == "POST" && path == SyncServiceContract.Path.session) {
+            if !(method == "POST" && [SyncServiceContract.Path.session, SyncServiceContract.Path.keychain].contains(path)) {
                 guard let bearer, sessions.contains(bearer) else { return Self.error(401, "unauthorized") }
             }
             // As the server does: the feed routes serve only a reader whose
@@ -253,6 +253,16 @@ final class StubSyncServer: HTTPClient, @unchecked Sendable {
                 return Self.error(403, "subscription_required")
             }
             switch (method, path) {
+            case ("PUT", SyncServiceContract.Path.keychain):
+                let invitation = KeychainInvitation(user: "fixture", grant: String(repeating: "a", count: 43))
+                return (200, try SyncServiceCoding.encoder().encode(invitation))
+            case ("POST", SyncServiceContract.Path.keychain):
+                let invitation = try SyncServiceCoding.decoder().decode(KeychainInvitation.self, from: request.httpBody ?? Data())
+                guard invitation.user == "fixture", !sessions.isEmpty else { return Self.error(401, "unauthorized") }
+                issued += 1
+                let token = "stub-session-\(issued)"
+                sessions.insert(token)
+                return (200, try SyncServiceCoding.encoder().encode(SessionResponse(session: token, reader: SyncReader(id: "reader-stub"))))
             case ("POST", SyncServiceContract.Path.session):
                 let body = try SyncServiceCoding.decoder().decode(SessionRequest.self, from: request.httpBody ?? Data())
                 guard body.identityToken == StubAppleSignIn.token(for: SyncServiceNonce.hash(body.nonce)) else {

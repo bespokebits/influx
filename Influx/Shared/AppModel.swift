@@ -142,9 +142,11 @@ final class AppModel {
         guard !isSample, let server = SyncService.configuredServer else { return nil }
         #if canImport(Security)
         let credentials = SyncService.keychain()
+        let invitations = SyncService.invitations()
         let placeKeys = SyncService.placeKeys()
         #else
         let credentials = InMemoryCredentialStore()
+        let invitations: (any CredentialStore)? = nil
         let placeKeys = SyncServicePlaceKeys(store: InMemoryCredentialStore(), cipher: .system)
         #endif
         // The subscription only where the build names its product too.
@@ -155,7 +157,8 @@ final class AppModel {
             }
         }
         return SyncService(server: server, store: store, credentials: credentials, placeKeys: placeKeys, http: URLSession.shared,
-                           apple: SystemAppleSignIn(), transport: EventStreamSessionTransport(), selling: selling)
+                           apple: SystemAppleSignIn(), transport: EventStreamSessionTransport(), selling: selling,
+                           invitations: invitations, authorized: { await SystemAppleSignIn.authorized($0) })
     }
 
     #if os(macOS)

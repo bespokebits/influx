@@ -1,17 +1,17 @@
-# Influx Sync contract, version 3
+# Influx Sync contract, version 4
 
 Influx Sync is an optional server. It fetches a reader's feeds and gives each of the reader's devices one list of articles, in one order, and it carries the reader's place in each timeline between their devices, sealed so that it can't read it. A device that doesn't use it fetches its own sources, as before, and its places go through iCloud alone.
 
 This document is the contract between the app and the server: the endpoints, the bodies and the rules. The bodies are Swift types in InfluxKit (`InfluxKit/Sources/InfluxKit/SyncService/`). The files in `InfluxKit/Tests/InfluxKitTests/Fixtures/SyncContract/` are examples of every body; the app's tests and the server's tests both read them, so the two sides agree byte for byte on what each body says. The examples here use `example.com`.
 
-Version 3 covers the reader session, feeds, the feeds the server can't reach, the subscription and places. The server holds no social account: each device fetches its Bluesky and Mastodon accounts itself.
+Version 4 covers the reader session, automatic sign-in, feeds, the feeds the server can't reach, the subscription and places. The server holds no social account: each device fetches its Bluesky and Mastodon accounts itself.
 
-**Versions.** A later version of this document adds endpoints, events and members; a change a device of an earlier version would misread gets new paths instead. Version 1 had the reader session, feeds and the subscription. Version 2 (2026-12-06) adds places (`/v1/places`) and the `place.changed` event, and nothing of version 1 changed, so every path still starts with `/v1/`. A device of version 1 never asks for places and ignores the new event, as it ignores every unknown event. Version 3 (2026-12-10) adds `unreachable` to the article page (see "A feed the server can't reach"). A device of version 2 ignores it, as it ignores every unknown member, and a device of version 3 reads a page without it as naming no feed.
+**Versions.** A later version of this document adds endpoints, events and members; a change a device of an earlier version would misread gets new paths instead. Version 1 had the reader session, feeds and the subscription. Version 2 (2026-12-06) adds places (`/v1/places`) and the `place.changed` event, and nothing of version 1 changed, so every path still starts with `/v1/`. A device of version 1 never asks for places and ignores the new event, as it ignores every unknown event. Version 3 (2026-12-10) adds `unreachable` to the article page (see "A feed the server can't reach"). A device of version 2 ignores it, as it ignores every unknown member, and a device of version 3 reads a page without it as naming no feed. Version 4 (2026-12-12) adds the two methods at `/v1/session/keychain`. Earlier clients keep signing in with Apple.
 
 ## Requests and answers
 
 - **Every path** starts with `/v1/`.
-- **Every request** except `POST /v1/session` carries the device's session: `Authorization: Bearer <session>`. A request without one, or with one the server doesn't hold, gets 401.
+- **Every request** except `POST /v1/session` and `POST /v1/session/keychain` carries the device's session: `Authorization: Bearer <session>`. A request without one, or with one the server doesn't hold, gets 401.
 - **Bodies are JSON** (`Content-Type: application/json`), UTF-8.
 - **Dates** are ISO 8601 in UTC with milliseconds: `2026-12-01T08:15:03.417Z`. A reader of a body also accepts a date without fractional seconds, or with an offset, as the instant it names. A date written back is rounded to the millisecond, so a date that passes through a device or the server comes back the same.
 - **Unknown members** in a body are ignored, so either side can add a member without breaking the other.
@@ -60,7 +60,18 @@ The answer holds the device's session and the reader it belongs to:
 - Too many sign-in attempts, from one address or from everyone, get 429 `rate_limited` with `Retry-After` in seconds.
 - When the server can't read Apple's keys, it answers 503 `unavailable` with `Retry-After`. The token may be good, so the app tries again then, with a new sign-in.
 
-**A session ends** when the device signs out, when the reader is deleted, or when it goes unused for 180 days: the server then refuses it with 401 and forgets it. A device whose session gets 401 signs in again.
+### Automatic sign-in with iCloud Keychain
+
+While the feed switch is on, a device signed in with Apple can invite other devices. Each receives an independent session. The server accepts two additional requests.
+
+- **`PUT /v1/session/keychain`** carries the existing session and no body. It returns 200 with a `KeychainInvitation` containing `user` (the subject of the verified Apple identity) and `grant` (32 bytes in unpadded base64url). Repeating the request returns the same invitation. A session obtained through an invitation cannot issue one and gets 400.
+- **`POST /v1/session/keychain`** carries that JSON object without a bearer. It returns 200 with a fresh `SessionResponse` for the same reader. It has the same body limit and rate limits as signing in with Apple. A wrong grant or user, or a signed-out, deleted or expired issuer, gets 401. Exchanging an invitation does not extend the issuing session. Both responses use `Cache-Control: no-store`.
+
+The invitation is a reusable sign-in credential. Keep it in iCloud Keychain, separate from device sessions and place keys. Never log it or put it in a URL. The server stores only the grant's SHA-256. It checks possession of the grant and the matching user. The app checks that Apple still authorizes that user on this device before sharing or accepting an invitation. A device without a usable invitation can always sign in with Apple.
+
+### Ending a session
+
+**A session ends** when the device signs out, when the reader is deleted, or when it goes unused for 180 days: the server then refuses it with 401 and forgets it. A device whose session gets 401 waits for a manual sign-in. Ending the issuing session invalidates its invitation. Devices already signed in keep their own sessions.
 
 **`DELETE /v1/session`** signs this device out: the server forgets its session. Other devices stay signed in. The answer is 204 with no body.
 

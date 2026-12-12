@@ -80,6 +80,44 @@ import InfluxKit
         #expect(SyncService.keychain(bundleID: nil).service == "dev.bespokebits.influx.sync-service")
     }
 
+    @Test func invitationsOnlySyncInAConfiguredBuildAndStayInTheirApp() throws {
+        #expect(SyncService.invitations() == nil)
+        let service = try #require(SyncService.invitations(bundleID: "example.app", enabled: true))
+        #expect(service.synchronizes)
+        #expect(service.service == "example.app.sync-invitations")
+        #expect(SyncService.invitations(bundleID: nil, enabled: true) == nil)
+    }
+
+    @Test func foregroundAndSyncedSwitchSignInTheSecondDevice() async throws {
+        let shared = InMemoryCredentialStore()
+        let http = StubSyncServer()
+        func device(_ store: InfluxStore) -> SyncService {
+            let service = SyncService(server: SyncServiceStub.server, store: store, credentials: InMemoryCredentialStore(),
+                                      placeKeys: SyncServiceStub.placeKeys(), http: http, apple: StubAppleSignIn(),
+                                      transport: nil, invitations: shared, authorized: { $0 == "fixture" })
+            service.start()
+            return service
+        }
+        let first = device(try InfluxStore.inMemory())
+        first.setOnScreen(true)
+        await first.signIn()
+        await first.setOn(true)
+        try await Self.eventually { try !shared.accounts().isEmpty }
+        let store = try InfluxStore.inMemory()
+        let second = device(store)
+        try await store.setSyncServiceFeeds(on: true)
+        try await Self.eventually { second.isOn && second.isSignedIn == false }
+        second.setOnScreen(true)
+        try await Self.eventually { second.isSignedIn == true }
+        #expect(http.requests.filter { $0 == "POST /v1/session" }.count == 1)
+        #expect(http.requests.filter { $0 == "POST /v1/session/keychain" }.count == 1)
+        await second.signOut()
+        try await Self.eventually { second.isSignedIn == false }
+        #expect(first.isSignedIn == true)
+        first.setOnScreen(false)
+        second.setOnScreen(false)
+    }
+
     @Test func thePlaceKeyIsTheReadersInBothAppsAndOnEveryDevice() throws {
         let keys = SyncService.placeKeys(synchronizes: true)
         let keychain = try #require(keys.store as? KeychainCredentialStore)

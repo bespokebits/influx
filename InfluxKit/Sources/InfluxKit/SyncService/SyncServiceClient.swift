@@ -203,6 +203,39 @@ public struct SyncServiceClient: Sendable {
         } catch {
             throw .badResponse("session request")
         }
+        return try await newSession(request)
+    }
+
+    func invitation(for session: SyncServiceSession) async throws -> KeychainInvitation {
+        var request = URLRequest(url: url(SyncServiceContract.Path.keychain))
+        request.httpMethod = "PUT"
+        let result = try await send(request, as: session)
+        let invitation = try SyncServiceCoding.decoder().decode(KeychainInvitation.self, from: result)
+        guard !invitation.user.isEmpty, invitation.grant.utf8.count == 43 else {
+            throw SyncServiceError.badResponse("invalid invitation")
+        }
+        return invitation
+    }
+
+    func join(_ invitation: KeychainInvitation) async throws -> SessionResponse {
+        var request = URLRequest(url: url(SyncServiceContract.Path.keychain))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try SyncServiceCoding.encoder().encode(invitation)
+        return try await newSession(request)
+    }
+
+    /// A late answer or a failed keychain write must not leave a usable
+    /// session behind. Never use the current session for this request.
+    func discard(_ answer: SessionResponse) async {
+        var request = URLRequest(url: url(SyncServiceContract.Path.session))
+        request.httpMethod = "DELETE"
+        request.setValue("Bearer \(answer.session)", forHTTPHeaderField: "Authorization")
+        // The caller may already be cancelled, so use a fresh task.
+        await Task { [request] in _ = try? await exchange(request) }.value
+    }
+
+    private func newSession(_ request: URLRequest) async throws(SyncServiceError) -> SessionResponse {
         let (data, response) = try await exchange(request)
         // No session went with it, so a 401 refuses the token, not a session.
         try Self.check(response, data: data, now: now())

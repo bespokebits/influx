@@ -490,3 +490,139 @@ private enum SignInRig {
         #expect(try await feeds.feedConnector(direct: direct) as? DirectFetches === direct)
     }
 }
+
+@Suite struct KeychainSignInTests {
+    let server = FakeSessionServer.origin
+    let shared = InMemoryCredentialStore()
+    let local = InMemoryCredentialStore()
+    let invitation = KeychainInvitation(user: "example-user", grant: String(repeating: "A", count: 43))
+
+    func install() throws {
+        let name = "invite " + SyncServiceSessionStore.account(for: server) + " " + SyncServiceNonce.hash(invitation.grant)
+        try shared.save(invitation, for: name)
+    }
+
+    @Test func manualSignInWinsWhileAppleChecksTheInvitation() async throws {
+        try install()
+        let store = try InfluxStore.inMemory()
+        try await store.setSyncServiceFeeds(on: true)
+        let sessions = SyncServiceSessionStore(server: server, credentials: local, invitations: shared)
+        let http = FakeHTTPClient { _ in .init(status: 500) }
+        let client = SyncServiceClient(server: server, sessions: sessions, http: http)
+        let manual = SyncServiceSession(token: "manual", readerID: "another")
+        let retry = await sessions.syncSignIn(client: client, store: store) { _ in
+            try? await sessions.keep(manual)
+            return true
+        }
+        #expect(!retry)
+        #expect(http.requests.isEmpty)
+        #expect(await sessions.session() == manual)
+    }
+
+    @Test func onlyARefusedInvitationIsRemoved() async throws {
+        try install()
+        let store = try InfluxStore.inMemory()
+        try await store.setSyncServiceFeeds(on: true)
+        let sessions = SyncServiceSessionStore(server: server, credentials: local, invitations: shared)
+        let http = FakeHTTPClient { _ in throw ConnectorError.offline }
+        let client = SyncServiceClient(server: server, sessions: sessions, http: http)
+        #expect(await sessions.syncSignIn(client: client, store: store, authorized: { _ in true }))
+        #expect(try shared.accounts().count == 1)
+        http.respond { _ in .init(status: 401) }
+        #expect(await sessions.syncSignIn(client: client, store: store, authorized: { _ in true }))
+        #expect(try shared.accounts().isEmpty)
+        #expect(try local.accounts().isEmpty)
+        #expect(http.requests.count == 2)
+        for request in http.requests {
+            #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
+            #expect(request.url?.absoluteString == "https://sync.example.com/v1/session/keychain")
+        }
+    }
+
+    @Test func anEarlyRetryDoesNotSpendAnotherSignInAttempt() async throws {
+        try install()
+        let store = try InfluxStore.inMemory()
+        try await store.setSyncServiceFeeds(on: true)
+        let sessions = SyncServiceSessionStore(server: server, credentials: local, invitations: shared)
+        let http = FakeHTTPClient { _ in .init(status: 429, headers: ["Retry-After": "90"]) }
+        let client = SyncServiceClient(server: server, sessions: sessions, http: http)
+        for _ in 0..<2 {
+            #expect(await sessions.syncSignIn(client: client, store: store, authorized: { _ in true }))
+        }
+        #expect(http.requests.count == 1)
+        #expect(try shared.accounts().count == 1)
+    }
+
+    @Test func failedLocalSaveDiscardsOnlyTheNewSession() async throws {
+        struct Unwritable: CredentialStore {
+            struct Failure: Error {}
+            func data(for account: String) throws -> Data? { nil }
+            func setData(_ data: Data, for account: String) throws { throw Failure() }
+            func deleteData(for account: String) throws {}
+            func accounts() throws -> [String] { [] }
+        }
+        try install()
+        let store = try InfluxStore.inMemory()
+        try await store.setSyncServiceFeeds(on: true)
+        let sessions = SyncServiceSessionStore(server: server, credentials: Unwritable(), invitations: shared)
+        let http = FakeHTTPClient { request in
+            if request.httpMethod == "DELETE" { return .init(status: 204) }
+            return .init(text: #"{"reader":{"id":"reader"},"session":"new-device"}"#)
+        }
+        let client = SyncServiceClient(server: server, sessions: sessions, http: http)
+        #expect(await sessions.syncSignIn(client: client, store: store, authorized: { _ in true }))
+        #expect(await sessions.session() == nil)
+        #expect(http.requests.map { $0.httpMethod } == ["POST", "DELETE"])
+        #expect(http.requests.last?.url?.path == "/v1/session")
+        #expect(http.requests.last?.value(forHTTPHeaderField: "Authorization") == "Bearer new-device")
+        #expect(try shared.accounts().count == 1)
+    }
+
+    @Test func invitationIsScopedToItsServer() async throws {
+        try install()
+        let store = try InfluxStore.inMemory()
+        try await store.setSyncServiceFeeds(on: true)
+        let other = URL(string: "https://other.example.com")!
+        let sessions = SyncServiceSessionStore(server: other, credentials: local, invitations: shared)
+        let http = FakeHTTPClient { _ in .init(status: 500) }
+        let client = SyncServiceClient(server: other, sessions: sessions, http: http)
+        #expect(await sessions.syncSignIn(client: client, store: store, authorized: { _ in true }))
+        #expect(http.requests.isEmpty)
+    }
+
+    @Test func revokedDeviceStaysOutUntilManualSignIn() async throws {
+        try install()
+        let store = try InfluxStore.inMemory()
+        try await store.setSyncServiceFeeds(on: true)
+        let sessions = SyncServiceSessionStore(server: server, credentials: local, invitations: shared)
+        let prior = SyncServiceSession(token: "prior", readerID: "reader")
+        try await sessions.keep(prior)
+        await sessions.refused(prior)
+        let next = SyncServiceSessionStore(server: server, credentials: local, invitations: shared)
+        let http = FakeHTTPClient { _ in .init(status: 500) }
+        let client = SyncServiceClient(server: server, sessions: next, http: http)
+        #expect(await next.syncSignIn(client: client, store: store, authorized: { _ in true }) == false)
+        #expect(await next.session() == nil)
+        #expect(try shared.accounts().count == 1)
+        #expect(http.requests.isEmpty)
+        let fresh = SyncServiceSession(token: "fresh", readerID: "reader")
+        try await next.keep(fresh)
+        #expect(await next.session() == fresh)
+    }
+
+    @Test func oldSessionAndDifferentAccountNeverPublishAnInvitation() async throws {
+        try local.save(["token": "legacy", "readerID": "reader"], for: SyncServiceSessionStore.account(for: server))
+        let store = try InfluxStore.inMemory()
+        try await store.setSyncServiceFeeds(on: true)
+        let sessions = SyncServiceSessionStore(server: server, credentials: local, invitations: shared)
+        let body = try SyncServiceCoding.encoder().encode(invitation)
+        let http = FakeHTTPClient { _ in .init(body: body) }
+        let client = SyncServiceClient(server: server, sessions: sessions, http: http)
+        #expect(await sessions.syncSignIn(client: client, store: store, authorized: { _ in false }))
+        #expect(try shared.accounts().isEmpty)
+        #expect(await sessions.syncSignIn(client: client, store: store, authorized: { _ in true }) == false)
+        #expect(try shared.accounts().count == 1)
+        try await sessions.forget()
+        #expect(try shared.accounts().isEmpty)
+    }
+}

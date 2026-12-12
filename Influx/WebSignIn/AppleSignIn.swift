@@ -116,6 +116,16 @@ public func influx_apple_sign_in_start(
     }
 }
 
+/// Check the current Apple Account without opening a sign-in sheet.
+@_cdecl("influx_apple_authorized")
+public func influx_apple_authorized(
+    _ user: NSString, _ done: @escaping @Sendable @convention(block) (Bool) -> Void
+) {
+    ASAuthorizationAppleIDProvider().getCredentialState(forUserID: user as String) { state, error in
+        done(error == nil && state == .authorized)
+    }
+}
+
 // MARK: The button
 
 /// Makes the system's Sign in with Apple button (`ASAuthorizationAppleIDButton`):

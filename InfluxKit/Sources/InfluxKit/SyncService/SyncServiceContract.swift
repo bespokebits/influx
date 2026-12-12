@@ -24,6 +24,8 @@ public enum SyncServiceContract {
     public enum Path {
         /// `POST` signs a device in; `DELETE` signs this device out.
         public static let session = "/v1/session"
+        /// PUT obtains an invitation, POST exchanges it for a new session.
+        public static let keychain = "/v1/session/keychain"
         /// `DELETE` deletes the reader and everything the server holds for them.
         public static let reader = "/v1/reader"
         /// `PUT` replaces the reader's feed list.
@@ -106,6 +108,18 @@ public struct FeedList: Codable, Sendable, Hashable {
 
     public init(feeds: [String]) {
         self.feeds = feeds
+    }
+}
+
+/// An invitation for iCloud Keychain. Only the issuing server can
+/// exchange it, and only while the original Apple session is active.
+public struct KeychainInvitation: Codable, Sendable, Equatable {
+    public let user: String
+    public let grant: String
+
+    public init(user: String, grant: String) {
+        self.user = user
+        self.grant = grant
     }
 }
 

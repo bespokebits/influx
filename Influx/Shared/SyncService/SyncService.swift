@@ -26,7 +26,9 @@ final class SyncService {
     /// The reader's switch, the same on every device.
     private(set) var isOn = false
     /// What is under way now, if anything.
-    private(set) var working: Work?
+    private(set) var working: Work? {
+        didSet { updateAutomaticSignIn() }
+    }
     /// What the last action has to say, until the next one starts.
     private(set) var notice: String?
     /// Sign in with Apple failed while deleting: the screen offers to
@@ -88,6 +90,8 @@ final class SyncService {
     @ObservationIgnored private let transport: (any EventStreamTransport)?
     @ObservationIgnored private var watchers: [Task<Void, Never>] = []
     @ObservationIgnored private var onScreen = false
+    @ObservationIgnored private var automaticSignIn: Task<Void, Never>?
+    @ObservationIgnored private let authorized: @Sendable (String) async -> Bool
     @ObservationIgnored private var stream: Task<Void, Never>?
     /// The server offered no stream: it isn't asked again until the app
     /// next comes on screen or signs in.
@@ -96,12 +100,15 @@ final class SyncService {
     private static let log = Logger(subsystem: "dev.bespokebits.influx", category: "SyncService")
 
     init(server: URL, store: InfluxStore, credentials: any CredentialStore, placeKeys: SyncServicePlaceKeys, http: any HTTPClient,
-         apple: any AppleIDSignIn, transport: (any EventStreamTransport)?, selling: Selling? = nil) {
+         apple: any AppleIDSignIn, transport: (any EventStreamTransport)?, selling: Selling? = nil,
+         invitations: (any CredentialStore)? = nil,
+         authorized: @escaping @Sendable (String) async -> Bool = { _ in false }) {
+        self.authorized = authorized
         self.server = server
         self.store = store
         self.transport = transport
         self.selling = selling
-        sessions = SyncServiceSessionStore(server: server, credentials: credentials)
+        sessions = SyncServiceSessionStore(server: server, credentials: credentials, invitations: invitations)
         client = SyncServiceClient(server: server, sessions: sessions, http: http)
         let feeds = SyncServiceFeeds(store: store, client: client)
         self.feeds = feeds
@@ -168,6 +175,14 @@ final class SyncService {
     /// own, which never syncs.
     static func keychain(bundleID: String? = Bundle.main.bundleIdentifier) -> KeychainCredentialStore {
         KeychainCredentialStore(service: "\(bundleID ?? "dev.bespokebits.influx").sync-service", synchronizes: false)
+    }
+
+    /// A separate service for invitations. Preview and the main app
+    /// never sign one another in. A build without sync never opens it.
+    static func invitations(bundleID: String? = Bundle.main.bundleIdentifier,
+                            enabled: Bool = Sync.containerID != nil) -> KeychainCredentialStore? {
+        guard enabled, let bundleID else { return nil }
+        return KeychainCredentialStore(service: "\(bundleID).sync-invitations", synchronizes: true)
     }
 
     /// Where the key places are sealed with is kept: one service for both
@@ -239,6 +254,7 @@ final class SyncService {
                 guard let self else { return }
                 let before = isSignedIn
                 isSignedIn = signedIn
+                if before != signedIn { updateAutomaticSignIn() }
                 updateStream()
                 // Signed in, the places go through the server too; signed
                 // out, the carrier forgets what it knew and iCloud alone
@@ -268,8 +284,29 @@ final class SyncService {
             streamUnavailable = false
             if let purchases { Task { await purchases.cameOnScreen() } }
         }
-        self.onScreen = onScreen
+        if self.onScreen != onScreen {
+            self.onScreen = onScreen
+            updateAutomaticSignIn()
+        }
         updateStream()
+    }
+
+    /// Keychain can arrive after the switch, without a notification.
+    /// Retry only while visible, backing off to one check every five
+    /// minutes. Explicit account actions cancel any outstanding request.
+    private func updateAutomaticSignIn() {
+        automaticSignIn?.cancel()
+        automaticSignIn = nil
+        guard onScreen, isOn, isSignedIn != nil, working == nil else { return }
+        let sessions = sessions, client = client, store = store, authorized = authorized
+        automaticSignIn = Task {
+            var seconds = 10
+            while !Task.isCancelled {
+                guard await sessions.syncSignIn(client: client, store: store, authorized: authorized) else { return }
+                do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+                seconds = min(seconds * 2, 300)
+            }
+        }
     }
 
     /// The stream carries places as well as feeds, so it runs whether or
@@ -312,6 +349,7 @@ final class SyncService {
     private func noteSwitch(_ on: Bool) {
         let wasOn = isOn
         isOn = on
+        if wasOn != on { updateAutomaticSignIn() }
         if on, !wasOn, stream != nil {
             let feeds = feeds
             Task { _ = try? await feeds.read() }

@@ -15,7 +15,7 @@
 </head>
 <body>
 <h1>Influx privacy policy</h1>
-<p class="updated">Last updated 10 December 2026</p>
+<p class="updated">Last updated 12 December 2026</p>
 
 <p>Influx is a reader for your RSS feeds and social timelines, from Bespoke Bits. It has no ads, no tracking and no analytics kit, and it sells nothing about you. This page says what Influx keeps, where it goes, and why.</p>
 
@@ -40,6 +40,7 @@
   <li><strong>An identifier for your Apple Account.</strong> Sign in with Apple gives Influx an identifier for your Apple Account that Apple makes for Bespoke Bits' apps alone. Influx Cloud also keeps a random ID of its own for you, and when you first signed in.</li>
   <li><strong>Your feed list.</strong> The address of each RSS feed you read through Influx Cloud, up to 500. A feed at a private address, such as a Tailscale address or one with a password in it, never goes to Influx Cloud: your devices keep fetching it themselves. If Influx Cloud can't reach a feed because its address works only on your own network, it stops trying, your devices fetch that feed themselves, and Influx Cloud deletes the feed's address and anything it stored for it within 7 days. Your views, filters and settings never go to Influx Cloud.</li>
   <li><strong>Your place in each timeline, sealed.</strong> Your devices seal each reading place and last-read marker before they send it, with a key that is kept in your iCloud Keychain and never goes to Influx Cloud. Influx Cloud keeps the sealed copies, their sizes, and the order in which they changed. It cannot tell which view a place belongs to, where in the timeline it is, or what you read.</li>
+  <li><strong>Automatic sign-in.</strong> When you turn on Read feeds through Influx Cloud, Influx can sign in your other devices through iCloud Keychain. It shares a sign-in code and the Apple Account identifier described above. Influx Cloud keeps only a one-way hash of the code. The code stops working when the session that issued it ends. Signing out on one device leaves the others signed in.</li>
   <li><strong>Your devices' sessions.</strong> Each device that signs in gets its own session. Influx Cloud keeps only a one-way hash of it, when it was made, and when it was last used, to within 15 minutes. Signing out on a device removes its session from Influx Cloud. A session that goes unused for 180 days ends.</li>
 </ul>
 

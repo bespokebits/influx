@@ -16,8 +16,7 @@ struct SyncServiceSection: View {
     static let lead = "Improve syncing performance with Influx Cloud."
     static let about = "Influx already syncs through iCloud without it. Influx Cloud fetches your RSS feeds once for all your devices, so they don’t each fetch every feed themselves."
     static let switchTitle = "Read feeds through Influx Cloud"
-    static let everyDevice = "The switch is the same on all your devices."
-    static let otherDevices = "A device that isn’t signed in keeps fetching its feeds itself."
+    static let everyDevice = "iCloud Keychain signs in your other devices automatically."
     static let sees = "Influx Cloud sees the feeds you follow and when your devices ask for them. It also carries your place in each timeline from device to device, sealed with a key in your iCloud Keychain, so it can’t see what you read or where you are."
     static let deleteTitle = "Delete your Influx Cloud data?"
     static let deleteMessage = "Influx Cloud deletes your feed list and your sealed places, and signs out every device. Your feeds stay on your devices. You sign in with Apple once more to confirm that it’s you."
@@ -48,9 +47,6 @@ struct SyncServiceSection: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(Self.switchTitle)
                     Text(Self.everyDevice)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                    Text(Self.otherDevices)
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

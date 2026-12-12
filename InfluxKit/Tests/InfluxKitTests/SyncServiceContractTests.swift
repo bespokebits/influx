@@ -93,6 +93,8 @@ private enum SyncContract {
     }
 
     @Test func session() throws {
+        try SyncContract.roundTrip("keychain-invitation.json", as: KeychainInvitation(
+            user: "example-user", grant: String(repeating: "A", count: 43)))
         try SyncContract.roundTrip("session-request.json", as: SessionRequest(
             identityToken: "header.payload.signature", nonce: "nonce-0123456789"))
         try SyncContract.roundTrip("session-response.json", as: SessionResponse(

@@ -1,6 +1,6 @@
 # Influx Sync contract files
 
-The request and response bodies of the Influx Sync contract, version 3
+The request and response bodies of the Influx Sync contract, version 4
 (`docs/sync-contract.md`). Both sides read these same files:
 `SyncServiceContractTests` here, and the server's own tests, so a change on
 either side fails before it can break a device.
@@ -14,6 +14,7 @@ either side fails before it can break a device.
   server can't reach and hands back (`unreachable`, version 3).
 - `feed-list.json`: the body of `PUT /v1/feeds`.
 - `session-request.json`, `session-response.json`: `POST /v1/session`.
+- `keychain-invitation.json` is the PUT response and POST body at `/v1/session/keychain`.
 - `reader-deletion.json`: the optional body of `DELETE /v1/reader`.
 - `subscription.json`: `GET /v1/subscription`, and the answer to `POST
   /v1/subscription`, for a reader whose subscription is active.

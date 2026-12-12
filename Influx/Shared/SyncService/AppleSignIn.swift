@@ -14,6 +14,17 @@ import AppKit
 /// into the app loads about a thousand system libraries at every launch
 /// (`WebSignIn`). It asks for no name and no email.
 struct SystemAppleSignIn: AppleIDSignIn {
+    /// The same check before publishing an existing session's invitation
+    /// and before accepting one. A different Apple Account stays separate.
+    static func authorized(_ user: String) async -> Bool {
+        typealias Check = @convention(c) (NSString, @escaping @Sendable @convention(block) (Bool) -> Void) -> Void
+        guard let symbol = EmbeddedFramework.symbol("influx_apple_authorized", in: "InfluxWebSignIn") else { return false }
+        let check = unsafeBitCast(symbol, to: Check.self)
+        return await withCheckedContinuation { continuation in
+            check(user as NSString) { continuation.resume(returning: $0) }
+        }
+    }
+
     func signIn(nonce: String) async throws(AppleSignInFailure) -> AppleIDResult {
         do {
             return try await AppleSignInSheet.open(nonce: nonce)
