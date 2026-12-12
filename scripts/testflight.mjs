@@ -23,7 +23,9 @@
 // (exit 3) while a run of any product is in progress, this one's included,
 // and says which. `--anyway` starts regardless. A run that never started
 // doesn't count once a later run of its product has started: the lane
-// passed it over (scripts/xcode-cloud-lane.mjs). `lane` lists it as such.
+// passed it over (scripts/xcode-cloud-lane.mjs). Nor does a run still
+// marked running long after a later run of its product finished: Xcode
+// Cloud lost it, and it holds nothing. `lane` lists both as such.
 //
 // `wait` exits 0 when the run succeeded and its builds are ready for internal
 // testing, 1 when it failed, and 2 on a usage or setup error.
@@ -166,7 +168,7 @@ async function branchRef(workflowID, branch) {
 }
 
 /** The runs in progress, per Xcode Cloud product of the account, and apart
- *  from them the runs that never started and were passed over. */
+ *  from them the runs that hold nothing: passed over or stalled. */
 async function busy() {
   const out = [];
   for (const p of (await api("/v1/ciProducts?limit=200")).data) {
@@ -174,22 +176,27 @@ async function busy() {
     const label = (r) => `run ${r.number} ${r.progress}`;
     out.push({
       name: p.attributes.name,
-      active: open.filter((r) => !r.passedOver).map(label),
+      active: open.filter((r) => !r.passedOver && !r.stalled).map(label),
       passedOver: open.filter((r) => r.passedOver).map(label),
+      stalled: open.filter((r) => r.stalled).map(label),
     });
   }
   return out;
 }
 
-/** What `lane` and `start` say of runs that hold nothing. */
-function passedOverNote(p) {
-  return `never started, and a later run did: ${p.passedOver.join(", ")}`;
+/** What `lane` and `start` say of runs that hold nothing, or "". */
+function idleNote(p) {
+  const notes = [];
+  if (p.passedOver.length) notes.push(`never started, and a later run did: ${p.passedOver.join(", ")}`);
+  if (p.stalled.length) notes.push(`stalled, and a later run finished: ${p.stalled.join(", ")}`);
+  return notes.join("; ");
 }
 
 async function lane() {
   for (const p of await busy()) {
     const state = p.active.length ? p.active.join(", ") : "idle";
-    console.log(`${p.name}: ${state}${p.passedOver.length ? ` (${passedOverNote(p)})` : ""}`);
+    const note = idleNote(p);
+    console.log(`${p.name}: ${state}${note ? ` (${note})` : ""}`);
   }
 }
 
@@ -201,7 +208,7 @@ async function start(branch, dryRun, anyway) {
       for (const p of running) console.error(`testflight: ${p.name} is building: ${p.active.join(", ")}`);
       fail("the Xcode Cloud lane is busy; try again when it is idle, or pass --anyway", 3);
     }
-    for (const p of products.filter((q) => q.passedOver.length)) console.error(`testflight: not counted for ${p.name}: ${passedOverNote(p)}`);
+    for (const p of products.filter((q) => idleNote(q))) console.error(`testflight: not counted for ${p.name}: ${idleNote(p)}`);
   }
   const { product: ciProduct } = await product();
   const flow = await workflow(ciProduct.id);
