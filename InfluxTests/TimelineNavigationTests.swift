@@ -1480,6 +1480,34 @@ private func index(of key: String, in timeline: TimelineController) async throws
 
 private func isNear(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 1 }
 
+#if os(iOS)
+@MainActor
+@Test func theCoverWaitsForAnAttachedTimelineAndItsVisibleCells() async throws {
+    let (timeline, surface, store) = try await openTimeline()
+    defer { timeline.stop() }
+    surface.visibleRowsDrawn = false
+    #expect(TimelineController.visibleContent(in: store) == .drawing)
+    surface.visibleRowsDrawn = true
+    try await waitFor { TimelineController.visibleContent(in: store) != .drawing }
+}
+
+@MainActor
+@Test func anEmptyTimelineIsReadyOnceTheStoreHasAnswered() async throws {
+    let store = try InfluxStore.inMemory()
+    try await store.moveReadingPlace(viewID: SavedView.allID, to: (.now, "pruned"))
+    #expect(TimelineController.visibleContent(in: store) == .drawing)
+    let timeline = TimelineController(store: store)
+    let surface = FakeSurface()
+    timeline.surface = surface
+    defer { timeline.stop() }
+    timeline.start()
+    timeline.use(RowEnvironment(width: 390, scale: 2, dark: false, typography: Typography()))
+    try await waitFor { TimelineController.visibleContent(in: store) == .ready }
+    #expect(await TimelineController.placesPresented(in: store))
+    withExtendedLifetime(surface) {}
+}
+#endif
+
 /// Opens the sample timeline and waits until every row is in.
 @MainActor
 private func openTimeline(count: Int = 200, before: (InfluxStore) async throws -> Void = { _ in }) async throws -> (TimelineController, FakeSurface, InfluxStore) {
@@ -1505,6 +1533,7 @@ private func openTimeline(count: Int = 200, before: (InfluxStore) async throws -
 /// and report the scroll the way the platform views do.
 @MainActor
 private final class FakeSurface: TimelineSurface {
+    var visibleRowsDrawn = true
     weak var timeline: TimelineController?
     var viewportTop: CGFloat = 0
     var viewportHeight: CGFloat = 600

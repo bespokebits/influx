@@ -83,6 +83,14 @@ final class AppModel {
         let gate: SyncingGate
         if let sync {
             gate = sync.gate
+            #if os(iOS)
+            gate.visibleContent = { [weak self] in
+                guard let self else { return .ready }
+                let content = TimelineController.visibleContent(in: self.store)
+                if content == .ready, self.feeds.isRefreshing || self.accounts.isRefreshing { return .loading }
+                return content
+            }
+            #endif
         } else {
             let seconds = AppSettings.syncingScreenFor
             guard seconds > 0 else { return nil }

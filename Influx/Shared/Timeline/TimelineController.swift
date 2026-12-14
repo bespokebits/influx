@@ -64,6 +64,9 @@ protocol TimelineSurface: AnyObject {
     /// The content y at the top of the visible area, below any bar.
     var viewportTop: CGFloat { get }
     var viewportHeight: CGFloat { get }
+    #if os(iOS)
+    var visibleRowsDrawn: Bool { get }
+    #endif
     /// True while the reader drags or the view decelerates.
     var isScrolling: Bool { get }
     /// True when the scroll being reported comes from the reader's own
@@ -125,6 +128,28 @@ final class TimelineController {
     /// The timelines on screen, so all of them can be saved when the app is
     /// put away.
     private static let started = NSHashTable<TimelineController>.weakObjects()
+    #if os(iOS)
+    /// Sample only while the cover is up. A cache hit alone doesn't say
+    /// whether the collection has put the bitmap into its cell yet.
+    static func visibleContent(in store: InfluxStore) -> SyncingGate.Content {
+        let open = started.allObjects.filter { $0.store === store && $0.isOpen }
+        guard !open.isEmpty else { return .drawing }
+        var loading = false
+        for timeline in open {
+            guard !timeline.isUpdating, timeline.latest == nil, !timeline.showsOpeningWindow else { return .drawing }
+            if timeline.model.count == 0 {
+                guard timeline.observedRows else { return .drawing }
+                continue
+            }
+            guard timeline.didInitialScroll, let surface = timeline.surface,
+                  surface.viewportHeight > 0, surface.visibleRowsDrawn else { return .drawing }
+            if timeline.visibleKeys().contains(where: { timeline.images.hasPendingMedia(for: $0) }) {
+                loading = true
+            }
+        }
+        return loading ? .loading : .ready
+    }
+    #endif
     /// The catch-up has committed. Observation and layout run separately,
     /// so a fixed delay cannot tell when the screen has caught up.
     static func placesPresented(in store: InfluxStore) async -> Bool {
@@ -132,6 +157,13 @@ final class TimelineController {
             do {
                 let stored = try await store.readingPlace(viewID: timeline.viewID)
                 guard timeline.isOpen, let stored else { continue }
+                #if os(iOS)
+                // A view that opens empty can have a saved place after
+                // pruning. An open timeline emptied during a handoff still
+                // has to restore the incoming place when its rows return.
+                if !timeline.didInitialScroll, timeline.observedRows, timeline.model.count == 0,
+                   timeline.latest == nil, !timeline.isUpdating { continue }
+                #endif
                 guard timeline.didInitialScroll, !timeline.isUpdating,
                       timeline.tracker.hasPresented(stored) else { return false }
                 if timeline.tracker.unresolved?.identity == stored.identity {
@@ -236,6 +268,7 @@ final class TimelineController {
     /// The newest rows from the store, not yet shown.
     private var latest: [TimelineRow]?
     private var isUpdating = false
+    private var observedRows = false
     private var didInitialScroll = false
     /// A row a link asked to go to before this timeline had it on screen.
     private var pendingReveal: String?
@@ -332,6 +365,7 @@ final class TimelineController {
             do {
                 for try await value in rows {
                     guard let self else { return }
+                    self.observedRows = true
                     if !value.isEmpty { LaunchClock.mark("rows") }
                     // The newest rows supersede any held back.
                     self.heldBack = nil

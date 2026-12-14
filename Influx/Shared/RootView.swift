@@ -214,6 +214,13 @@ struct RootView: View {
             #if os(iOS)
             .onChange(of: scenePhase, initial: true) { _, phase in
                 app.setOnScreen(phase == .active)
+                // The first phase may already be active, or the app may
+                // have launched in the background without a phase change.
+                if phase == .active {
+                    let away = wentAwayAt.map { ContinuousClock.now - $0 } ?? .zero
+                    app.sync?.cameBack(after: away, fromBackground: wentAwayAt != nil)
+                    wentAwayAt = nil
+                }
             }
             #endif
             .onChange(of: scenePhase) { _, phase in
@@ -236,13 +243,6 @@ struct RootView: View {
                     app.sammyInbox.send()
                     // Paired on another device while this one was running.
                     DiagnosticsSharing.shared.checkPairing()
-                    #if os(iOS)
-                    // A backgrounded phone may have missed another device's
-                    // move. A brief inactive interruption did not suspend it.
-                    let away = wentAwayAt.map { ContinuousClock.now - $0 } ?? .zero
-                    app.sync?.cameBack(after: away, fromBackground: wentAwayAt != nil)
-                    wentAwayAt = nil
-                    #endif
                     // The Mac's returns (switching back, waking, reopening
                     // the window) are watched by SyncReturns, from AppKit:
                     // a scene phase doesn't change for most of them.

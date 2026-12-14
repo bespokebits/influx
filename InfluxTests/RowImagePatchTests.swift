@@ -209,12 +209,14 @@ import InfluxKit
         // First access misses and triggers the initial blank-wash render.
         #expect(cache.image(for: row, geometry: geometry) == nil)
         try await waitUntil { snapshots.count >= 1 }
+        #expect(cache.hasPendingMedia(for: row.mergeKey))
 
         // Release each image one by one, letting its patch land before the next.
         for (step, url) in order.enumerated() {
             let before = snapshots.count
             gates[url]?.open()
             try await waitUntil { snapshots.count > before }
+            #expect(cache.hasPendingMedia(for: row.mergeKey) == (step < order.count - 1))
             let latest = try #require(snapshots.last)
             // Every slot released up through `step` must show its color now.
             for doneIndex in 0...step {

@@ -230,14 +230,17 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
         timeLaunchIfDrawn()
     }
 
+    var visibleRowsDrawn: Bool {
+        let cells = collectionView.visibleCells
+        return !cells.isEmpty && cells.allSatisfy { ($0 as? TimelineCell)?.contentView.layer.contents != nil }
+    }
+
     /// Perf runs: once every visible row has its bitmap, waits for the next
     /// frame, the one that puts them on screen, and records the time since
     /// launch in the timeline's accessibility value for the launch test.
     /// Media inside a row may still be paper; its text is drawn.
     private func timeLaunchIfDrawn() {
-        guard AppSettings.perfStore, !launchTimed else { return }
-        let cells = collectionView.visibleCells
-        guard !cells.isEmpty, cells.allSatisfy({ ($0 as? TimelineCell)?.contentView.layer.contents != nil }) else { return }
+        guard AppSettings.perfStore, !launchTimed, visibleRowsDrawn else { return }
         launchTimed = true
         LaunchClock.mark("drawn")
     }

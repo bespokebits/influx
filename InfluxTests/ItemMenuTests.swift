@@ -146,6 +146,7 @@ import InfluxKit
 /// A viewport that moves only when the test moves it.
 @MainActor
 private final class StillSurface: TimelineSurface {
+    var visibleRowsDrawn = true
     var viewportTop: CGFloat = 0
     let viewportHeight: CGFloat = 600
     let isScrolling = false

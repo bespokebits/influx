@@ -158,6 +158,11 @@ final class RowImageCache {
         misses = 0
     }
 
+    /// Count a missing image until its patch has actually been drawn.
+    func hasPendingMedia(for key: String) -> Bool {
+        missingKeys[key] != nil
+    }
+
     func image(for row: TimelineRow, geometry: RowGeometry) -> CGImage? {
         if let image = images[row.mergeKey] { return image }
         guard let environment else { return nil }

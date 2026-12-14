@@ -71,9 +71,19 @@ final class Sync {
         self.containerID = containerID
         status.onCaughtUp = { [weak gate] phase in gate?.syncFinished(phase) }
         gate.placesPresented = { [store] in await TimelineController.placesPresented(in: store) }
+        #if os(iOS)
+        // A background launch can run for minutes before the first active
+        // scene. Cover it now, but start the read and its deadline on activation.
+        gate.prepareForReturn()
+        #else
         gate.show()
+        #endif
         gate.retry = { [weak self] in self?.syncNow() }
-        gate.onLift = { [weak self] how in self?.note("the syncing screen lifted: \(how)") }
+        gate.onLift = { [weak self] how in
+            guard let self else { return }
+            let content = self.gate.visibleContent.map { ", visible content: \($0())" } ?? ""
+            self.note("the syncing screen lifted: \(how)\(content)")
+        }
     }
 
     /// Adds a line about the app to the sync journal.

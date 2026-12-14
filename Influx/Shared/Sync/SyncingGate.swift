@@ -7,9 +7,9 @@ import Observation
 /// device has since moved on from: a scroll then would be the last move,
 /// win everywhere, and lose their place (influx-dev #106).
 ///
-/// It lifts when the sync lands, at once when it fails (offline included),
-/// and after `limit` at the most, when the timeline opens on this device's
-/// own place. When the place another device sent is still stuck among
+/// The sync ends on success, failure or after `limit`. The phone also
+/// waits for the visible rows to draw, even on a local fallback. When
+/// the place another device sent is still stuck among
 /// this device's newest rows while its own fetch brings the posts before
 /// it, the screen waits for those too, up to `placeLimit` from when it
 /// showed (influx-dev #119): a scroll in that time would lose the place.
@@ -70,6 +70,11 @@ final class SyncingGate {
     /// Once the catch-up commits, check that the open timelines have
     /// actually displayed that version of the reading place.
     @ObservationIgnored var placesPresented: (() async -> Bool)?
+    /// Only the phone waits for its first screen of content. Once the rows
+    /// are drawn, give refreshes and images a short, shared grace period.
+    enum Content { case drawing, loading, ready }
+    @ObservationIgnored var visibleContent: (() -> Content)?
+    @ObservationIgnored var contentLimit: Duration = .milliseconds(1_500)
     /// Whether a place from another device is still stuck among this
     /// device's newest rows, with a fetch under way that can bring the
     /// posts before it. Asked when the screen would lift, and every
@@ -145,11 +150,7 @@ final class SyncingGate {
         timer = Task { [weak self] in
             try? await Task.sleep(until: deadline, clock: .continuous)
             guard !Task.isCancelled, let self else { return }
-            if self.sawOffline {
-                self.lift(.offline, round: mine)
-            } else {
-                self.liftOnPlace(.slow, round: mine)
-            }
+            self.liftOnPlace(self.sawOffline ? .offline : .slow, round: mine)
         }
     }
 
@@ -176,9 +177,9 @@ final class SyncingGate {
         placesRead || ContinuousClock.now >= shownSince + limit
     }
 
-    /// Shows the screen again if the app was away for at least `away`.
+    /// The first active scene has no recorded time away.
     func cameBack(after time: Duration, waitingForNetwork: Bool = false) {
-        guard time >= away else { return }
+        guard awaitsReturn || time >= away else { return }
         show(waitingForNetwork: waitingForNetwork)
     }
 
@@ -203,7 +204,7 @@ final class SyncingGate {
                 self.retry?()
             }
         case .failed(let message):
-            lift(message == SyncStatus.offlineMessage ? .offline : .failed, round: mine)
+            liftOnPlace(message == SyncStatus.offlineMessage ? .offline : .failed, round: mine)
         case .starting, .syncing:
             return
         case .synced:
@@ -219,25 +220,43 @@ final class SyncingGate {
         guard isShowing, round == self.round else { return }
         timer?.cancel()
         placeWait?.cancel()
-        let presented = how == .synced ? placesPresented : nil
+        let failed = how == .offline || how == .failed
+        let presented = how == .synced || visibleContent != nil ? placesPresented : nil
         let waitsForPlaces = how == .synced
-        guard presented != nil || placeLoading() || (waitsForPlaces && !placesSettled) else { return lift(how, round: round) }
+        guard visibleContent != nil || presented != nil || (!failed && placeLoading()) || (waitsForPlaces && !placesSettled)
+        else { return lift(how, round: round) }
 
-        let deadline = shownSince + placeLimit
+        let deadline = failed ? min(shownSince + placeLimit, .now + contentLimit) : shownSince + placeLimit
         timer = Task { [weak self] in
             try? await Task.sleep(until: deadline, clock: .continuous)
             guard !Task.isCancelled else { return }
-            self?.lift(.slow, round: round)
+            self?.lift(failed ? how : .slow, round: round)
         }
         placeWait = Task { [weak self, placePoll] in
+            var contentDeadline: ContinuousClock.Instant?
             while let self, !Task.isCancelled, self.isShowing, self.round == round {
-                if !self.placeLoading(), !waitsForPlaces || self.placesSettled, await presented?() != false, !self.placeLoading() {
+                if failed || !self.placeLoading(), !waitsForPlaces || self.placesSettled,
+                   await presented?() != false, failed || !self.placeLoading() {
                     guard !Task.isCancelled else { return }
-                    self.lift(how, round: round)
-                    return
+                    if self.contentReady(offline: failed, deadline: &contentDeadline) {
+                        self.lift(how, round: round)
+                        return
+                    }
                 }
                 try? await Task.sleep(for: placePoll)
             }
+        }
+    }
+
+    private func contentReady(offline: Bool, deadline: inout ContinuousClock.Instant?) -> Bool {
+        switch visibleContent?() ?? .ready {
+        case .drawing: return false
+        case .ready: return true
+        case .loading:
+            if offline { return true }
+            if let deadline { return .now >= deadline }
+            deadline = .now + contentLimit
+            return false
         }
     }
 

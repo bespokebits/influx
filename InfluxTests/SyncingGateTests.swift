@@ -16,6 +16,87 @@ import Testing
 
     // MARK: A place waiting for the posts before it (influx-dev #119)
 
+    #if os(iOS)
+    @Test func firstActivationStartsAFreshReadEvenWithoutABackgroundTransition() throws {
+        let sync = Sync(store: try InfluxStore.inMemory(), containerID: "test")
+        let gate = sync.gate
+        gate.placesPresented = nil
+        let backgroundRead = DispatchTime.now()
+        gate.fetched(began: backgroundRead)
+        #expect(gate.coversTimeline)
+        #expect(!gate.isShowing)
+        sync.cameBack(after: .zero)
+        #expect(gate.isShowing)
+        gate.fetched(began: backgroundRead)
+        #expect(gate.coversTimeline)
+        gate.fetched(began: .now())
+        #expect(!gate.coversTimeline)
+        // A brief inactive interruption doesn't bring back the cover.
+        sync.cameBack(after: .zero)
+        #expect(!gate.coversTimeline)
+    }
+    #endif
+
+    @Test func timedOutSyncStillWaitsForTheLocalPlaceAndDrawnRows() async throws {
+        let gate = gate(limit: .milliseconds(40))
+        var presented = false
+        var content = SyncingGate.Content.drawing
+        gate.placesPresented = { presented }
+        gate.visibleContent = { content }
+        gate.show()
+        try await Task.sleep(for: .milliseconds(120))
+        #expect(gate.coversTimeline)
+        presented = true
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(gate.coversTimeline)
+        content = .ready
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(gate.lifted == .slow)
+    }
+
+    @Test func visibleImagesCanFinishEarlyOrExhaustTheirOwnWait() async throws {
+        let gate = gate()
+        var content = SyncingGate.Content.loading
+        gate.visibleContent = { content }
+        gate.show()
+        gate.syncFinished(.synced)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(gate.coversTimeline)
+        content = .ready
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(gate.lifted == .synced)
+
+        gate.contentLimit = .milliseconds(80)
+        content = .loading
+        gate.show()
+        gate.syncFinished(.synced)
+        try await Task.sleep(for: .milliseconds(240))
+        #expect(gate.lifted == .synced)
+    }
+
+    @Test func offlineWaitsForLocalDrawingButSkipsNetworkContent() async throws {
+        let gate = gate()
+        var content = SyncingGate.Content.drawing
+        gate.visibleContent = { content }
+        gate.placeLoading = { true }
+        gate.show()
+        gate.syncFinished(.failed(SyncStatus.offlineMessage))
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(gate.coversTimeline)
+        content = .loading
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(gate.lifted == .offline)
+    }
+
+    @Test func stalledDrawingNeverHoldsTheCoverForever() async throws {
+        let gate = gate(placeLimit: .milliseconds(100))
+        gate.visibleContent = { .drawing }
+        gate.show()
+        gate.syncFinished(.synced)
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(gate.lifted == .slow)
+    }
+
     /// The sync brought a place this device can't show at the top yet,
     /// with its own fetch still bringing the posts before it: the screen
     /// stays until they're in.
