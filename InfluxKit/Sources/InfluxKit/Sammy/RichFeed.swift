@@ -93,7 +93,7 @@ enum SammyNegotiation {
 /// A page of a rich feed, version 1, as far as Influx reads it. The
 /// envelope is checked strictly and refuses the whole page; a post that
 /// breaks a rule, its media's included, is dropped alone. `capabilities`,
-/// `extensions` and the page's `source` are not used.
+/// unknown extensions and the page's `source` are ignored.
 struct RichFeedPage: Sendable, Hashable {
     /// The most links the contract lets a post carry. A post with more
     /// breaks it and is dropped, so a row never decodes an unbounded list.
@@ -154,6 +154,8 @@ struct RichFeedPage: Sendable, Hashable {
         /// The handle of whom the post replies to (`replyTo.handle`), kept
         /// only when it fits the contract's grammar.
         var replyToHandle: String?
+        /// The direct parent's identity, independent of its display handle.
+        var replyToCanonicalID: String?
     }
 
     /// A link card (`card`): one of the post's links, as the source shows
@@ -332,6 +334,9 @@ struct RichFeedPage: Sendable, Hashable {
         /// Whom a post replies to, as sent. Not part of the post either: one
         /// that doesn't fit the contract is left out and the post stays.
         struct RawReplyTo: Decodable { var handle: String }
+        private enum ExtensionKey: String, CodingKey {
+            case parent = "reply-to-canonical-id"
+        }
         struct RawThread: Decodable { var ref: String }
 
         /// Any key of an object, to tell which fields it has.
@@ -424,13 +429,14 @@ struct RichFeedPage: Sendable, Hashable {
         var thread: RawThread?
         var card: RawCard?
         var replyTo: RawReplyTo?
+        var replyToCanonicalID: String?
         /// Only a thread's focus may carry one (`RichThread.longform`); a
         /// page item's is never read.
         var longform: RawLongform?
 
         enum CodingKeys: String, CodingKey {
             case id, canonicalId, aliases, classification, url, author, text, links, media, publishedAt, repostedBy, quote, thread, card
-            case replyTo, repostedAt, longform
+            case replyTo, repostedAt, longform, extensions
         }
 
         init(from decoder: any Decoder) throws {
@@ -458,6 +464,12 @@ struct RichFeedPage: Sendable, Hashable {
             thread = try optional(RawThread.self, .thread)
             card = (try? container.decodeIfPresent(RawCard.self, forKey: .card)) ?? nil
             replyTo = (try? container.decodeIfPresent(RawReplyTo.self, forKey: .replyTo)) ?? nil
+            // A bad optional hint must not cost the reader a post.
+            let hints = try? container.nestedContainer(keyedBy: ExtensionKey.self, forKey: .extensions)
+            if let parent = try? hints?.decode(String.self, forKey: .parent),
+               RichFeedPage.isCanonicalURN(parent), parent != canonicalId, aliases?.contains(parent) != true {
+                replyToCanonicalID = parent
+            }
             // Never a reason to drop the post: one that can't be read is
             // left out, and the thread shows as before.
             longform = (try? container.decodeIfPresent(RawLongform.self, forKey: .longform)) ?? nil
@@ -499,7 +511,8 @@ struct RichFeedPage: Sendable, Hashable {
                 authorHandle: author.handle,
                 text: text, links: links, media: media, publishedAt: published,
                 repostedBy: repost, repostedAt: repostTime, quote: quoted, threadRef: thread?.ref, card: shownCard,
-                replyToHandle: replyTo.flatMap { RichFeedPage.isHandle($0.handle) ? $0.handle : nil }
+                replyToHandle: replyTo.flatMap { RichFeedPage.isHandle($0.handle) ? $0.handle : nil },
+                replyToCanonicalID: replyToCanonicalID
             )
         }
     }
@@ -750,6 +763,9 @@ enum RichFeedMapper {
             // "Replying to @…" above the text, as a Mastodon or Bluesky reply
             // shows it; a tap on it opens the thread.
             replyToHandle: post.replyToHandle,
+            replyToKey: post.replyToCanonicalID.flatMap { parent in
+                authority.map { SammyPostKey.make(authority: $0, canonicalID: parent) }
+            },
             linkCard: linkCard(post.card, feedID: feedID, accountID: source.accountID, thread: thread),
             media: media(post.media, feedID: feedID, accountID: source.accountID, thread: thread),
             actionRef: post.threadRef.map { SammyThreadRef(ref: $0).actionRef },

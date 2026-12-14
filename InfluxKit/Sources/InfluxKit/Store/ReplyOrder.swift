@@ -89,7 +89,7 @@ struct ReplyOrder {
                     indexByKey[Key(id: id, booster: booster)] = index
                 }
             }
-            if item.replyToHandle == nil, let ref = item.actionRef, ref.hasPrefix(SammyThreadRef.prefix) {
+            if item.replyToHandle == nil, item.replyToKey == nil, let ref = item.actionRef, ref.hasPrefix(SammyThreadRef.prefix) {
                 let rootKey = ThreadRootKey(sourceID: item.sourceID, actionRef: ref, placement: item.placement, booster: booster)
                 if rootByThread[rootKey] == nil {
                     rootByThread[rootKey] = index
@@ -103,9 +103,8 @@ struct ReplyOrder {
         for (index, item) in base.enumerated() {
             let booster = Self.booster(of: item)
             let parentIndex: Int?
-            if let replyToKey = item.replyToKey,
-               let found = indexByKey[Key(id: replyToKey, booster: booster)] {
-                parentIndex = found
+            if let replyToKey = item.replyToKey {
+                parentIndex = indexByKey[Key(id: replyToKey, booster: booster)]
             } else if item.replyToHandle != nil, let ref = item.actionRef, ref.hasPrefix(SammyThreadRef.prefix) {
                 let rootKey = ThreadRootKey(sourceID: item.sourceID, actionRef: ref, placement: item.placement, booster: booster)
                 parentIndex = rootByThread[rootKey]
@@ -162,7 +161,7 @@ struct ReplyOrder {
         for id in Self.parentKeys(of: item, sources: sources) {
             placed[Key(id: id, booster: booster)] = sortDate
         }
-        if item.replyToHandle == nil, let ref = item.actionRef, ref.hasPrefix(SammyThreadRef.prefix) {
+        if item.replyToHandle == nil, item.replyToKey == nil, let ref = item.actionRef, ref.hasPrefix(SammyThreadRef.prefix) {
             let rootKey = ThreadRootKey(sourceID: item.sourceID, actionRef: ref, placement: item.placement, booster: booster)
             threadRoots[rootKey] = sortDate
         }

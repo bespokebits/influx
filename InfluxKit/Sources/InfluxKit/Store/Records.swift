@@ -126,8 +126,9 @@ public struct Item: Codable, Sendable, Hashable, Identifiable, FetchableRecord, 
     /// The handle a reply answers, for the "Replying to @x" chip.
     public var replyToHandle: String?
     /// What identifies the post a reply answers, for keeping a thread in
-    /// parent-before-reply order: a Bluesky parent's `at://` URI, or a
-    /// Mastodon instance's `mastodon:<host>:<status ID>`.
+    /// parent-before-reply order. A Bluesky parent uses its `at://` URI,
+    /// Mastodon uses `mastodon:<host>:<status ID>` and Sammy uses the
+    /// parent's server-scoped rich post key.
     public var replyToKey: String?
     public var linkCard: LinkCard?
     /// The post's images and videos, in the service's order. Each has its

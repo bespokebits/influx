@@ -423,6 +423,71 @@ import Testing
         #expect(rows[1].sortDate == t0.addingTimeInterval(0.001))
     }
 
+    // Per-feed IDs sort parent first, canonical IDs sort reply first, and
+    // each thread ref opens a different focus. All three times are equal.
+    private func richThread() throws -> RichFeedPage {
+        let data = try RichFixtures.page("rich-feed-page-attribution.json") { page in
+            let ids = (1...3).map { "urn:uuid:00000000-0000-4000-8000-00000000000\($0)" }
+            page["items"] = (0...2).reversed().map { index -> [String: Any] in
+                var post: [String: Any] = [
+                    "id": ids[index], "canonicalId": ids[2 - index], "classification": ["kind": "post"],
+                    "url": "https://example.com/posts/\(index)", "author": ["name": "Author", "handle": "@author"],
+                    "text": "Part \(index)", "publishedAt": "2026-11-02T12:30:00Z", "thread": ["ref": "focus\(index)"],
+                ]
+                if index > 0 { post["extensions"] = ["reply-to-canonical-id": ids[3 - index]] }
+                if index == 1 { post["replyTo"] = ["handle": "@author"] }
+                return post
+            }
+        }
+        return try RichFeedPage.decode(data, feedID: RichFixtures.richFeedID, feedURL: URL(string: RichFixtures.richFeedURL)!)
+    }
+
+    @Test func richRepliesWithDistinctFocusesFollowTheirDirectParents() async throws {
+        let page = try richThread()
+        let items = RichFeedMapper.items(from: page, source: sammyFeed, fetchedAt: RichFixtures.now)
+        try #require(items.count == 3)
+        #expect(items.map(\.actionRef) == ["thread:focus2", "thread:focus1", "thread:focus0"])
+        #expect(items[0].replyToHandle == nil)
+        #expect(items[0].replyToKey == items[1].mergeKey)
+        #expect(items[1].replyToKey == items[2].mergeKey)
+        #expect(items[2].replyToKey == nil)
+        let identities = RichFeedMapper.identities(from: page, source: sammyFeed)
+        for batches in [[items], [[items[2]], [items[0], items[1]]], [[items[0]], [items[1]], [items[2]]]] {
+            let store = try await store()
+            for batch in batches { try await store.insert(batch, identities: identities) }
+            let rows = try await store.rows()
+            #expect(rows.map(\.body) == ["Part 0", "Part 1", "Part 2"])
+        }
+        var other = sammyFeed
+        other.accountID = "reader@other.example.com"
+        let mapped = RichFeedMapper.items(from: page, source: other, fetchedAt: RichFixtures.now)
+        #expect(mapped[1].replyToKey == mapped[2].mergeKey)
+        #expect(mapped[1].replyToKey != items[2].mergeKey)
+        other.accountID = nil
+        #expect(RichFeedMapper.items(from: page, source: other, fetchedAt: RichFixtures.now)[1].replyToKey == nil)
+    }
+
+    @Test func unusableRichParentHintKeepsThePostAndReplyHandle() throws {
+        let alias = "urn:uuid:00000000-0000-4000-8000-000000000007"
+        let raw = try RichFixtures.object("rich-feed-page-attribution.json")
+        let post = try #require((raw["items"] as? [[String: Any]])?.first)
+        let own = try #require(post["canonicalId"] as? String)
+        let hints: [Any] = [7, ["other": 1], ["reply-to-canonical-id": 5], ["reply-to-canonical-id": "bad"],
+                            ["reply-to-canonical-id": own], ["reply-to-canonical-id": alias]]
+        let data = try RichFixtures.page("rich-feed-page-attribution.json") { page in
+            page["items"] = hints.map { hint in
+                var item = post
+                item["aliases"] = [alias]
+                item["extensions"] = hint
+                return item
+            }
+        }
+        let page = try RichFeedPage.decode(data, feedID: RichFixtures.richFeedID, feedURL: URL(string: RichFixtures.richFeedURL)!)
+        let items = RichFeedMapper.items(from: page, source: sammyFeed, fetchedAt: RichFixtures.now)
+        #expect(items.count == hints.count)
+        #expect(items.allSatisfy { $0.replyToKey == nil && $0.replyToHandle == "@another_author" })
+    }
+
     @Test func replyCycleTerminatesAndKeepsAllPosts() async throws {
         let store = try await store()
         let items = [
