@@ -739,9 +739,7 @@ private struct Pair {
         #expect(pending.contains { $0.type == .timelinePosition })
     }
 
-    @Test func ordinaryPostsCostNoPositionRecords() async throws {
-        // A post placed by its own publish date is in the same place on
-        // every device, so there is nothing to agree.
+    @Test func postsStoredWithoutALineCostNoPositionRecords() async throws {
         let pair = try Pair()
         try await pair.mac.save(sources: [mastodon])
         try await pair.mac.insert([post("a", at: 10), post("b", at: 20)])
@@ -863,10 +861,46 @@ private struct Pair {
             == [SyncRecord.name(type: .timelinePosition, key: "https://example.com/late")])
     }
 
-    // MARK: Articles a refresh brings at their own time (#369)
+    // MARK: Rows a refresh brings at their own time (#369, #479)
 
     private func positionRecords(_ pair: Pair) -> [String] {
         pair.server.records().filter { $0.type == .timelinePosition }.map(\.key).sorted()
+    }
+
+    /// The Mac read through two posts. By the time the phone fetched
+    /// them, another source had already filled its screen past both.
+    @Test(arguments: [mastodon, Source(id: "sammy:s@example.com:feed:f", kind: .sammyFeed,
+                                     accountID: "s@example.com", title: "Following", colorIndex: 2)])
+    func postsReadOnTheMacKeepTheirFirstArrivalOnThePhone(source: Source) async throws {
+        let pair = try Pair()
+        try await pair.mac.save(sources: [source, rss])
+        func posts(fetchedAt: TimeInterval) -> [Item] {
+            [post("a", in: source, at: 300, fetchedAt: fetchedAt),
+             post("b", in: source, at: 310, fetchedAt: fetchedAt)]
+        }
+        try await pair.mac.insert(posts(fetchedAt: 366), belowTheLine: true)
+        try await read(pair.mac, to: "b", at: 310)
+        try await pair.settle()
+        #expect(positionRecords(pair) == ["post:a", "post:b"])
+
+        try await pair.phone.insert([article("newer", at: 1_500)])
+        let screen = pair.phone.timelineOnScreen(viewID: SavedView.allID)
+        screen.show(downTo: t0 + 1_500)
+        try await pair.phone.insert(posts(fetchedAt: 5_000), belowTheLine: true)
+        screen.close()
+
+        // Check the first display, before another round trip to the Mac.
+        let rows = try await pair.phone.rows()
+        #expect(rows.map(\.sortDate) == [t0 + 300, t0 + 310, t0 + 1_500])
+        let marker = try #require(try await pair.phone.lastReadMarker(viewID: SavedView.allID))
+        #expect(marker.sortDate == t0 + 310)
+        #expect(ReadingPosition.firstRow(after: marker, in: rows) == 2)
+        for row in rows where row.mergeKey.hasPrefix("post:") {
+            #expect(row.firstArrivedAt == t0 + 366)
+            #expect(row.receivedAt == nil)
+            #expect(try await pair.phone.rowHistory(mergeKey: row.mergeKey).events.first?.how == .iCloud)
+        }
+        #expect(try await pair.phone.pendingSyncChanges().filter { $0.type == .timelinePosition }.isEmpty)
     }
 
     /// An article a refresh stores at its own time costs one record, from

@@ -91,6 +91,7 @@ import Testing
         let event = try #require(try await events(store, "social/b").first)
         #expect(event.how == .ownTime)
         #expect(event.lineDate == a.sortDate)
+        #expect(event.offered)
         #expect(!event.isNotable)
     }
 

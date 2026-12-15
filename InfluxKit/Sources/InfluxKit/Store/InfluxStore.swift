@@ -331,19 +331,12 @@ public final class InfluxStore: Sendable {
                     // Not offered: the server is the record of a served
                     // article's position, and a row held below the screen
                     // is this device's alone (ADR 0045).
-                } else if placedAt != item.publishedAt {
-                    // Placed by a boost's date, the fetch time, reply order
-                    // or below the reader's line, which another device may
-                    // not share, so iCloud gets this device's position in
-                    // case it is the first. Offered as of the fetch, the
-                    // claim's own time, which the received time reads (#419).
-                    event.offered = try SyncLog.offerPosition(db, mergeKey: item.mergeKey, at: item.fetchedAt)
-                } else if line != nil, item.kind == .article {
-                    // An article a refresh brings at its own time. A device
-                    // that fetches it later, after the reader passed it here,
-                    // has nothing else to tell it this device had it, and
-                    // would hold it below the line as unread (influx-dev
-                    // #369). With this, it finds the position waiting.
+                } else if line != nil || placedAt != item.publishedAt {
+                    // Share every new row from a refresh or stream, even
+                    // at its own time. A device catching up could otherwise
+                    // hold it below its screen and show its own fetch as
+                    // the first arrival (#369, #479). For initial and older
+                    // pages only a departure from publication needs sharing.
                     event.offered = try SyncLog.offerPosition(db, mergeKey: item.mergeKey, at: item.fetchedAt)
                 }
                 try RowEvents.record(event, db)
@@ -1124,20 +1117,14 @@ public final class InfluxStore: Sendable {
                     WHEN p.sortDate = MIN(i.sortDate, i.fetchedAt) THEN i.fetchedAt
                     ELSE (SELECT MIN(fetchedAt) FROM item WHERE mergeKey = i.mergeKey)
                 END AS fetchedAt,
-                -- When the first of the reader's devices to place the row
-                -- got it (#419): the placing time of the position the
-                -- devices agreed through iCloud, which the earliest claim
-                -- sets (ADR 0016). Only a row away from its shown copy's
-                -- place, or one another copy boosted earlier, can show a
-                -- received time, so no other row pays for the lookup.
-                CASE
-                    WHEN p.sortDate <> MIN(i.sortDate, i.fetchedAt)
-                        OR EXISTS (SELECT 1 FROM item b WHERE b.mergeKey = i.mergeKey AND b.boostedBy IS NOT NULL) THEN (
-                        SELECT modifiedAt FROM syncRecord
-                        WHERE type = \(SyncRecordType.timelinePosition.rawValue) AND key = i.mergeKey
-                            AND isDeleted = 0 AND modifiedAt > \(SyncLog.unknownChangeTime)
-                    )
-                END AS agreedArrival,
+                -- Row Details needs the earliest claim even when the row
+                -- sits at publication time and shows no arrow (#479).
+                (
+                    SELECT modifiedAt FROM syncRecord
+                    WHERE type = \(SyncRecordType.timelinePosition.rawValue) AND key = i.mergeKey
+                        AND isDeleted = 0 AND modifiedAt > \(SyncLog.unknownChangeTime)
+                        AND modifiedAt < i.fetchedAt
+                ) AS agreedArrival,
                 i.replyToHandle, i.linkCard, i.media, i.quote, i.viewer, i.links, i.badge,
                 -- Served only when the server's copy placed the row, not
                 -- when it joined a row a fetch here placed (ADR 0045).

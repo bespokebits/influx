@@ -90,6 +90,7 @@ import Testing
         try await read(store, to: "b")
         try await refresh(store, "social", [item("social", "a", at: t0, fetched: t0 + 700)], at: t0 + 700, direction: .older)
         #expect(try await bodies(store) == ["a", "b"])
+        #expect(try await offeredPositions(store).isEmpty)
     }
 
     // MARK: By its own time, below the line
