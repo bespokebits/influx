@@ -34,17 +34,14 @@ public enum PublicAddress {
             return isPublicV4(address)
         case 16:
             let a = address
-            // IPv4-mapped (::ffff:0:0/96) and NAT64 carry an IPv4 address in
-            // their last four bytes: the well-known prefix (64:ff9b::/96),
-            // and the local-use one (64:ff9b:1::/48) as networks use it,
-            // with a /96 of their own.
+            // Only IPv4-mapped and well-known NAT64 addresses have a
+            // fixed IPv4 suffix here. Local-use NAT64 (64:ff9b:1::/48)
+            // has no known layout (RFC 8215 section 5). The global
+            // unicast check below rejects the whole local-use range.
             if a[0..<10].allSatisfy({ $0 == 0 }), a[10] == 0xFF, a[11] == 0xFF {
                 return isPublicV4(Array(a[12...]))
             }
             if a[0..<12].elementsEqual([0, 0x64, 0xFF, 0x9B, 0, 0, 0, 0, 0, 0, 0, 0]) {
-                return isPublicV4(Array(a[12...]))
-            }
-            if a[0..<6].elementsEqual([0, 0x64, 0xFF, 0x9B, 0, 0x01]) {
                 return isPublicV4(Array(a[12...]))
             }
             // Only global unicast (2000::/3) is public, so every other

@@ -340,6 +340,8 @@ import Testing
     /// public, less the ranges set aside within it.
     @Test func onlyGlobalUnicastIPv6IsPublic() throws {
         let notPublic = [
+            // Local-use translation may place IPv4 before the last 32 bits.
+            "64:ff9b:1:abcd:a:0:100:0", "64:ff9b:1::5db8:d822", "64:ff9b:1:ffff:ffff:ffff:101:101",
             "::192.168.1.1", "::127.0.0.1", "::169.254.169.254", "::93.184.216.34", // IPv4-compatible
             "64:ff9b:1::c0a8:101", "64:ff9b:1::7f00:1", "64:ff9b::7f00:1",          // NAT64 of a private address
             "2002:c0a8:101::1", "2002:5db8:d822::1",                                // 6to4
@@ -353,7 +355,7 @@ import Testing
         }
         let global = [
             "2606:4700::6810:8428", "2a00:1450:4001::200e", "2001:200::1", "2001:4860:4860::8888", "2003::1", "3ffe::1", "3fff:1000::1",
-            "64:ff9b::5db8:d822", "64:ff9b:1::5db8:d822", "::ffff:93.184.216.34",
+            "64:ff9b::5db8:d822", "::ffff:93.184.216.34",
         ]
         for text in global {
             let bytes = try #require(PublicAddress.parse(text), "\(text)")
