@@ -1242,6 +1242,20 @@ public final class InfluxStore: Sendable {
 
     // MARK: Saved views and filters
 
+    /// Rows a saved view has to catch up on, using its last-read marker.
+    /// A new view opens at the newest rows. A missing view has no count.
+    /// Read the marker, membership, filters and merged rows in one snapshot.
+    public func unreadCount(inSavedView id: String) async throws -> Int? {
+        guard !SavedView.isBuiltIn(id) else { return nil }
+        return try await writer.read { db in
+            guard try SavedView.exists(db, key: id) else { return nil }
+            guard let marker = try LastReadMarker.fetchOne(db, key: id) else { return 0 }
+            let rows = try Self.rows(inView: id, db)
+            guard let first = ReadingPosition.firstRow(after: marker, in: rows) else { return 0 }
+            return rows.count - first
+        }
+    }
+
     /// The saved views, in list order; the All view isn't among them.
     public func savedViews() async throws -> [SavedView] {
         try await writer.read { db in

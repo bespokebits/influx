@@ -33,6 +33,12 @@ Influx is in early development.
   and choose **Import**. The import adds copies and skips missing sources.
   It never subscribes to a feed. The document contains view names, filter
   patterns and hashes of source identifiers. Treat it as private.
+- **Shortcuts.** Choose **Get Unread Count** and a saved view. After local
+  authentication, the action counts cached rows after that view’s last-read
+  marker, with filters and duplicate merging applied. A new view without a
+  marker returns zero. The on-screen pill counts rows below the window, so
+  scrolling back can change the pill without changing the Shortcut result.
+  The action never refreshes feeds. If you delete the view, choose another.
 - **Bookmarks.** Like, boost and bookmark posts, open the whole thread, and
   find everything you've saved in one Bookmarks view.
 - **Media that behaves.** Link cards, quote posts and images are sized before

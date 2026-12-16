@@ -282,6 +282,7 @@ final class AppModel {
         if AppSettings.isUnitTestHost {
             return AppModel(store: try! InfluxStore.inMemory(), addSampleRows: nil)
         }
+        ShortcutLibrary.store = nil
         if AppSettings.seedTimeline {
             return sample()
         }
@@ -297,6 +298,7 @@ final class AppModel {
                 }
                 return AppModel(store: store, addSampleRows: nil, readsOpening: true)
             }
+            ShortcutLibrary.store = store
             // Retention: drop what has aged out, after launch so
             // it never delays the first screen. Pruned rows are the oldest,
             // above the reading position, so the timeline holds its place.

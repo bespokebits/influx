@@ -162,6 +162,40 @@ private func store() async throws -> InfluxStore {
         #expect(ReadingPosition.firstRow(after: mine, in: socialRows).map { socialRows[$0].mergeKey } == "post:c")
     }
 
+    @Test func unreadUsesTheViewsOwnMarkerAndVisibleMergedRows() async throws {
+        let store = try await store()
+        let view = SavedView(name: "Long reads", sourceIDs: [mastodon.id, feed.id], sortIndex: 0)
+        try await store.save(view: view)
+        try await store.insert([
+            post("a", at: 10), post("b", at: 10), post("b", in: feed, at: 10),
+            post("c", in: rss, at: 20), post("d", body: "Muted", at: 30),
+            post("e", body: "Hidden", at: 40), post("f", in: feed, at: 50)
+        ])
+        try await store.save(filter: ContentFilter(pattern: "Muted", match: .keyword))
+        try await store.save(filter: ContentFilter(pattern: "Hidden", match: .keyword, viewID: view.id))
+        try await store.moveLastReadMarker(viewID: SavedView.allID, to: (t0.addingTimeInterval(50), "post:f"))
+        #expect(try await store.unreadCount(inSavedView: view.id) == 0)
+        try await store.moveLastReadMarker(viewID: view.id, to: (t0.addingTimeInterval(10), "post:a"))
+        #expect(try await store.unreadCount(inSavedView: view.id) == 2)
+        // Filtering out the marker's row does not move the marker.
+        try await store.save(filter: ContentFilter(pattern: "Post a", match: .keyword, viewID: view.id))
+        #expect(try await store.unreadCount(inSavedView: view.id) == 2)
+        #expect(try await store.lastReadMarker(viewID: view.id)?.mergeKey == "post:a")
+        try await store.moveLastReadMarker(viewID: view.id, to: (t0.addingTimeInterval(50), "post:f"))
+        #expect(try await store.unreadCount(inSavedView: view.id) == 0)
+    }
+
+    @Test func unreadDistinguishesAnEmptyViewFromOneThatIsGone() async throws {
+        let store = try await store()
+        let view = SavedView(name: "Reading", sourceIDs: [], sortIndex: 0)
+        try await store.save(view: view)
+        #expect(try await store.unreadCount(inSavedView: view.id) == 0)
+        try await store.deleteView(id: view.id)
+        for id in [view.id, SavedView.allID, SavedView.bookmarksID] {
+            #expect(try await store.unreadCount(inSavedView: id) == nil)
+        }
+    }
+
     @Test func quickChangesBothLand() async throws {
         let store = try await store()
         let view = SavedView(name: "Mixed", sourceIDs: [], sortIndex: 0, updatedAt: t0)
