@@ -28,6 +28,11 @@ Influx is in early development.
   with your place. Sign-ins go through iCloud Keychain.
 - **Saved views and filters.** Build views over any mix of sources, and hide
   posts by keyword or regular expression, everywhere or in one view.
+  In **Views & Filters → Transfer Views & Filters**, load the current settings
+  and copy the document. Paste it on the other device, review the changes
+  and choose **Import**. The import adds copies and skips missing sources.
+  It never subscribes to a feed. The document contains view names, filter
+  patterns and hashes of source identifiers. Treat it as private.
 - **Bookmarks.** Like, boost and bookmark posts, open the whole thread, and
   find everything you've saved in one Bookmarks view.
 - **Media that behaves.** Link cards, quote posts and images are sized before

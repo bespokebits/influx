@@ -48,6 +48,14 @@ struct ViewsScreen: View {
                 FilterSection(title: "Filters in every view", views: views, viewID: nil) {
                     addingFilterFor = FilterTarget(viewID: nil)
                 }
+                Section {
+                    NavigationLink {
+                        ViewSettingsScreen(store: views.store)
+                    } label: {
+                        Label("Transfer Views & Filters", systemImage: "arrow.left.arrow.right")
+                    }
+                    .accessibilityIdentifier("views-transfer")
+                }
             }
             .navigationTitle("Views & Filters")
             .toolbar {

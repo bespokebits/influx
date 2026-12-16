@@ -17,7 +17,7 @@ final class Views {
         didSet { UserDefaults.standard.set(selectedID, forKey: Self.selectionKey) }
     }
 
-    @ObservationIgnored private let store: InfluxStore
+    @ObservationIgnored let store: InfluxStore
     @ObservationIgnored private var hasLoaded = false
     @ObservationIgnored private var watching: [Task<Void, Never>] = []
 

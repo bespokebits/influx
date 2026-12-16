@@ -113,6 +113,29 @@ final class ViewsTests: XCTestCase {
         XCTAssertEqual(selectAll.label, "Select All")
     }
 
+    @MainActor
+    func testReviewAndImportSavedViewAsACopy() {
+        let app = launch()
+        XCTAssertTrue(app.buttons["views-menu"].waitForExistence(timeout: 15))
+        addView(named: "Morning", source: "seed:daringfireball.net", in: app)
+        app.buttons["views-menu"].tap()
+        app.buttons["edit-views"].tap()
+        let transfer = app.buttons["views-transfer"]
+        XCTAssertTrue(transfer.waitForExistence(timeout: 5))
+        transfer.tap()
+        let load = app.buttons["transfer-export"]
+        XCTAssertTrue(load.waitForExistence(timeout: 5))
+        load.tap()
+        XCTAssertTrue(app.buttons["transfer-copy"].waitForExistence(timeout: 5))
+        app.buttons["transfer-review"].tap()
+        let apply = app.buttons["transfer-apply"]
+        XCTAssertTrue(apply.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["view-Morning (2)"].exists)
+        apply.tap()
+        XCTAssertTrue(app.buttons["view-Morning (2)"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["view-Morning"].exists)
+    }
+
     /// An invalid regular expression can't be saved, and says why.
     @MainActor
     func testInvalidRegexSaysSo() throws {
