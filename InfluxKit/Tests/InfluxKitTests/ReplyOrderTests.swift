@@ -554,4 +554,67 @@ import Testing
         #expect(rows[0].sortDate == t0.addingTimeInterval(-0.001))
         #expect(rows[1].sortDate == t0)
     }
+
+    // An X thread through Sammy where the first reply lost its parent hint:
+    // per-post thread refs, canonical IDs that sort the reply above the root,
+    // all three posts at the same second.
+    private func selfThreadWithMissingHint() -> (root: Item, first: Item, second: Item) {
+        func post(_ id: String, _ canonical: String, _ body: String, replyTo: String? = nil, replyToKey: String? = nil) -> Item {
+            Item(sourceID: sammyFeed.id, remoteID: "urn:uuid:\(id)", kind: .post,
+                 mergeKey: "sammy-post:example.com:urn:uuid:\(canonical)",
+                 authorName: "Author", authorHandle: "@Author", body: body,
+                 publishedAt: t0, fetchedAt: t0 + 25, replyToHandle: replyTo, replyToKey: replyToKey,
+                 actionRef: "thread:\(canonical)")
+        }
+        let root = post("d5650000-0000-4000-8000-000000000001", "11a30000-0000-5000-8000-000000000001", "Root")
+        let first = post("3f870000-0000-4000-8000-000000000002", "03870000-0000-5000-8000-000000000002", "First reply",
+                         replyTo: "@author")
+        let second = post("867a0000-0000-4000-8000-000000000003", "cc5c0000-0000-5000-8000-000000000003", "Second reply",
+                          replyTo: "@author", replyToKey: first.mergeKey)
+        return (root, first, second)
+    }
+
+    @Test func selfThreadReplyMissingItsParentHintStillFollowsTheRoot() async throws {
+        let (root, first, second) = selfThreadWithMissingHint()
+        let batchings: [[[Item]]] = [
+            [[first, second, root]],
+            [[root], [first, second]],
+            [[root], [first], [second]],
+        ]
+        for batches in batchings {
+            let store = try await store()
+            for batch in batches { try await store.insert(batch) }
+            let rows = try await store.rows()
+            #expect(rows.map(\.body) == ["Root", "First reply", "Second reply"])
+            #expect(rows.map(\.sortDate) == [t0, t0.addingTimeInterval(0.001), t0.addingTimeInterval(0.002)])
+        }
+    }
+
+    @Test func selfThreadRootArrivingAfterItsRepliesPlacesBeforeThem() async throws {
+        let (root, first, second) = selfThreadWithMissingHint()
+        let store = try await store()
+        try await store.insert([first, second])
+        try await store.insert([root])
+        let rows = try await store.rows()
+        #expect(rows.map(\.body) == ["Root", "First reply", "Second reply"])
+        #expect(rows[0].sortDate == t0.addingTimeInterval(-0.001))
+    }
+
+    @Test func selfReplyIsNotTiedToAnotherAuthorOrAnotherSecond() async throws {
+        let store = try await store()
+        try await store.insert([
+            Item(sourceID: sammyFeed.id, remoteID: "urn:uuid:a", kind: .post, mergeKey: "sammy-post:example.com:urn:uuid:a",
+                 authorName: "Author", authorHandle: "@author", body: "Reply",
+                 publishedAt: t0, fetchedAt: t0 + 10, replyToHandle: "@author", actionRef: "thread:a"),
+            Item(sourceID: sammyFeed.id, remoteID: "urn:uuid:b", kind: .post, mergeKey: "sammy-post:example.com:urn:uuid:b",
+                 authorName: "Other", authorHandle: "@other", body: "Other at the same second",
+                 publishedAt: t0, fetchedAt: t0 + 10, actionRef: "thread:b"),
+            Item(sourceID: sammyFeed.id, remoteID: "urn:uuid:c", kind: .post, mergeKey: "sammy-post:example.com:urn:uuid:c",
+                 authorName: "Author", authorHandle: "@author", body: "Author a second later",
+                 publishedAt: t0 + 1, fetchedAt: t0 + 10, actionRef: "thread:c"),
+        ])
+        let rows = try await store.rows()
+        #expect(rows.map(\.body) == ["Reply", "Other at the same second", "Author a second later"])
+        #expect(rows.map(\.sortDate) == [t0, t0, t0 + 1])
+    }
 }

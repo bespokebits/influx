@@ -25,6 +25,14 @@ import GRDB
 ///    slightly earlier date (within 60 s, matching boost state) asks for
 ///    1 ms before its earliest stored child, which `PlacementLine` allows
 ///    only when that stays below the reader's line.
+///
+/// A reply that names no parent this can find (no `replyToKey`, or one
+/// matching nothing in the batch or the store) but answers its own author
+/// is tied to that author's self-thread root: a post from the same source,
+/// by the same author, published the same instant, that replies to no one
+/// (`SelfThreadKey`). A feed's parent hint can be missing for one post of a
+/// thread (influx-dev#484), and then the tie on time alone put the reply
+/// above its root about half the time.
 struct ReplyOrder {
     /// Minimum separation between a parent and a reply that would otherwise
     /// tie or invert, matching `PlacementLine`'s 1 ms spacing.
@@ -50,6 +58,33 @@ struct ReplyOrder {
         var booster: String?
     }
 
+    /// A self-thread root as a reply to its own author finds it: the same
+    /// source, the same author (`normalizedHandle`), the same publish time.
+    struct SelfThreadKey: Hashable {
+        var sourceID: String
+        var author: String
+        var publishedAt: Date
+        var booster: String?
+
+        /// The key `item` is found by as a self-thread root, or nil when it
+        /// replies to someone or isn't a post.
+        static func root(_ item: Item) -> SelfThreadKey? {
+            guard item.kind == .post, item.replyToHandle == nil, item.replyToKey == nil,
+                  let author = ReplyOrder.normalizedHandle(item.authorHandle) else { return nil }
+            return SelfThreadKey(sourceID: item.sourceID, author: author, publishedAt: item.publishedAt,
+                                 booster: ReplyOrder.booster(of: item))
+        }
+
+        /// The key of the root `item` answers, when it is a post replying
+        /// to its own author; nil otherwise.
+        static func parent(of item: Item) -> SelfThreadKey? {
+            guard item.kind == .post, let author = ReplyOrder.normalizedHandle(item.authorHandle),
+                  ReplyOrder.normalizedHandle(item.replyToHandle) == author else { return nil }
+            return SelfThreadKey(sourceID: item.sourceID, author: author, publishedAt: item.publishedAt,
+                                 booster: ReplyOrder.booster(of: item))
+        }
+    }
+
     private let sources: [String: Source]
     /// Mastodon source IDs by lowercase instance host, loaded once on demand
     /// when a cross-batch Mastodon reply looks up its parent in the store.
@@ -61,6 +96,8 @@ struct ReplyOrder {
     /// timestamp, with no `replyToHandle`), for two-post threads when the
     /// feed carries only `replyTo.handle` and `thread.ref`.
     private var threadRoots: [ThreadRootKey: Date] = [:]
+    /// Self-thread roots placed in this batch (`SelfThreadKey`).
+    private var selfThreadRoots: [SelfThreadKey: Date] = [:]
 
     init(sources: [String: Source]) {
         self.sources = sources
@@ -73,6 +110,14 @@ struct ReplyOrder {
         return item.boostedByID ?? item.boostedBy
     }
 
+    /// A handle as an author and a "Replying to" chip both name it: lower
+    /// case, without a leading @. Nil for none.
+    static func normalizedHandle(_ handle: String?) -> String? {
+        guard var handle = handle?.lowercased() else { return nil }
+        if handle.hasPrefix("@") { handle.removeFirst() }
+        return handle.isEmpty ? nil : handle
+    }
+
     /// Orders `items` with parents before their replies, falling back to
     /// `(placement, sourceID, remoteID)` whenever items are unrelated or a
     /// cycle occurs.
@@ -82,7 +127,11 @@ struct ReplyOrder {
 
         var indexByKey: [Key: Int] = [:]
         var rootByThread: [ThreadRootKey: Int] = [:]
+        var rootBySelfThread: [SelfThreadKey: Int] = [:]
         for (index, item) in base.enumerated() {
+            if let selfRoot = SelfThreadKey.root(item), rootBySelfThread[selfRoot] == nil {
+                rootBySelfThread[selfRoot] = index
+            }
             let booster = Self.booster(of: item)
             for id in parentKeys(of: item, sources: sources) {
                 if indexByKey[Key(id: id, booster: booster)] == nil {
@@ -102,14 +151,15 @@ struct ReplyOrder {
         var hasEdges = false
         for (index, item) in base.enumerated() {
             let booster = Self.booster(of: item)
-            let parentIndex: Int?
+            var parentIndex: Int?
             if let replyToKey = item.replyToKey {
                 parentIndex = indexByKey[Key(id: replyToKey, booster: booster)]
             } else if item.replyToHandle != nil, let ref = item.actionRef, ref.hasPrefix(SammyThreadRef.prefix) {
                 let rootKey = ThreadRootKey(sourceID: item.sourceID, actionRef: ref, placement: item.placement, booster: booster)
                 parentIndex = rootByThread[rootKey]
-            } else {
-                parentIndex = nil
+            }
+            if parentIndex == nil, let selfParent = SelfThreadKey.parent(of: item) {
+                parentIndex = rootBySelfThread[selfParent]
             }
             guard let parentIndex, parentIndex != index, base[parentIndex].mergeKey != item.mergeKey else { continue }
             // Only order boosts of a thread when boosted together (within
@@ -165,6 +215,9 @@ struct ReplyOrder {
             let rootKey = ThreadRootKey(sourceID: item.sourceID, actionRef: ref, placement: item.placement, booster: booster)
             threadRoots[rootKey] = sortDate
         }
+        if let selfRoot = SelfThreadKey.root(item) {
+            selfThreadRoots[selfRoot] = sortDate
+        }
     }
 
     /// SQL predicate matching a placing item `pi`'s booster identity against
@@ -184,7 +237,7 @@ struct ReplyOrder {
         let keys = Self.parentKeys(of: item, sources: sources)
         guard !keys.isEmpty else { return item.placement }
         let match = Self.boosterMatch(Self.booster(of: item))
-        let earliest = try Date.fetchOne(db, SQLRequest<Date>(literal: """
+        let keyed = try Date.fetchOne(db, SQLRequest<Date>(literal: """
             SELECT MIN(p.sortDate)
             FROM item c
             JOIN timelinePosition p ON p.mergeKey = c.mergeKey
@@ -195,14 +248,96 @@ struct ReplyOrder {
               AND p.sortDate <= \(item.placement)
               AND p.sortDate >= \(item.placement.addingTimeInterval(-Self.maxChildPullBack))
             """))
+        let earliest = try [keyed, storedSelfReply(to: item, match: match, db)].compactMap { $0 }.min()
         guard let earliest else { return item.placement }
         return earliest.addingTimeInterval(-Self.step)
+    }
+
+    /// The earliest stored self-reply that names no parent this can find,
+    /// for `item` as its self-thread root, within the same window as a
+    /// keyed child. Its author has no key to its root (see the type's
+    /// note), so it is found by author, source and publish time.
+    private func storedSelfReply(to item: Item, match: SQL, _ db: Database) throws -> Date? {
+        guard let root = SelfThreadKey.root(item) else { return nil }
+        let candidates = try Row.fetchAll(db, SQLRequest<Row>(literal: """
+            SELECT p.sortDate, c.authorHandle, c.replyToHandle, c.replyToKey
+            FROM item c
+            JOIN timelinePosition p ON p.mergeKey = c.mergeKey
+            LEFT JOIN item pi ON pi.id = p.itemID
+            WHERE c.sourceID = \(item.sourceID)
+              AND c.publishedAt = \(item.publishedAt)
+              AND c.kind = 'post'
+              AND c.replyToHandle IS NOT NULL
+              AND c.mergeKey != \(item.mergeKey)
+              AND \(match)
+              AND p.sortDate <= \(item.placement)
+              AND p.sortDate >= \(item.placement.addingTimeInterval(-Self.maxChildPullBack))
+            """))
+        var earliest: Date?
+        for row in candidates {
+            let author: String? = row["authorHandle"]
+            let replyTo: String? = row["replyToHandle"]
+            let key: String? = row["replyToKey"]
+            guard Self.normalizedHandle(author) == root.author, Self.normalizedHandle(replyTo) == root.author else { continue }
+            if let key, try parentExists(key, db) { continue }
+            let date: Date = row["sortDate"]
+            earliest = earliest.map { min($0, date) } ?? date
+        }
+        return earliest
+    }
+
+    /// Whether a post a reply names by `key` is stored, under any key a
+    /// reply can use (`parentKeys`).
+    private func parentExists(_ key: String, _ db: Database) throws -> Bool {
+        if try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM timelinePosition WHERE mergeKey = ?)", arguments: [key]) == true {
+            return true
+        }
+        return try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM item WHERE postKey = ?)", arguments: [key]) == true
     }
 
     /// The stored `sortDate` of `item`'s parent when it has one in this
     /// batch or in the store with the same booster identity (and, for boosts,
     /// within `maxChildPullBack` of `placedAt`); nil otherwise.
     mutating func parentSortDate(for item: Item, placedAt: Date, _ db: Database) throws -> Date? {
+        if let keyed = try keyedParentSortDate(for: item, placedAt: placedAt, db) {
+            return keyed
+        }
+        guard let selfParent = SelfThreadKey.parent(of: item) else { return nil }
+        if let key = item.replyToKey, try parentExists(key, db) { return nil }
+        if let inBatch = selfThreadRoots[selfParent] {
+            return inBatch
+        }
+        return try storedSelfThreadRoot(selfParent, for: item, db)
+    }
+
+    /// The stored `sortDate` of the self-thread root `key` names, for a
+    /// reply that names no parent this can find.
+    private func storedSelfThreadRoot(_ key: SelfThreadKey, for item: Item, _ db: Database) throws -> Date? {
+        let match = Self.boosterMatch(key.booster)
+        let candidates = try Row.fetchAll(db, SQLRequest<Row>(literal: """
+            SELECT p.sortDate, r.authorHandle
+            FROM item r
+            JOIN timelinePosition p ON p.mergeKey = r.mergeKey
+            LEFT JOIN item pi ON pi.id = p.itemID
+            WHERE r.sourceID = \(key.sourceID)
+              AND r.publishedAt = \(key.publishedAt)
+              AND r.kind = 'post'
+              AND r.replyToHandle IS NULL
+              AND r.replyToKey IS NULL
+              AND r.mergeKey != \(item.mergeKey)
+              AND \(match)
+            """))
+        var latest: Date?
+        for row in candidates {
+            let author: String? = row["authorHandle"]
+            guard Self.normalizedHandle(author) == key.author else { continue }
+            let date: Date = row["sortDate"]
+            latest = latest.map { max($0, date) } ?? date
+        }
+        return latest
+    }
+
+    private mutating func keyedParentSortDate(for item: Item, placedAt: Date, _ db: Database) throws -> Date? {
         let booster = Self.booster(of: item)
         let match = Self.boosterMatch(booster)
         func accept(_ date: Date?) -> Date? {
