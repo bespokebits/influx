@@ -4,7 +4,7 @@ import Testing
 
 /// A row's received time says why it shows (#415): a late one in the late
 /// colour, an undated repost in the ordinary one, and a tap on either
-/// explains it from what the device recorded.
+/// explains it, in a few short sentences, from what the device recorded.
 private extension Item {
     /// The item with its own place set, as a dated boost has.
     func dated(_ date: Date) -> Item {
@@ -52,17 +52,16 @@ private extension Item {
         try #require(try await store.rows().first { $0.body == body })
     }
 
-    @Test func aLatePostSaysWhenItCameAndWhereTheLineWas() async throws {
+    @Test func aLatePostSaysWhenItCameAndWhereItSits() async throws {
         let store = try await store(late: post("b", at: t0 + 1_200, fetched: t0 + 2_400))
         let b = try await row(store, "b")
         #expect(b.isLate && !b.hasUndatedBoost)
-        let explanation = try #require(ArrivalExplanation.make(b, facts: await store.arrivalFacts(for: b), time: time))
+        let explanation = try #require(ArrivalExplanation.make(b, facts: await store.arrivalFacts(for: b), device: "this Mac", time: time))
         #expect(explanation.title == "Why is this time yellow?")
-        #expect(explanation.paragraphs.first == "Written +1200. This device first got it at +2400.")
-        #expect(explanation.text.contains("It came from Social, in a check for new posts."))
-        #expect(explanation.text.contains("your last-read line in All was at +1800"))
-        #expect(explanation.text.contains("out of time order"))
-        #expect(explanation.paragraphs.last?.hasPrefix("The time after the arrow is yellow") == true)
+        #expect(explanation.paragraphs == [
+            "It arrived late: posted +1200, reached this Mac at +2400.",
+            "You had already read past that time, so it's placed just below where you were reading, where you won't miss it.",
+        ])
     }
 
     /// A rich feed's repost has no time of its own, so its row has no boost
@@ -77,9 +76,8 @@ private extension Item {
         #expect(r.placedByRepost && !r.isLate)
         let explanation = try #require(ArrivalExplanation.make(r, facts: await store.arrivalFacts(for: r), time: time))
         #expect(explanation.title == "Why this time?")
-        #expect(explanation.paragraphs[0] == "Written +1200. Boosted by Ben.")
-        #expect(explanation.paragraphs[1].hasPrefix("Followed posts is a Sammy feed. It didn't say when this post was reposted"))
-        #expect(explanation.paragraphs.last == "The time after the arrow isn't yellow: a repost coming in after its post is expected.")
+        #expect(explanation.paragraphs[0] == "Posted +1200 and reposted by Ben. The feed didn't say when, so this shows when the repost reached this device at +2400.")
+        #expect(!explanation.text.contains("late"))
     }
 
     /// A dated boost of the same post, from another service, dates the row.
@@ -107,8 +105,7 @@ private extension Item {
         #expect(b.receivedAt == t0 + 2_400 && b.isLate)
         let explanation = try #require(ArrivalExplanation.make(b, facts: await store.arrivalFacts(for: b), time: time))
         #expect(explanation.title == "Why is this time yellow?")
-        #expect(explanation.paragraphs[0].hasSuffix("This device first got the post itself at +2400, before the repost."))
-        #expect(explanation.text.contains("It came from Social"))
+        #expect(explanation.paragraphs[0] == "It arrived late: posted +1200, reached this device at +2400. Ben reposted it after.")
     }
 
     @Test func theRefreshLogNamesTheCheckBefore() async throws {
@@ -120,21 +117,47 @@ private extension Item {
         }
         await store.noteRefresh(RefreshEvent(at: t0 + 2_000, startedAt: t0 + 2_000, sourceID: "rich", direction: .newer, outcome: "fetched"))
         let b = try await row(store, "b")
-        let explanation = try #require(ArrivalExplanation.make(b, facts: await store.arrivalFacts(for: b), time: time))
-        #expect(explanation.text.contains("This device's check of that source before that ended at +1901 and didn't bring it. So the source first offered it to this device between +1901 and +2400."))
+        let explanation = try #require(ArrivalExplanation.make(b, facts: await store.arrivalFacts(for: b), device: "this Mac", time: time))
+        #expect(explanation.paragraphs[1] == "Social didn't have it yet when this Mac checked at +1901.")
     }
 
-    @Test func aRowWithNoHistorySaysSo() async throws {
+    private func check(_ start: Date, _ end: Date, _ outcome: String) -> RefreshEvent {
+        RefreshEvent(at: end, startedAt: start, sourceID: "social", direction: .newer, outcome: outcome)
+    }
+
+    private func why(_ row: TimelineRow, fetched: Date, _ refreshes: [RefreshEvent]) -> String? {
+        ArrivalExplanation.why(row, source: "Social", sourceID: "social", fetchedAt: fetched, refreshes: refreshes,
+                               device: "this Mac", time: time)
+    }
+
+    /// A long stretch with no check, as while the app isn't running, is
+    /// named; so are the checks that failed before the one that brought it.
+    @Test func aLongGapAndFailedChecksAreNamed() async throws {
+        let store = try await store(late: post("b", at: t0 + 1_200, fetched: t0 + 2_400))
+        let b = try await row(store, "b")
+        #expect(why(b, fetched: t0 + 2_400, [check(t0 + 99, t0 + 100, "fetched"), check(t0 + 2_300, t0 + 2_301, "failed")])
+            == "This Mac didn't check Social between +100 and +2300. That check failed, and the next one brought it at +2400.")
+        #expect(why(b, fetched: t0 + 2_400, [check(t0 + 99, t0 + 100, "fetched")])
+            == "This Mac didn't check Social between +100 and +2400.")
+        #expect(why(b, fetched: t0 + 1_500, [check(t0 + 1_099, t0 + 1_100, "fetched"), check(t0 + 1_150, t0 + 1_151, "failed"),
+                                             check(t0 + 1_300, t0 + 1_301, "failed")])
+            == "Checks of Social failed from +1150 until one brought it at +1500.")
+        // Checks on time that all worked say nothing beyond the times.
+        #expect(why(b, fetched: t0 + 1_500, [check(t0 + 1_099, t0 + 1_100, "fetched")]) == nil)
+        #expect(why(b, fetched: t0 + 1_500, []) == nil)
+    }
+
+    @Test func aRowWithNoHistoryStillSaysWhenItCame() async throws {
         let store = try await store(late: post("b", at: t0 + 1_200, fetched: t0 + 2_400))
         let b = try await row(store, "b")
         var facts = await store.arrivalFacts(for: b)
         facts.history?.events = []
         let explanation = try #require(ArrivalExplanation.make(b, facts: facts, time: time))
-        #expect(explanation.text.contains("This device has no record of how it placed this post"))
+        #expect(explanation.paragraphs == ["It arrived late: posted +1200, reached this device at +2400."])
         // A copy that joined later is recorded, but the placing still isn't.
         facts.history?.events = [RowEvent(mergeKey: b.mergeKey, at: t0 + 2_600, kind: .joined, sortDate: b.sortDate)]
         let joined = try #require(ArrivalExplanation.make(b, facts: facts, time: time))
-        #expect(joined.text.contains("This device has no record of how it placed this post"))
+        #expect(joined.paragraphs == explanation.paragraphs)
     }
 
     private func position(_ key: String, sortDate: Date, placedAt: Date) throws -> FetchedSyncRecord {
@@ -159,9 +182,8 @@ private extension Item {
         #expect(b.fetchedAt == t0 + 9_000 && b.arrivedElsewhereAt == t0 + 2_000)
         #expect(b.receivedAt == t0 + 2_000 && b.isLate)
         let explanation = try #require(ArrivalExplanation.make(b, facts: await store.arrivalFacts(for: b), time: time))
-        #expect(explanation.paragraphs[0].hasPrefix("Written +1200. Another of your devices first got it at +2000"))
-        #expect(explanation.paragraphs[0].contains("This device first got it at +9000."))
-        #expect(explanation.text.contains("this device used that place, from iCloud"))
+        #expect(explanation.paragraphs[0] == "It arrived late: posted +1200, reached another of your devices at +2000, the time all of them show.")
+        #expect(explanation.text.contains("Another of your devices placed it first, so it's in the same spot here."))
     }
 
     /// The same when the other device's position comes after this device
@@ -219,7 +241,7 @@ private extension Item {
         #expect(b.arrivedElsewhereAt == nil)
         #expect(b.receivedAt == t0 + 2_400 && b.isLate)
         let explanation = try #require(ArrivalExplanation.make(b, facts: await store.arrivalFacts(for: b), time: time))
-        #expect(explanation.paragraphs.first == "Written +1200. This device first got it at +2400.")
+        #expect(explanation.paragraphs.first == "It arrived late: posted +1200, reached this device at +2400.")
     }
 
     /// Every row that shows a received time can explain it; no other row
@@ -235,7 +257,7 @@ private extension Item {
                 #expect(explanation == nil)
             } else {
                 let explanation = try #require(explanation)
-                #expect(explanation.paragraphs.count >= 3 && explanation.paragraphs.allSatisfy { !$0.isEmpty })
+                #expect(!explanation.paragraphs.isEmpty && explanation.paragraphs.allSatisfy { !$0.isEmpty })
             }
         }
     }

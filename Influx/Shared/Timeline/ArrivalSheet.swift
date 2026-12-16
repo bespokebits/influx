@@ -1,7 +1,6 @@
-// What a tap on a row's received time opens (#415): in plain sentences,
-// what this device knows about why the row shows that time and, in the
-// late colour, why it is late. Row Details, with every record behind it,
-// is one step further on.
+// What a tap on a row's received time opens (#415): in a few short plain
+// sentences, when the row got here and why it sits where it does. Row
+// Details, with every record behind it, is one step further on.
 import SwiftUI
 import InfluxKit
 
@@ -51,9 +50,19 @@ struct ArrivalSheet: View {
         #endif
     }
 
-    /// The explanation, times written as the row writes them, with their day.
+    /// The explanation, naming this device, with each time as the row
+    /// writes it and its day only when that isn't today.
     nonisolated static func explanation(of row: TimelineRow, in store: InfluxStore) async -> ArrivalExplanation? {
         let facts = await store.arrivalFacts(for: row)
-        return ArrivalExplanation.make(row, facts: facts) { $0.formatted(.dateTime.weekday(.abbreviated).hour().minute()) }
+        #if os(macOS)
+        let device = "this Mac"
+        #else
+        let device = "this iPhone"
+        #endif
+        return ArrivalExplanation.make(row, facts: facts, device: device) { date in
+            Calendar.current.isDateInToday(date)
+                ? date.formatted(date: .omitted, time: .shortened)
+                : date.formatted(.dateTime.weekday(.abbreviated).hour().minute())
+        }
     }
 }
