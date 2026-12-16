@@ -228,11 +228,22 @@ final class AppModel {
 
     /// Field performance reports (ADR 0034), from a TestFlight install's
     /// own timeline only: never a sample, perf or stand-in store's. A
-    /// confirmed test install may also share its diagnostics (ADR 0044).
+    /// confirmed test install may also share its diagnostics (ADR 0044),
+    /// and notes an earlier run's crashes and freezes (ADR 0056).
     func startFieldPerformance() {
         guard !isSample else { return }
         let store = store
-        FieldPerformance.start(onTestInstall: { DiagnosticsSharing.shared.start(store: store) })
+        #if os(macOS)
+        CleanQuit.begin(store: store)
+        #endif
+        FieldPerformance.start(onTestInstall: { DiagnosticsSharing.shared.start(store: store) }, onDiagnosis: { diagnoses in
+            // Dated now, naming when it happened: a line dated then could
+            // be too old for the diagnostics upload (ADR 0044).
+            for diagnosis in diagnoses {
+                let line = CrashAndFreezeReports.journalLine(for: diagnosis)
+                Task { await store.noteInJournal(.app, line) }
+            }
+        })
     }
 
     private init(store: InfluxStore, addSampleRows: (@MainActor () async -> Void)?, storeError: (any Error)? = nil,

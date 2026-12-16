@@ -26,10 +26,14 @@ enum FieldPerformance {
     /// Store confirms a test install, not an App Store one. Reports not sent before are
     /// tried again then too. Sample, perf and test-host runs call nothing.
     /// `onTestInstall` runs once the App Store has confirmed a test install.
-    static func start(onTestInstall: @escaping @MainActor @Sendable () -> Void = {}) {
+    /// `onDiagnosis` gets an earlier run's crashes and freezes, once their
+    /// reports are kept on the device (ADR 0056).
+    static func start(onTestInstall: @escaping @MainActor @Sendable () -> Void = {},
+                      onDiagnosis: @escaping @MainActor @Sendable ([CrashAndFreezeReports.Diagnosis]) -> Void = { _ in }) {
         guard !started, reports(bundleID: Bundle.main.bundleIdentifier),
               let start = InfluxMetricsFramework.start, let file = try? supportFile("PerformanceReports.json"),
-              let tallyFile = try? supportFile("SammyMediaTally.json") else { return }
+              let tallyFile = try? supportFile("SammyMediaTally.json"),
+              let crashReports = try? supportFile("Crash and Freeze Reports") else { return }
         started = true
         let build = Bundle.main.infoDictionary?["CFBundleVersion"] as? String ?? ""
         let reporter = PerformanceReporter(attestation: .app, file: file)
@@ -49,6 +53,12 @@ enum FieldPerformance {
                 reports[newest].sammyMedia = SammyMediaTally.shared.take()
             }
             Task { await reporter.deliver(reports) }
+        }, { data in
+            let diagnoses = (try? JSONDecoder().decode([CrashAndFreezeReports.Diagnosis].self, from: data as Data)) ?? []
+            guard !diagnoses.isEmpty else { return }
+            // Kept here only; the journal gets a line for each.
+            try? CrashAndFreezeReports.save(diagnoses, in: crashReports)
+            Task { @MainActor in onDiagnosis(diagnoses) }
         })
     }
 
@@ -64,7 +74,7 @@ enum FieldPerformance {
 private enum InfluxMetricsFramework {
     typealias Ready = @Sendable @convention(block) () -> Void
     typealias Deliver = @Sendable @convention(block) (NSData) -> Void
-    typealias Start = @convention(c) (@escaping Ready, @escaping Deliver) -> Void
+    typealias Start = @convention(c) (@escaping Ready, @escaping Deliver, @escaping Deliver) -> Void
 
     static var start: Start? {
         EmbeddedFramework.symbol("influx_metrics_start", in: "InfluxMetrics").map { unsafeBitCast($0, to: Start.self) }

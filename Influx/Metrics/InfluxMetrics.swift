@@ -18,7 +18,8 @@ import StoreKit
 /// development-signed) and MetricKit will deliver to it.
 public typealias Ready = @Sendable @convention(block) () -> Void
 /// Hands the app one MetricKit delivery's figures, as a JSON array of
-/// `PerformanceReport.Measured`.
+/// `PerformanceReport.Measured`, or its crashes and freezes, as a JSON array
+/// of `CrashAndFreezeReports.Diagnosis` (ADR 0056).
 public typealias Deliver = @Sendable @convention(block) (NSData) -> Void
 
 private let log = Logger(subsystem: "dev.bespokebits.influx", category: "Metrics")
@@ -34,10 +35,10 @@ private let current = OSAllocatedUnfairLock<Subscriber?>(initialState: nil)
 /// (influx-dev#293, ADR 0034). Returns at once; the check runs in the
 /// background. Calling it again does nothing.
 @_cdecl("influx_metrics_start")
-public func influx_metrics_start(_ ready: @escaping Ready, _ deliver: @escaping Deliver) {
+public func influx_metrics_start(_ ready: @escaping Ready, _ deliver: @escaping Deliver, _ diagnose: @escaping Deliver) {
     Task.detached(priority: .utility) {
         guard await isTestBuild() else { return }
-        let subscriber = Subscriber(deliver: deliver)
+        let subscriber = Subscriber(deliver: deliver, diagnose: diagnose)
         let added = current.withLock { current in
             guard current == nil else { return false }
             current = subscriber
@@ -66,9 +67,11 @@ private func isTestBuild() async -> Bool {
 
 private final class Subscriber: NSObject, MXMetricManagerSubscriber, Sendable {
     let deliver: Deliver
+    let diagnose: Deliver
 
-    init(deliver: @escaping Deliver) {
+    init(deliver: @escaping Deliver, diagnose: @escaping Deliver) {
         self.deliver = deliver
+        self.diagnose = diagnose
     }
 
     func didReceive(_ payloads: [MXMetricPayload]) {
@@ -79,6 +82,54 @@ private final class Subscriber: NSObject, MXMetricManagerSubscriber, Sendable {
         let kept = payloads.filter { !$0.includesMultipleApplicationVersions }
         guard !kept.isEmpty, let json = try? JSONEncoder().encode(kept.map(Measured.init)) else { return }
         deliver(json as NSData)
+    }
+
+    /// An earlier run's crashes and freezes, which MetricKit hands over at
+    /// the next launch (ADR 0056).
+    func didReceive(_ payloads: [MXDiagnosticPayload]) {
+        let found = payloads.flatMap(Diagnosed.all(in:))
+        guard !found.isEmpty, let json = try? JSONEncoder().encode(found) else { return }
+        diagnose(json as NSData)
+    }
+}
+
+/// InfluxKit's `CrashAndFreezeReports.Diagnosis`, field for field.
+private struct Diagnosed: Encodable {
+    var kind: String
+    var at: Double
+    var build: String
+    var exceptionType: Int?
+    var signal: Int?
+    var terminationReason: String?
+    var seconds: Double?
+    var report: String
+
+    static func all(in payload: MXDiagnosticPayload) -> [Diagnosed] {
+        let at = payload.timeStampEnd.timeIntervalSince1970
+        let crashes: [MXCrashDiagnostic] = payload.crashDiagnostics ?? []
+        let hangs: [MXHangDiagnostic] = payload.hangDiagnostics ?? []
+        return crashes.map { crash in
+            // Typed as optionals, whichever way the SDK has them.
+            let type: NSNumber? = crash.exceptionType
+            let signal: NSNumber? = crash.signal
+            let reason: String? = crash.terminationReason
+            return Diagnosed(kind: "crash", at: at, build: build(of: crash), exceptionType: type?.intValue,
+                             signal: signal?.intValue, terminationReason: reason, seconds: nil, report: text(of: crash))
+        } + hangs.map { hang in
+            let length: Measurement<UnitDuration>? = hang.hangDuration
+            return Diagnosed(kind: "freeze", at: at, build: build(of: hang), exceptionType: nil, signal: nil,
+                             terminationReason: nil, seconds: length?.converted(to: .seconds).value, report: text(of: hang))
+        }
+    }
+
+    static func build(of diagnostic: MXDiagnostic) -> String {
+        let meta: MXMetaData? = diagnostic.metaData
+        return meta?.applicationBuildVersion ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "")
+    }
+
+    /// MetricKit's own JSON for it, with its call stacks.
+    static func text(of diagnostic: MXDiagnostic) -> String {
+        String(decoding: diagnostic.jsonRepresentation(), as: UTF8.self)
     }
 }
 

@@ -13,6 +13,12 @@ final class TerminationDelegate: NSObject, NSApplicationDelegate {
         prepareToQuit(within: .seconds(2)) { sender.reply(toApplicationShouldTerminate: true) }
     }
 
+    /// An ordinary quit, so the next launch doesn't take this run for one
+    /// that crashed or was force quit (ADR 0056).
+    func applicationWillTerminate(_ notification: Notification) {
+        CleanQuit.end()
+    }
+
     func prepareToQuit(within limit: Duration, reply: @escaping () -> Void) -> NSApplication.TerminateReply {
         guard let putAway else { return .terminateNow }
         guard !pending else { return .terminateLater }
