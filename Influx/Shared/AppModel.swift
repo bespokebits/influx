@@ -102,6 +102,7 @@ final class AppModel {
         // The places Influx Sync carries are read on each showing too, and
         // waited for after iCloud's read, within the screen's own limit.
         if let syncService {
+            gate.holdPostPages = { [store] in store.holdPostPages(until: $0) }
             gate.setPlacesRead { [weak syncService] in await syncService?.syncPlaces(within: .seconds(10)) }
         }
         // A place from another device stuck among this device's newest

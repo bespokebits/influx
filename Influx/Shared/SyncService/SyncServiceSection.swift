@@ -17,9 +17,9 @@ struct SyncServiceSection: View {
     static let about = "Influx already syncs through iCloud without it. Influx Cloud fetches your RSS feeds once for all your devices, so they don’t each fetch every feed themselves."
     static let switchTitle = "Read feeds through Influx Cloud"
     static let everyDevice = "iCloud Keychain signs in your other devices automatically."
-    static let sees = "Influx Cloud sees the feeds you follow and when your devices ask for them. It also carries your place in each timeline from device to device, sealed with a key in your iCloud Keychain, so it can’t see what you read or where you are."
+    static let sees = "Influx Cloud sees the feeds you follow and when your devices ask for them. Your reading place, recent post positions and the rows you passed are encrypted with a key in your iCloud Keychain. Influx Cloud can’t read them. Social posts and sign-ins stay on your devices."
     static let deleteTitle = "Delete your Influx Cloud data?"
-    static let deleteMessage = "Influx Cloud deletes your feed list and your sealed places, and signs out every device. Your feeds stay on your devices. You sign in with Apple once more to confirm that it’s you."
+    static let deleteMessage = "Influx Cloud deletes your feed list, sealed places and encrypted timeline history, and signs out every device. Your feeds stay on your devices. You sign in with Apple once more to confirm that it’s you."
     static let appleFailedTitle = "Sign in with Apple didn’t finish"
     static let appleFailedMessage = "You can still delete your data. Influx then stays in the Sign in with Apple list of your Apple Account until you remove it there, in your Apple Account settings."
 

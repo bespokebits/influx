@@ -430,3 +430,80 @@ private struct Pair {
         #expect(SyncServiceEventStream.reads(name: "something.else", data: "{}").isEmpty)
     }
 }
+
+@Suite struct TimelineHistoryTests {
+    @Test func boundedBatchesFitAndKeepTheNewestPosts() throws {
+        let entries = (0..<80).map { index in
+            TimelineHistory.Entry(key: "https://example.com/" + String(index), position: simStart,
+                                  first: simStart + Double(index), passed: ["a", "b"])
+        }
+        let packed = try TimelineHistory.packed(entries)
+        #expect(packed.entries.count < entries.count)
+        #expect(packed.entries.first == entries.last)
+        let record = SyncRecord(type: .timelinePosition, key: "history/1/255", payload: packed.payload)
+        let envelope = try SyncServicePlaceSeal.seal(record, key: .test(), cipher: .fake())
+        #expect(envelope.sealed.count <= SyncServiceContract.PlaceLimit.sealedBytes)
+    }
+
+    @Test func twoOfflineWritesToTheSameBucketConvergeAndExpire() async throws {
+        let store = try InfluxStore.inMemory()
+        try await store.startSyncServiceCarrier(server: "example", readerID: "one", keyID: "k")
+        let key = TimelineHistory.bucket("Alpha")
+        let other = try #require((0..<5000).map(String.init).first { TimelineHistory.bucket($0) == key })
+        let early = TimelineHistory.Entry(key: "Alpha", position: simStart, first: simStart, passed: ["all"])
+        let second = TimelineHistory.Entry(key: other, position: simStart, first: simStart, passed: [])
+        let late = TimelineHistory.Entry(key: "Alpha", position: simStart + 10, first: simStart + 10, passed: ["list"])
+        try await store.writer.write { db in try TimelineHistory.record([late, second], db) }
+        let old = try #require(try await store.syncServiceOutgoing().saving.first)
+        let record = SyncRecord(type: .timelinePosition, key: key, payload: try TimelineHistory.packed([early]).payload)
+        let incoming = FetchedSyncRecord(record: record, systemFields: Data("tag".utf8))
+        _ = try await store.applySyncServiceAnswer(saved: [], deleted: [], unknown: [], conflicts: [incoming], at: simStart + 20)
+        let save = try #require(try await store.syncServiceOutgoing().saving.first)
+        #expect(save.version != old.version)
+        #expect(save.systemFields == incoming.systemFields)
+        let held = try JSONDecoder().decode([TimelineHistory.Entry].self, from: save.record.payload)
+        #expect(held.contains(second))
+        #expect(held.first { $0.key == "Alpha" }?.position == simStart)
+        #expect(held.first { $0.key == "Alpha" }?.passed == ["all", "list"])
+        _ = try await store.prune(now: simStart + InfluxStore.postRetention + 100)
+        let cleared = try #require(try await store.syncServiceOutgoing().saving.first)
+        #expect(cleared.record.payload == Data("[]".utf8))
+        try await store.stopSyncServiceCarrier()
+        let after = try await store.writer.read { try TimelineHistory.load(key, $0) }
+        #expect(after.isEmpty)
+    }
+}
+
+extension TimelineHistoryTests {
+    @Test func pagedHandoffRetainsEvidenceReceivedBeforeTheMarker() async throws {
+        let cloud = FakePlaceServer()
+        let mac = try InfluxStore.inMemory()
+        let phone = try InfluxStore.inMemory()
+        let source = Source(id: "home", kind: .blueskyFollowing, title: "Following", colorIndex: 1)
+        for store in [mac, phone] { try await store.save(sources: [source]) }
+        let sender = SyncServicePlaces(store: mac, client: cloud.client(FakeSyncSessions()), keys: .test())
+        let receiver = SyncServicePlaces(store: phone, client: cloud.client(FakeSyncSessions()), keys: .test())
+        try await sender.sync()
+        let start = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) - 2000)
+        let posts = (0..<1000).map { offset in
+            let key = "row-\(offset)"
+            return Item(sourceID: source.id, remoteID: key, kind: .post, mergeKey: key, authorName: "Author",
+                        authorHandle: "", body: "private body", publishedAt: start + Double(offset), fetchedAt: start + 1000)
+        }
+        try await mac.insert(posts)
+        try await phone.insert([posts[1]])
+        _ = try await mac.moveLastReadMarker(viewID: SavedView.allID, to: (posts[999].publishedAt, posts[999].mergeKey),
+                                              passedPosts: [posts[1].mergeKey])
+        try await sender.sync()
+        #expect(cloud.held.count > SyncServiceContract.PlaceLimit.page)
+        #expect(cloud.held.count <= 257)
+        try await receiver.sync()
+        #expect(try await phone.lastReadMarker(viewID: SavedView.allID)?.mergeKey == posts[1].mergeKey)
+        let writes = cloud.puts
+        try await receiver.sync()
+        try await sender.sync()
+        #expect(cloud.puts == writes)
+        try await phone.insert([posts[999]])
+        #expect(try await phone.lastReadMarker(viewID: SavedView.allID)?.mergeKey == posts[999].mergeKey)
+    }
+}

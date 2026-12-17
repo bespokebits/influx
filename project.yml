@@ -131,11 +131,9 @@ settings:
     #
     # - the same iCloud container, so feeds, saved views and the reading
     #   place sync between the two apps as they do between two devices;
-    # - the production app's keychain group as its first, so Mastodon and
-    #   Sammy sign-ins, whose tokens never rotate, are found there, and one
-    #   made here goes there. Its Bluesky sign-ins sit there too, but under
-    #   INFLUX_OWN_CREDENTIAL_SERVICE, where the production app never looks:
-    #   two apps spending one Bluesky session end it for both (ADR 0017).
+    # - the production app's keychain group for Sammy. Preview keeps
+    #   Mastodon and Bluesky sign-ins local to this device in its own
+    #   INFLUX_OWN_CREDENTIAL_SERVICE (ADR 0057).
     Preview:
       INFLUX_BUNDLE_IDENTIFIER: dev.bespokebits.influx.preview
       INFLUX_PRODUCT_NAME: "Influx Preview"

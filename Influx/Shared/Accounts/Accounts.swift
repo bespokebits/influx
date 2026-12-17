@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Synchronization
 import InfluxKit
 
 /// Signed-in Bluesky, Mastodon and Sammy accounts, their sources, and the
@@ -56,6 +57,7 @@ final class Accounts {
 
     @ObservationIgnored private let store: InfluxStore
     @ObservationIgnored private let credentials: any CredentialStore
+    @ObservationIgnored private let socialHTTP: ActiveSocialHTTP
     @ObservationIgnored private let mastodon: MastodonSignIn
     @ObservationIgnored private let bluesky: BlueskyOAuth
     /// One connector per Bluesky account for the app's lifetime, so two
@@ -127,11 +129,7 @@ final class Accounts {
         let injected = credentials != nil
         names = isSample ? nil : AccountNames()
         #if canImport(Security)
-        // Sign-ins sync through iCloud Keychain in the builds that sync
-        //, so dev and test runs never touch the reader's.
-        // Mastodon and Sammy sign-ins sync: their tokens never rotate
-        // (ADR 0023). Bluesky refresh tokens do, and two devices sharing one
-        // would end it for both, so each device signs those in itself.
+        // Only the inbox service shares credentials between devices.
         let credentials = credentials ?? (isSample ? InMemoryCredentialStore() : Self.keychain())
         #else
         let credentials = credentials ?? InMemoryCredentialStore()
@@ -139,12 +137,14 @@ final class Accounts {
         self.credentials = credentials
         streamTransport = isSample || injected ? nil : WebSocketStreamTransport()
         eventTransport = isSample || injected ? nil : EventStreamSessionTransport()
-        mastodon = MastodonSignIn(crypto: .system, credentials: credentials)
+        let socialHTTP = ActiveSocialHTTP()
+        self.socialHTTP = socialHTTP
+        mastodon = MastodonSignIn(http: socialHTTP, crypto: .system, credentials: credentials)
         sammy = SammySignIn(crypto: .system, credentials: credentials)
         // Both Bluesky clients ask the signing service as an attested
         // install (ADR 0033). Sample runs and tests never sign in for real.
         let attestation = isSample || injected ? nil : CallerAttestation.app
-        var bluesky = BlueskyOAuth.influx(http: URLSession.shared, crypto: .system, attestation: attestation)
+        var bluesky = BlueskyOAuth.influx(http: socialHTTP, crypto: .system, attestation: attestation)
         // A refresh token is only spent while iOS won't stop the app
         // before the answer is stored (influx-dev #372).
         if !isSample, !injected { bluesky.refreshConditions = .app(store: store) }
@@ -180,7 +180,7 @@ final class Accounts {
             return await refresh(onlyDue: true)
         }
         var work: [(connector: any Connector, sources: [Source])] = []
-        for account in accounts where account.isSignedIn {
+        for account in accounts where account.isSignedIn && canRefresh(account) {
             let due = timer.begin(account.sources)
             guard !due.isEmpty else { continue }
             guard let connector = await connectorOffMain(for: account) else {
@@ -209,7 +209,11 @@ final class Accounts {
     }
 
     private var signedInSources: [Source] {
-        accounts.filter(\.isSignedIn).flatMap(\.sources)
+        accounts.filter { $0.isSignedIn && canRefresh($0) }.flatMap(\.sources)
+    }
+
+    private func canRefresh(_ account: Account) -> Bool {
+        account.service == .sammy || timer.onScreen
     }
 
     /// Fetches every signed-in account's sources once. A call that arrives
@@ -243,7 +247,7 @@ final class Accounts {
             // as it is on their other devices.
             let place = try? await store.earliestLastReadDate()
             var renamed = false
-            for account in accounts where account.isSignedIn {
+            for account in accounts where account.isSignedIn && canRefresh(account) {
                 guard let connector = connector(for: account) else { continue }
                 // A Sammy feed's name can change on the server, and only
                 // its feed list says so: read beside the fetches, so it
@@ -280,8 +284,8 @@ final class Accounts {
     /// sources due between passes ask every minute.
     private func connectorOffMain(for account: Account) async -> (any Connector)? {
         guard account.service == .mastodon else { return connector(for: account) }
-        let mastodon = mastodon, id = account.id
-        return await Task.detached { (try? mastodon.stored(id)).map { MastodonConnector(session: $0) } }.value
+        let mastodon = mastodon, id = account.id, http = socialHTTP
+        return await Task.detached { (try? mastodon.stored(id)).map { MastodonConnector(session: $0, http: http) } }.value
     }
 
     // MARK: Streaming
@@ -289,6 +293,8 @@ final class Accounts {
     /// Says whether the reader can see the app: the poll cadence follows,
     /// and Mastodon home timelines stream only while it is so.
     func setOnScreen(_ onScreen: Bool) {
+        socialHTTP.setActive(onScreen)
+        if onScreen && !timer.onScreen { nextPassAt = .distantPast }
         timer.setOnScreen(onScreen)
         if onScreen {
             withoutStream.removeAll()
@@ -325,7 +331,7 @@ final class Accounts {
 
     private func openStream(accountID: String, home: Source, opening: Int) -> Task<Void, Never> {
         guard let transport = streamTransport else { return Task {} }
-        let mastodon = mastodon, store = store
+        let mastodon = mastodon, store = store, http = socialHTTP
         return Task { [weak self] in
             // A keychain read, off the main actor.
             let session = await Task.detached { try? mastodon.stored(accountID) }.value
@@ -333,7 +339,7 @@ final class Accounts {
                 self?.streamEnded(accountID, home: home, opening: opening, .cancelled)
                 return
             }
-            let connector = MastodonConnector(session: session)
+            let connector = MastodonConnector(session: session, http: http)
             let hooks = MastodonHomeStream.Hooks(
                 closeGap: { [weak self] in await self?.closeGap(of: home, with: connector) ?? false },
                 live: { [weak self] live in await self?.streamIsLive(accountID, home: home, opening: opening, live) },
@@ -870,10 +876,9 @@ final class Accounts {
     /// Sammy's `<subject>@<host>`.
     nonisolated static func isMastodonID(_ id: String) -> Bool { id.hasPrefix("@") }
 
-    /// Whether the account's sign-in goes in iCloud Keychain: Mastodon's
-    /// and Sammy's, whose tokens never rotate, but not Bluesky's (ADR 0017).
+    /// Mastodon and Bluesky each have a local session per device.
     nonisolated static func syncsCredentials(_ id: String) -> Bool {
-        isMastodonID(id) || (!id.hasPrefix("did:") && id.contains("@"))
+        !isMastodonID(id) && !id.hasPrefix("did:") && id.contains("@")
     }
 
     // MARK: Accounts
@@ -938,7 +943,7 @@ final class Accounts {
     private func connector(for account: Account) -> (any Connector)? {
         switch account.service {
         case .mastodon:
-            (try? mastodon.stored(account.id)).map { MastodonConnector(session: $0) }
+            (try? mastodon.stored(account.id)).map { MastodonConnector(session: $0, http: socialHTTP) }
         case .bluesky:
             blueskyConnector(for: account.id)
         case .sammy:
@@ -1205,5 +1210,37 @@ struct AccountNames {
         let before = all
         all.merge(names) { $1 }
         if all != before { defaults.set(all, forKey: Self.key) }
+    }
+}
+
+/// Check each request, including the next page of a gap fill started
+/// while visible. Let an in-flight token exchange finish storing its reply.
+final class ActiveSocialHTTP: HTTPClient {
+    private let active = Mutex(false)
+
+    func setActive(_ value: Bool) { active.withLock { $0 = value } }
+
+    private func requireActive() throws {
+        guard active.withLock({ $0 }) else { throw FetchPutOff() }
+    }
+
+    func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        try requireActive()
+        return try await URLSession.shared.send(request)
+    }
+
+    func send(_ request: URLRequest, upTo limit: Int, at address: [UInt8]) async throws -> (Data, HTTPURLResponse) {
+        try requireActive()
+        return try await URLSession.shared.send(request, upTo: limit, at: address)
+    }
+
+    func sendRefusingRedirects(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        try requireActive()
+        return try await URLSession.shared.sendRefusingRedirects(request)
+    }
+
+    func send(_ request: URLRequest, followingRedirectsOnlyTo allowed: @escaping @Sendable (URL) -> Bool) async throws -> (Data, HTTPURLResponse) {
+        try requireActive()
+        return try await URLSession.shared.send(request, followingRedirectsOnlyTo: allowed)
     }
 }

@@ -473,3 +473,150 @@ import Testing
         screen.close()
     }
 }
+
+extension LateArrivals {
+    @Test(arguments: [false, true])
+    func alphaKeepsItsPlaceAndOnlyBetaIsLate(refreshFirst: Bool) async throws {
+        let cloud = FakePlaceServer()
+        let mac = try await timeline()
+        let phone = try await timeline()
+        let send = SyncServicePlaces(store: mac, client: cloud.client(FakeSyncSessions()), keys: .test())
+        let receive = SyncServicePlaces(store: phone, client: cloud.client(FakeSyncSessions()), keys: .test())
+        try await send.sync()
+        try await receive.sync()
+        let first = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) - 10_000)
+        let later = first + 9_060
+        let alpha = item("social", "Alpha", at: first, fetched: first)
+        let end = item("social", "end", at: first + 300, fetched: first + 300)
+        try await refresh(mac, "social", [alpha, end], at: first + 300)
+        _ = try await mac.moveLastReadMarker(viewID: SavedView.allID, to: (first + 300, end.mergeKey),
+                                             at: first + 301, passedPosts: [alpha.mergeKey, end.mergeKey])
+        try await send.sync()
+        // The phone has the anchor, and has already reached it.
+        try await refresh(phone, "social", [end], at: first + 301)
+        try await read(phone, to: "end")
+        if !refreshFirst { try await receive.sync() }
+        try await refresh(phone, "social", [
+            item("social", "Alpha", at: first, fetched: later),
+            item("social", "Beta", at: first, fetched: later),
+        ], at: later)
+        try await receive.sync()
+        try await send.sync()
+        let known = try await row(phone, "Alpha")
+        let unseen = try await row(phone, "Beta")
+        #expect(known.sortDate == first)
+        #expect(known.firstArrivedAt == first)
+        #expect(known.receivedAt == nil)
+        #expect(unseen.sortDate > end.publishedAt)
+        #expect(unseen.receivedAt == later)
+        let marker = try #require(try await phone.lastReadMarker(viewID: SavedView.allID))
+        let rows = try await phone.rows(inView: SavedView.allID)
+        let next = try #require(ReadingPosition.firstRow(after: marker, in: rows))
+        #expect(rows[next...].map(\.body) == ["Beta"])
+        #expect(cloud.bodies.allSatisfy { !String(decoding: $0, as: UTF8.self).contains("Alpha") })
+        for (id, data) in cloud.held {
+            let record = try SyncServicePlaceSeal.open(data, id: id, key: .test(), cipher: .fake())
+            #expect(!String(decoding: record.payload, as: UTF8.self).contains("authorName"))
+        }
+    }
+
+    @Test func passedPostsSupplyAPartialMarkerWithoutTheAnchor() async throws {
+        let cloud = FakePlaceServer()
+        let mac = try await timeline()
+        let phone = try await timeline()
+        let send = SyncServicePlaces(store: mac, client: cloud.client(FakeSyncSessions()), keys: .test())
+        let receive = SyncServicePlaces(store: phone, client: cloud.client(FakeSyncSessions()), keys: .test())
+        try await send.sync()
+        let now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970))
+        let b = item("social", "passed", at: now - 5, fetched: now - 5)
+        try await refresh(phone, "social", [b], at: now)
+        try await refresh(mac, "social", [b, item("social", "anchor", at: now, fetched: now)], at: now)
+        _ = try await mac.moveLastReadMarker(viewID: SavedView.allID, to: (now, "social/anchor"), passedPosts: ["social/passed"])
+        try await send.sync()
+        try await receive.sync()
+        #expect(try await phone.lastReadMarker(viewID: SavedView.allID)?.mergeKey == "social/passed")
+        #expect(try await phone.lastReadMarker(viewID: "friends") == nil)
+        try await refresh(phone, "social", [item("social", "anchor", at: now, fetched: now + 3600)], at: now + 3600)
+        #expect(try await phone.lastReadMarker(viewID: SavedView.allID)?.mergeKey == "social/anchor")
+    }
+}
+
+extension LateArrivals {
+    @Test func handoffCommitsBeforeACatchUpPageContainingTheMissingAnchor() async throws {
+        let server = FakePlaceServer()
+        let mac = try await timeline()
+        let phone = try await timeline()
+        let sender = SyncServicePlaces(store: mac, client: server.client(FakeSyncSessions()), keys: .test())
+        let reader = SyncServicePlaces(store: phone, client: server.client(FakeSyncSessions()), keys: .test())
+        try await sender.sync()
+        let first = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) - 10_000)
+        let later = first + 9_060
+        let anchor = item("social", "anchor", at: first + 300, fetched: first + 300)
+        try await refresh(mac, "social", [item("social", "Alpha", at: first, fetched: first), anchor], at: first + 300)
+        try await read(mac, to: "anchor")
+        try await sender.sync()
+        let (signal, release) = AsyncStream.makeStream(of: Void.self)
+        let read = Task {
+            for await _ in signal { break }
+            try? await reader.sync()
+        }
+        phone.holdPostPages(until: read)
+        let page = FetchedPage(items: [
+            item("social", "Alpha", at: first, fetched: later),
+            item("social", "Beta", at: first, fetched: later),
+            item("social", "anchor", at: first + 300, fetched: later)
+        ], newer: nil, older: nil)
+        let state = try await phone.fetchState(sourceID: "social")
+        let request = FetchRequest(direction: .newer, cursor: state?.newerCursor, notBefore: t0, now: later)
+        let arrival = Task { try await phone.record(page, for: request, sourceID: "social") }
+        release.finish()
+        #expect(try await arrival.value == 3)
+        let alpha = try await row(phone, "Alpha")
+        let beta = try await row(phone, "Beta")
+        #expect(alpha.receivedAt == nil)
+        #expect(alpha.sortDate == first)
+        #expect(beta.sortDate > anchor.publishedAt)
+        #expect(beta.receivedAt == later)
+        #expect(try await phone.lastReadMarker(viewID: SavedView.allID)?.mergeKey == anchor.mergeKey)
+    }
+}
+
+extension LateArrivals {
+    @Test func earlierPositionFromBeforeCloudCorrectsTheOtherDevice() async throws {
+        let cloud = FakePlaceServer()
+        let mac = try await timeline()
+        let phone = try await timeline()
+        let first = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) - 10_000)
+        let later = first + 9_060
+        let alpha = item("social", "Alpha", at: first, fetched: first)
+        let end = item("social", "end", at: first + 300, fetched: first + 300)
+        // The Mac already holds the original position when it enables sync.
+        try await refresh(mac, "social", [alpha, end], at: first + 300)
+        try await refresh(phone, "social", [end], at: first + 300)
+        try await read(phone, to: "end")
+        let sender = SyncServicePlaces(store: phone, client: cloud.client(FakeSyncSessions()), keys: .test())
+        let receiver = SyncServicePlaces(store: mac, client: cloud.client(FakeSyncSessions()), keys: .test())
+        try await sender.sync()
+        try await refresh(phone, "social", [item("social", "Alpha", at: first, fetched: later)], at: later)
+        let late = try await row(phone, "Alpha")
+        #expect(late.sortDate > end.publishedAt)
+        _ = try await phone.moveLastReadMarker(viewID: SavedView.allID, to: (late.sortDate, late.mergeKey),
+                                               passedPosts: [alpha.mergeKey])
+        try await sender.sync()
+        try await receiver.sync()
+        try await sender.sync()
+        let corrected = try await row(phone, "Alpha")
+        #expect(corrected.sortDate == first)
+        #expect(corrected.firstArrivedAt == first)
+        #expect(corrected.receivedAt == nil)
+        let saved = try await phone.writer.read { db in
+            try TimelineHistory.load(TimelineHistory.bucket(alpha.mergeKey), db).first { $0.key == alpha.mergeKey }
+        }
+        #expect(saved?.position == first)
+        #expect(saved?.passed == [SavedView.allID])
+        let writes = cloud.puts
+        try await receiver.sync()
+        try await sender.sync()
+        #expect(cloud.puts == writes)
+    }
+}

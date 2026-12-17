@@ -542,6 +542,15 @@ enum Schema {
                 t.column("cursor", .text)
             }
         }
+        migrator.registerMigration("v34: encrypted timeline history") { db in
+            try db.create(table: "syncServiceHistory") { t in
+                t.primaryKey("bucket", .text)
+                t.column("oldest", .datetime)
+                t.column("payload", .blob).notNull()
+            }
+            // An earlier client may have skipped history on this cursor.
+            try db.execute(sql: "UPDATE syncServiceCarrier SET cursor = NULL")
+        }
         return migrator
     }
 }

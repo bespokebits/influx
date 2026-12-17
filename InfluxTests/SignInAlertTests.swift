@@ -63,11 +63,11 @@ private func state(_ source: Source, _ problem: SourceProblem?, since date: Date
     #expect(message == "That's @bob.bsky.social. Sign in as @ana.bsky.social to fix this account.")
 }
 
-@Test func mastodonAndSammySignInsSyncAndBlueskysDoNot() {
+@Test func onlySammySignInsSync() {
     #expect(Accounts.isMastodonID("@ana@mastodon.social"))
     #expect(!Accounts.isMastodonID("did:plc:ana"))
     #expect(!Accounts.isMastodonID("42@sammy.example"))
-    #expect(Accounts.syncsCredentials("@ana@mastodon.social"))
+    #expect(!Accounts.syncsCredentials("@ana@mastodon.social"))
     #expect(Accounts.syncsCredentials("AbCdEf@sammy.example"))
     #expect(!Accounts.syncsCredentials("did:plc:ana"))
     #expect(!Accounts.syncsCredentials("did:web:ana.example"))
@@ -118,3 +118,12 @@ import AppKit
     #expect(!notice.isHidden)
 }
 #endif
+
+@Test func socialRequestsCannotStartOffScreen() async throws {
+    let http = ActiveSocialHTTP()
+    let request = URLRequest(url: URL(string: "https://example.com/")!)
+    await #expect(throws: FetchPutOff.self) { try await http.send(request) }
+    http.setActive(true)
+    http.setActive(false)
+    await #expect(throws: FetchPutOff.self) { try await http.sendRefusingRedirects(request) }
+}

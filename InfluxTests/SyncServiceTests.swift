@@ -128,7 +128,7 @@ import InfluxKit
     }
 
     @Test func theSectionSaysThePlaceGoesSealed() {
-        #expect(SyncServiceSection.sees.contains("sealed"))
+        #expect(SyncServiceSection.sees.contains("encrypted"))
         #expect(!SyncServiceSection.sees.contains("Those stay in iCloud"))
         #expect(SyncServiceSection.deleteMessage.contains("places"))
     }

@@ -10,14 +10,14 @@ import InfluxKit
         #expect(Accounts.keychain(ownService: nil) is KeychainCredentialStore)
     }
 
-    @Test func blueskySignInsGoToTheAppsOwnServiceAndTheRestStayShared() throws {
+    @Test func socialSignInsGoToTheAppsOwnServiceAndSammyStaysShared() throws {
         let store = try #require(Accounts.keychain(ownService: "example.preview.credentials") as? RoutedCredentialStore)
         #expect((store.own as? KeychainCredentialStore)?.service == "example.preview.credentials")
         // Never in iCloud Keychain: the session is this app's on this device.
         #expect((store.own as? KeychainCredentialStore)?.synchronizes == false)
         #expect((store.shared as? KeychainCredentialStore)?.service == KeychainCredentialStore().service)
         #expect(!store.isShared("did:plc:example"))
-        #expect(store.isShared("@ana@example.social"))
+        #expect(!store.isShared("@ana@example.social"))
         #expect(store.isShared("subject@example.com"))
     }
 

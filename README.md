@@ -25,7 +25,9 @@ Influx is in early development.
   the live edge when you're already there. An unread pill shows how much is
   left.
 - **Synced through iCloud.** Subscriptions, saved views and filters sync along
-  with your place. Sign-ins go through iCloud Keychain.
+  with your place. Sign in to Bluesky and Mastodon on each device.
+  Influx Cloud can also sync your encrypted recent post positions and
+  reading history. Your social posts stay on your devices.
 - **Saved views and filters.** Build views over any mix of sources, and hide
   posts by keyword or regular expression, everywhere or in one view.
   In **Views & Filters → Transfer Views & Filters**, load the current settings

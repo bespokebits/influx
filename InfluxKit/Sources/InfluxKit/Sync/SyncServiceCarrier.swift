@@ -6,9 +6,9 @@ import GRDB
 // The two carriers move the same records under the same merge rules
 // (`SyncMerge`). Each keeps its own outbox and its own server fields, so a
 // save one confirms never cancels the other's send, and the change tag one
-// hands out is never given to the other. Influx Sync carries only the
-// records that say where the reader is: each view's reading place and
-// last-read marker. Everything else goes through iCloud alone.
+// hands out is never given to the other. Influx Sync carries each view's
+// reading place and last-read marker, plus packed recent post positions
+// and passed rows (TimelineHistory).
 
 /// Which carrier a record arrived through, or goes out by.
 public enum SyncCarrier: String, Sendable, Hashable {
@@ -143,6 +143,7 @@ enum SyncServiceWork {
             return false
         }
         try SyncServiceRecordState.deleteAll(db)
+        try db.execute(sql: "DELETE FROM syncServiceHistory")
         try SyncServiceCarrierState(server: server, readerID: readerID, keyID: keyID, cursor: nil).upsert(db)
         try SyncServiceLog.queueEverything(db)
         let queued = try SyncServiceRecordState.fetchCount(db)
@@ -154,6 +155,7 @@ enum SyncServiceWork {
     static func stop(_ db: Database, at now: Date) throws {
         guard try SyncServiceLog.isOn(db) else { return }
         try SyncServiceRecordState.deleteAll(db)
+        try db.execute(sql: "DELETE FROM syncServiceHistory")
         try SyncServiceCarrierState.deleteAll(db)
         try SyncJournal.note(db, .sync, "Influx Cloud stopped carrying places", at: now)
     }
@@ -167,6 +169,13 @@ enum SyncServiceWork {
             guard let version = row.pending else { continue }
             if row.isDeleted {
                 deleting.append((row.recordName, version))
+                continue
+            }
+            if row.type == .timelinePosition {
+                if let payload = try Data.fetchOne(db, sql: "SELECT payload FROM syncServiceHistory WHERE bucket = ?", arguments: [row.key]) {
+                    saving.append(OutgoingSyncRecord(
+                        record: SyncRecord(type: row.type, key: row.key, payload: payload), systemFields: row.systemFields, version: version))
+                }
                 continue
             }
             // iCloud's clock for the record, which a place carries as when
@@ -232,12 +241,21 @@ enum SyncServiceWork {
     static func merge(_ records: [FetchedSyncRecord], deletions: [String], _ db: Database, at now: Date) throws -> SyncMergeResult {
         var result = SyncMergeResult()
         var merged = 0
+        // Apply markers before their supporting history, including on conflicts.
         for fetched in records where SyncServiceLog.carried.contains(fetched.record.type) {
             if let row = try SyncServiceRecordState.fetchOne(db, key: fetched.record.name), row.systemFields == fetched.systemFields {
                 continue
             }
             merged += 1
             try SyncMerge.merge(fetched, from: .influxSync, db, at: now, into: &result)
+        }
+        for fetched in records where fetched.record.type == .timelinePosition {
+            let old = try SyncServiceRecordState.fetchOne(db, key: fetched.record.name)
+            guard old?.systemFields != fetched.systemFields else { continue }
+            try TimelineHistory.merge(fetched, db, at: now, into: &result)
+        }
+        for fetched in records where fetched.record.type == .lastReadMarker {
+            try TimelineHistory.restorePending(view: fetched.record.key, db)
         }
         for name in deletions {
             guard var row = try SyncServiceRecordState.fetchOne(db, key: name) else { continue }

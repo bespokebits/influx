@@ -164,7 +164,9 @@ A name can look public and still work only from the reader's own network: a name
 
 The reader's place in each timeline, and how far they have read there, go between their devices through iCloud and, for a reader the server serves, through the server too, which is faster (ADR 0053). The server can't read them. Each device seals a place before it sends it, with a key only the reader's devices hold, and names it by a keyed hash of what it is; the server keeps what it was sent, checks only sizes and tags, and hands it back. Both carriers move the same records under the same rules, so a place that comes by both is one change.
 
-A place is one sync record (`SyncRecord`: a type, a key and a payload) of the types `readingPlace` and `lastReadMarker`, one of each per view. The device seals it as follows; the server never checks any of it.
+Each envelope contains one sync record. Devices exchange one `readingPlace` and one `lastReadMarker` per view. They also exchange encrypted batches of recent post positions and passed rows (ADR 0057). These use `timelinePosition` on this route only, with key `history/1/N` where N is the first byte of SHA-256 of the UTF-8 merge key as an unsigned decimal integer. Earlier clients ignore these batches.
+
+A batch is a JSON array of entries with `key` (merge key), `position` and `first` (seconds since the Foundation reference date) and `passed` (up to 16 view IDs). The newest arrivals fit first within 2,800 payload bytes. Conflicts merge by earliest arrival and then earliest position, retaining the sorted union of passed views up to the limit. Clients replace expired entries with a conditional save, including an empty array when necessary. The existing envelope, quota and HTTP routes are unchanged.
 
 - The **key** is 32 random bytes. The first of the reader's devices to need it makes it, and it goes to the others through iCloud Keychain.
 - The **ID** is 64 lowercase hex digits: HMAC-SHA-256, under the key, of `record:` followed by the record's name.

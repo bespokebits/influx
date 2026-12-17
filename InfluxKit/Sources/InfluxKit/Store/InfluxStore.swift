@@ -41,6 +41,21 @@ public final class InfluxStore: Sendable {
     /// below (`PlacementLine`).
     let onScreen = OnScreenTimelines()
 
+    // Let the network run in parallel with the return sync. Wait outside
+    // the writer so the sync can commit the positions and marker first.
+    private let handoff = Mutex<Task<Void, Never>?>(nil)
+
+    public func holdPostPages(until read: Task<Void, Never>) {
+        handoff.withLock { $0 = read }
+    }
+
+    private func reconcileBeforePlacement() async {
+        while let read = handoff.withLock({ $0 }) {
+            await read.value
+            handoff.withLock { if $0 == read { $0 = nil } }
+        }
+    }
+
     /// A store in a file, for the app.
     public convenience init(path: String) throws {
         try self.init(writer: DatabasePool(path: path))
@@ -225,6 +240,8 @@ public final class InfluxStore: Sendable {
                 """)
         }
         var inserted = 0
+        var history: [TimelineHistory.Entry] = []
+        let share = try SyncServiceLog.isOn(db)
         let now = Date()
         var line = try belowTheLine.map { try PlacementLine(db, onScreen: $0, placing: ordered, sourceKinds: sourceKinds) }
         // Only the screen holds a served article, and only one that arrived
@@ -340,6 +357,13 @@ public final class InfluxStore: Sendable {
                     event.offered = try SyncLog.offerPosition(db, mergeKey: item.mergeKey, at: item.fetchedAt)
                 }
                 try RowEvents.record(event, db)
+                if share, item.kind == .post {
+                    if synced == nil {
+                        history.append(.init(key: item.mergeKey, position: placedAt, first: item.fetchedAt, passed: []))
+                    } else if let entry = try TimelineHistory.load(TimelineHistory.bucket(item.mergeKey), db).first(where: { $0.key == item.mergeKey }) {
+                        try TimelineHistory.restorePassed(entry, db)
+                    }
+                }
                 // Markers synced before their row arrived can now be placed.
                 let pending = try PendingLastReadMarker.filter(Column("mergeKey") == item.mergeKey).fetchAll(db)
                 for marker in pending {
@@ -373,6 +397,7 @@ public final class InfluxStore: Sendable {
                 try RowEvents.record(event, db)
             }
         }
+        try TimelineHistory.record(history, db)
         return inserted
     }
 
@@ -843,6 +868,7 @@ public final class InfluxStore: Sendable {
     @discardableResult
     public func prune(now: Date = Date()) async throws -> Int {
         try await writer.write { db in
+            try TimelineHistory.prune(db, at: now)
             let expired = Item.Kind.allCases.map { kind -> SQL in
                 "(kind = \(kind.rawValue) AND MIN(MAX(publishedAt, sortDate), fetchedAt) < \(now.addingTimeInterval(-Self.retention(for: kind))))"
             }.joined(separator: " OR ")
@@ -945,7 +971,11 @@ public final class InfluxStore: Sendable {
     /// it would wind the cursor back.
     @discardableResult
     public func record(_ page: FetchedPage, for request: FetchRequest, sourceID: String) async throws -> Int {
-        try await writer.write { [onScreen] db in
+        if page.items.contains(where: { $0.kind == .post }) {
+            await reconcileBeforePlacement()
+            guard !Task.isCancelled else { return 0 }
+        }
+        return try await writer.write { [onScreen] db in
             guard try Source.exists(db, key: sourceID) else { return 0 }
             let state = try SourceFetchState.fetchOne(db, key: sourceID) ?? SourceFetchState(sourceID: sourceID)
             let current = request.direction == .newer ? state.newerCursor : state.olderCursor
@@ -1371,7 +1401,7 @@ public final class InfluxStore: Sendable {
     /// the row arrives; the next synced marker usually names a row this
     /// store has anyway.
     @discardableResult
-    public func moveLastReadMarker(viewID: String, to row: (sortDate: Date, mergeKey: String), at now: Date = Date()) async throws -> Bool {
+    public func moveLastReadMarker(viewID: String, to row: (sortDate: Date, mergeKey: String), at now: Date = Date(), passedPosts: [String] = []) async throws -> Bool {
         try await writer.write { db in
             guard let localDate = try Date.fetchOne(db, sql: "SELECT sortDate FROM timelinePosition WHERE mergeKey = ?", arguments: [row.mergeKey]) else {
                 try PendingLastReadMarker(viewID: viewID, mergeKey: row.mergeKey, updatedAt: now, sortDate: row.sortDate).upsert(db)
@@ -1381,6 +1411,7 @@ public final class InfluxStore: Sendable {
             guard try Self.advance(db, to: marker) else {
                 return false
             }
+            try TimelineHistory.passed(passedPosts, in: viewID, db)
             try SyncLog.recordChange(db, .lastReadMarker, key: viewID, at: now)
             try SyncJournal.note(db, .place, "marker of \(viewID) read on to \(SyncJournal.describe(marker))", at: now)
             return true

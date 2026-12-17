@@ -445,7 +445,7 @@ enum SyncMerge {
         case keptLocal
         /// A position here was placed earlier than the one that arrived, so
         /// it wins and goes up again, stamped with when it was placed.
-        case keptLocalPosition(placedAt: Date)
+        case keptLocalPosition(PositionClaim)
         /// A position waiting for its row was placed earlier than the one
         /// that arrived, and stays; this device can't send it without the
         /// row, so only the server fields are kept.
@@ -536,8 +536,8 @@ enum SyncMerge {
             updated.isDeleted = true
             result.changed.insert(record.type)
         case .keptLocal, .keptLocalPosition:
-            if case .keptLocalPosition(let placedAt) = outcome {
-                updated.modifiedAt = placedAt
+            if case .keptLocalPosition(let winner) = outcome {
+                updated.modifiedAt = winner.placedAt
             }
             if updated.pending == nil {
                 updated.pending = try SyncLog.nextVersion(db)
@@ -752,7 +752,7 @@ enum SyncMerge {
     /// moves to it, with any marker on it. Earliest rather than first
     /// uploaded, so a device that stored the row hours before it could
     /// reach iCloud still wins over one that fetched it later.
-    private static func mergePosition(_ record: SyncRecord, local: SyncRecordState?, _ db: Database, at now: Date) throws -> Outcome {
+    static func mergePosition(_ record: SyncRecord, local: SyncRecordState?, _ db: Database, at now: Date) throws -> Outcome {
         guard let payload = SyncCoding.decode(TimelinePositionPayload.self, from: record.payload), payload.mergeKey == record.key else {
             return .unreadable
         }
@@ -775,7 +775,7 @@ enum SyncMerge {
             try db.execute(sql: "UPDATE lastReadMarker SET sortDate = ? WHERE mergeKey = ?", arguments: [winner.sortDate, payload.mergeKey])
             try RowEvents.record(RowEvent(mergeKey: payload.mergeKey, at: now, kind: .moved, sortDate: winner.sortDate, previous: held), db)
         }
-        return winner == remote ? .tookRemote(modifiedAt: payload.placedAt ?? now) : .keptLocalPosition(placedAt: winner.placedAt)
+        return winner == remote ? .tookRemote(modifiedAt: payload.placedAt ?? now) : .keptLocalPosition(winner)
     }
 
     /// The reading place (ADR 0028). No clock is compared.

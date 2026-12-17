@@ -87,6 +87,7 @@ final class SyncingGate {
     @ObservationIgnored private var readPlaces: (@MainActor () async -> Void)?
     /// Whether the read asked for at this showing has ended.
     @ObservationIgnored private var placesRead = true
+    @ObservationIgnored var holdPostPages: ((Task<Void, Never>) -> Void)?
     @ObservationIgnored private var placeWait: Task<Void, Never>?
     /// Told how the screen lifted, each time it does.
     @ObservationIgnored var onLift: ((Lift) -> Void)?
@@ -165,11 +166,12 @@ final class SyncingGate {
         guard let readPlaces else { return }
         placesRead = false
         let mine = round
-        Task { [weak self] in
+        let read = Task { [weak self] in
             await readPlaces()
             guard let self, self.round == mine else { return }
             self.placesRead = true
         }
+        holdPostPages?(read)
     }
 
     /// Whether the screen needs no longer wait for Influx Sync's read.

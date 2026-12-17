@@ -124,6 +124,18 @@ struct PlacementLine {
             for row in try Row.fetchAll(db, sql: "SELECT viewID, sortDate FROM lastReadMarker") {
                 reach(row["viewID"], row["sortDate"], .marker)
             }
+            // A marker and its agreed position can arrive together before
+            // its post. A truly unseen post in the same catch-up page must
+            // land beyond it. Known posts bypass this line in insert.
+            if items.contains(where: { $0.kind == .post }), try SyncServiceLog.isOn(db) {
+                for row in try Row.fetchAll(db, sql: """
+                    SELECT m.viewID, p.sortDate FROM pendingLastReadMarker m
+                    JOIN pendingTimelinePosition p ON p.mergeKey = m.mergeKey
+                    WHERE p.sortDate = m.sortDate
+                    """) {
+                    reach(row["viewID"], row["sortDate"], .marker)
+                }
+            }
             // A place whose row isn't here names somewhere this device hasn't
             // caught up to: the rows on the way to it keep their own times.
             for row in try Row.fetchAll(db, sql: """

@@ -115,7 +115,9 @@ public enum SyncServicePlaceSeal {
     /// `record` sealed under `key`, for the ID `key` gives it.
     public static func seal(_ record: SyncRecord, key: SyncServicePlaceKey, cipher: SyncServicePlaceCipher) throws -> SealedRecord {
         let id = key.placeID(for: record.name)
-        let contents = try JSONEncoder().encode(Contents(type: record.type, key: record.key, payload: record.payload))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let contents = try encoder.encode(Contents(type: record.type, key: record.key, payload: record.payload))
         var envelope = Data([version])
         envelope.append(key.idBytes)
         envelope.append(try cipher.seal(contents, key.sealingKey, Data(id.utf8)))

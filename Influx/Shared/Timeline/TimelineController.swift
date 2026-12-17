@@ -253,6 +253,7 @@ final class TimelineController {
     /// rather than one scrolling up left above the screen. Only a read row
     /// holds against scrolling back up before the save.
     private var pendingMarkerWasRead = false
+    private var firstPassedKey: String?
     /// The viewport top at the last scroll callback, to tell reading on
     /// (down) from going back (up).
     private var lastViewportTop: CGFloat?
@@ -1318,16 +1319,27 @@ final class TimelineController {
         guard let row = pendingMarker else { return }
         pendingMarker = nil
         pendingMarkerWasRead = false
+        let first = firstPassedKey
+        firstPassedKey = nil
         guard row.mergeKey != savedMarkerKey else { return }
         savedMarkerKey = row.mergeKey
         let store = store, viewID = viewID, recentKey = recentKey
+        // Capture only the rows in this view that the reader passed.
+        // The model may have changed by the time the write runs.
+        var passed: [String] = []
+        if let first, let end = model.index(of: row.mergeKey) {
+            let start = model.index(of: first) ?? end
+            if start <= end {
+                passed = model.rows[start...end].filter { $0.kind == .post }.map(\.mergeKey)
+            }
+        }
         let marker = LastReadMarker(viewID: viewID, sortDate: row.sortDate, mergeKey: row.mergeKey, updatedAt: Date())
         self.marker = Self.furthest(self.marker, marker)
         Self.recentMarkers[recentKey] = Self.furthest(Self.recentMarkers[recentKey], marker)
         markerWrite = Task { [weak self] in
             defer { if Self.recentMarkers[recentKey] == marker { Self.recentMarkers[recentKey] = nil } }
             do {
-                _ = try await store.moveLastReadMarker(viewID: viewID, to: (row.sortDate, row.mergeKey), at: marker.updatedAt)
+                _ = try await store.moveLastReadMarker(viewID: viewID, to: (row.sortDate, row.mergeKey), at: marker.updatedAt, passedPosts: passed)
             } catch {
                 // Try again at the next save.
                 guard let self, self.savedMarkerKey == row.mergeKey else { return }
@@ -1660,6 +1672,9 @@ final class TimelineController {
         guard let row = rowScrolledPast(readingOn: readingOn) else { return }
         let scrolledPast = LastReadMarker(viewID: viewID, sortDate: row.sortDate, mergeKey: row.mergeKey, updatedAt: Date())
         if readingOn {
+            if firstPassedKey == nil, let previousTop {
+                firstPassedKey = model.rows[model.row(at: previousTop)].mergeKey
+            }
             // Reading on and then back up before the save keeps the furthest.
             if !pendingMarkerWasRead || pendingMarker.map({ !ReadingPosition.isAfter($0, scrolledPast) }) ?? true {
                 pendingMarker = row
