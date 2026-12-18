@@ -301,6 +301,28 @@ public actor SammyConnectFlow {
         return siblings.count <= 1 ? .offerDisconnect : .removed
     }
 
+    /// The feeds of the Sammy account `accountID` that a refresh should add,
+    /// and the feed IDs this device now knows for it. A feed the account
+    /// lists for the first time is added, switched on; a feed this device
+    /// already knew and that is not added was switched off by the reader, so
+    /// it stays off. With no `known` set yet (the first pass on this device,
+    /// or the first since this rule came in), every listed and added feed
+    /// becomes known and nothing is added, so no feed switched off before is
+    /// turned back on.
+    public static func arrivals(
+        accountID: String, listed: [Source], added: [Source], known: Set<String>?
+    ) -> (adding: [Source], known: Set<String>) {
+        let listedFeeds = listed.filter { $0.kind == .sammyFeed && $0.accountID == accountID }
+        let addedIDs = Set(added.filter { $0.kind == .sammyFeed && $0.accountID == accountID }.map(\.id))
+        let now = Set(listedFeeds.map(\.id)).union(addedIDs)
+        guard let known else { return ([], now) }
+        var seen: Set<String> = []
+        let adding = listedFeeds.filter {
+            !known.contains($0.id) && !addedIDs.contains($0.id) && seen.insert($0.id).inserted
+        }
+        return (adding.map(colored), known.union(now))
+    }
+
     /// Ends the account's connection: revokes the stored token, then
     /// deletes the credential and every one of its feeds.
     public func disconnect(accountID: String) async {

@@ -82,6 +82,9 @@ final class Accounts {
     /// What each account was last called, for accounts with no sign-in on
     /// this device; nil in sample runs.
     @ObservationIgnored private let names: AccountNames?
+    /// The Sammy feeds this device has seen each account list, so a feed
+    /// the account gains later arrives switched on.
+    @ObservationIgnored private let knownFeeds: SammyKnownFeeds?
     /// Bluesky accounts whose handle is being looked up.
     @ObservationIgnored private var resolvingNames: Set<String> = []
     @ObservationIgnored private var loop: Task<Void, Never>?
@@ -128,6 +131,7 @@ final class Accounts {
         self.isSample = isSample
         let injected = credentials != nil
         names = isSample ? nil : AccountNames()
+        knownFeeds = isSample ? nil : SammyKnownFeeds()
         #if canImport(Security)
         // Only the inbox service shares credentials between devices.
         let credentials = credentials ?? (isSample ? InMemoryCredentialStore() : Self.keychain())
@@ -271,7 +275,11 @@ final class Accounts {
                 if let home = account.sources.first(where: { Self.homeKinds.contains($0.kind) }) {
                     _ = try? await refresher.refreshBookmarks(of: home, with: connector)
                 }
-                if let feeds = await listed, await updateTitles(from: feeds, of: account) { renamed = true }
+                if let feeds = await listed {
+                    if await updateTitles(from: feeds, of: account) { renamed = true }
+                    // A feed added on the server since: fetch it in one more pass.
+                    if await addArrivals(from: feeds, of: account) { refreshAgain = true }
+                }
             }
             if renamed { await load() }
             nextPassAt = Date().addingTimeInterval(RefreshCadence.slow * RefreshSchedule.randomJitter())
@@ -611,8 +619,13 @@ final class Accounts {
     /// returns the account's ID. A connector already made for the account
     /// takes up the new session.
     @discardableResult
-    func saveSammy(_ flow: SammyConnectFlow, selected: Set<String>) async throws -> String {
+    /// `offered` are the feeds the reader chose from: every one becomes
+    /// known, so one left unticked is never added by the refresh after.
+    func saveSammy(_ flow: SammyConnectFlow, selected: Set<String>, offered: [Source] = []) async throws -> String {
         let session = try await flow.save(selected: selected)
+        for feed in offered where feed.kind == .sammyFeed && feed.accountID == session.accountID {
+            knownFeeds?.add(feed.id, for: session.accountID)
+        }
         if let connector = sammyConnectors[session.accountID] {
             await connector.account.adopt(session)
         }
@@ -776,6 +789,46 @@ final class Accounts {
         return !((try? await store.updateTitles(from: ours)) ?? []).isEmpty
     }
 
+    /// Adds, switched on, the feeds `account` lists that this device has
+    /// never seen it list (`SammyConnectFlow.arrivals`), and remembers what
+    /// it lists now. A feed the reader switched off stays off. Says whether
+    /// any feed was added; a save that fails is tried again next pass.
+    ///
+    /// The save runs as a list change, so `signOut` waits for it and none
+    /// saves a feed after the account's are gone; an account signed out
+    /// while this pass held its feed list gets nothing.
+    private func addArrivals(from listed: [Source], of account: Account) async -> Bool {
+        guard account.service == .sammy, let knownFeeds, !signingOut.contains(account.id) else { return false }
+        let found = SammyConnectFlow.arrivals(
+            accountID: account.id, listed: listed, added: account.sources, known: knownFeeds.known(for: account.id)
+        )
+        guard !found.adding.isEmpty else {
+            knownFeeds.remember(found.known, for: account.id)
+            return false
+        }
+        let key = "arrivals:\(account.id)"
+        // After any change the reader made to these feeds, which `setList`
+        // records as known: a feed they switched on or off meanwhile is
+        // theirs to decide, so it is left as they set it.
+        let previous = [listChanges[key]?.task] + found.adding.map { listChanges[$0.id]?.task }
+        let saving = Task { [weak self] () -> Bool in
+            for change in previous { await change?.value }
+            guard let self, !self.signingOut.contains(account.id),
+                  self.accounts.contains(where: { $0.id == account.id && $0.isSignedIn }) else { return false }
+            let decided = self.knownFeeds?.known(for: account.id) ?? []
+            let adding = found.adding.filter { !decided.contains($0.id) }
+            guard !adding.isEmpty else { return true }
+            do { try await self.save(adding) } catch { return false }
+            return true
+        }
+        let change = Task { _ = await saving.value }
+        listChanges[key] = (account.id, change)
+        let saved = await saving.value
+        if listChanges[key]?.task == change { listChanges[key] = nil }
+        if saved { knownFeeds.remember(found.known, for: account.id) }
+        return saved
+    }
+
     /// The feeds a Sammy account lists now, read beside a refresh pass so
     /// a feed renamed on the server takes its new name; nil when `reads` is
     /// false or the read fails, which the pass never waits on or shows.
@@ -789,6 +842,8 @@ final class Accounts {
     func setList(_ list: Source, added: Bool) async {
         let accountID = list.accountID ?? ""
         guard !signingOut.contains(accountID) else { return }
+        // The reader decided this feed: a refresh pass never adds it back.
+        if list.kind == .sammyFeed { knownFeeds?.add(list.id, for: accountID) }
         let previous = listChanges[list.id]?.task
         let change = Task { [weak self] in
             await previous?.value
@@ -1210,6 +1265,35 @@ struct AccountNames {
         let before = all
         all.merge(names) { $1 }
         if all != before { defaults.set(all, forKey: Self.key) }
+    }
+}
+
+/// The Sammy feed IDs each account has listed on this device, kept so a
+/// feed the account gains later can be told from one the reader switched
+/// off. An account with none kept yet has `nil`.
+struct SammyKnownFeeds {
+    var defaults: UserDefaults = .standard
+    static let key = "InfluxSammyKnownFeeds"
+
+    func known(for accountID: String) -> Set<String>? {
+        guard let all = defaults.dictionary(forKey: Self.key) as? [String: [String]],
+              let ids = all[accountID] else { return nil }
+        return Set(ids)
+    }
+
+    func remember(_ ids: Set<String>, for accountID: String) {
+        var all = defaults.dictionary(forKey: Self.key) as? [String: [String]] ?? [:]
+        let sorted = ids.sorted()
+        guard all[accountID] != sorted else { return }
+        all[accountID] = sorted
+        defaults.set(all, forKey: Self.key)
+    }
+
+    /// Adds one feed to what the account is known to list. An account
+    /// with nothing kept yet stays so: its first pass learns the rest.
+    func add(_ id: String, for accountID: String) {
+        guard var known = known(for: accountID), known.insert(id).inserted else { return }
+        remember(known, for: accountID)
     }
 }
 

@@ -117,7 +117,7 @@ struct AccountScreen: View {
                     Text("Feeds")
                 } footer: {
                     if account.service == .sammy {
-                        Text("Feeds on your Sammy account. Feeds added there later show here switched off.")
+                        Text("Feeds on your Sammy account. Feeds added there later show here switched on; a feed you switch off stays off.")
                     } else {
                         Text("Feeds you've saved in Bluesky. An added feed shows in the timeline as its own source.")
                     }
@@ -135,6 +135,14 @@ struct AccountScreen: View {
         }
         .navigationTitle(account.name)
         .task { await loadLists() }
+        // A refresh pass switches on a feed the account gained since the
+        // list loaded (`Accounts.addArrivals`): its row follows.
+        .onChange(of: Set(account.sources.map(\.id))) { before, now in
+            let arrived = now.subtracting(before)
+            for index in lists.indices where arrived.contains(lists[index].source.id) {
+                lists[index].isAdded = true
+            }
+        }
         // A list that failed while signed out loads again once signed in.
         .onChange(of: account.needsSignIn(states) || accounts.signingInAgain.contains(account.id)) { _, waiting in
             if !waiting { Task { await loadLists() } }
@@ -193,8 +201,9 @@ struct AccountScreen: View {
 
     /// The feed rows once the server has listed the account's feeds, in its
     /// order and each once: a feed is on as the row already `shown` for it
-    /// says, else if it is `added`, so a feed the account gains later shows
-    /// switched off. With `keepsUnlisted`, feeds still in the timeline that
+    /// says, else if it is `added`. A feed the account gains later is added
+    /// by the next refresh pass (`SammyConnectFlow.arrivals`), so until
+    /// then it shows switched off. With `keepsUnlisted`, feeds still in the timeline that
     /// the server no longer lists follow, so the reader can still take
     /// them out.
     static func feedRows(listed: [Source], added: [Source], shown: [(source: Source, isAdded: Bool)], keepsUnlisted: Bool) -> [(source: Source, isAdded: Bool)] {
@@ -553,10 +562,11 @@ struct AddSammySheet: View {
         isWorking = true
         error = nil
         let selected = ticked
+        let offered = offer?.feeds ?? []
         Task {
             defer { isWorking = false }
             do {
-                let accountID = try await accounts.saveSammy(flow, selected: selected)
+                let accountID = try await accounts.saveSammy(flow, selected: selected, offered: offered)
                 isSaved = true
                 connected(accountID)
                 dismiss()

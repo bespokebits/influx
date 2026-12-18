@@ -439,6 +439,33 @@ private struct Setup {
         #expect(SammyConnectFlow.removal(of: rss.id, added: [rss]) == .removed)
     }
 
+    @Test func aFeedTheAccountGainsLaterArrivesSwitchedOn() {
+        func feed(_ id: String, _ account: String = "1@example.com") -> Source {
+            Source(id: SammyFeedConnector.sourceID(accountID: account, feedID: id), kind: .sammyFeed, accountID: account, title: id, colorIndex: 0)
+        }
+        let account = "1@example.com"
+        let x = feed("x"), threads = feed("threads"), other = feed("y", "2@example.com")
+        // The first pass on a device learns what is there and adds nothing,
+        // so a feed switched off before this rule stays off.
+        let first = SammyConnectFlow.arrivals(accountID: account, listed: [x, threads, other], added: [x], known: nil)
+        #expect(first.adding.isEmpty)
+        #expect(first.known == [x.id, threads.id])
+        // A feed listed for the first time is added, with its colour.
+        let gained = SammyConnectFlow.arrivals(accountID: account, listed: [x, threads, other], added: [x], known: [x.id])
+        #expect(gained.adding.map(\.id) == [threads.id])
+        #expect(gained.adding.first?.colorIndex == Source.colorIndex(for: threads.id))
+        #expect(gained.known == [x.id, threads.id])
+        // A known feed that is not added was switched off: it stays off.
+        let off = SammyConnectFlow.arrivals(accountID: account, listed: [x, threads], added: [x], known: gained.known)
+        #expect(off.adding.isEmpty)
+        // An added feed, a repeated one and another account's are never added.
+        let again = SammyConnectFlow.arrivals(accountID: account, listed: [x, threads, threads, other], added: [x], known: [x.id])
+        #expect(again.adding.map(\.id) == [threads.id])
+        let added = SammyConnectFlow.arrivals(accountID: account, listed: [x, threads], added: [x, threads], known: [x.id])
+        #expect(added.adding.isEmpty)
+        #expect(added.known == [x.id, threads.id])
+    }
+
     @Test func aGoneFeedAndAnUnreadableOneEachShowTheirOwnProblem() async throws {
         let setup = try Setup()
         let offer = try await setup.connect()
