@@ -47,6 +47,8 @@ jobs:
       # main's checker over the pull request as data.
       - name: The publication check's tests
         run: python3 scripts/test_check_publication.py
+      - name: Swift release policy tests
+        run: python3 -B scripts/test_check_swift_pins.py
 
   swift-linux:
     name: swift-linux

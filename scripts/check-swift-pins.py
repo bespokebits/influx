@@ -12,6 +12,7 @@ Three rules:
 3. The 14-day release-age floor covers Swift pins. A pin's age is the
    `published_at` of the GitHub release for its tag. A pin whose age cannot be
    determined, including a tag with no GitHub release, fails (fail closed).
+   ADR 0058 shortens only the wait for one InfluxKit dependency revision.
 
 A package with no remote dependencies may have no Package.resolved; that passes.
 --offline checks rules 1 and 2 with no network; `scripts/verify.sh` runs it that
@@ -202,6 +203,29 @@ def read(path: str, ref: str | None = None) -> str | None:
     return shown.stdout if shown.returncode == 0 else None
 
 
+def first_shared_release(manifest: str, pin: dict, released: datetime, now: datetime) -> bool:
+    """ADR 0058. The caller already checked the published tag's commit."""
+    location = normalized(pin["location"])
+    if MANIFEST == "server/sync-server/Package.swift":
+        # The local client dependency also appears in the server's resolved graph.
+        # Never shorten the wait for a direct server requirement or a different pin.
+        if ('path: "../../InfluxKit"' not in package_calls(manifest)
+                or location in requirements(manifest)):
+            return False
+        client = read("InfluxKit/Package.resolved")
+        if not client or client != read("Package.resolved") or pins(client).get(location) != pin:
+            return False
+        manifest = read("InfluxKit/Package.swift") or ""
+    elif MANIFEST != "InfluxKit/Package.swift":
+        return False
+    return (released <= now < datetime(2027, 1, 1, 4, tzinfo=timezone.utc)
+            and pin["identity"] == "sharedcontracts"
+            and pin["location"] == "https://github.com/bespokebits/SharedContracts.git"
+            and pin["version"] == "1.0.0"
+            and pin["revision"] == "a2f19a5bca2b94bcf6447f68db0bfd83b48b1a71"
+            and requirements(manifest).get(location) == (parse_version("1.0.0"), None, True))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--days", type=int, default=14)
@@ -279,6 +303,9 @@ def main() -> int:
             print(f"  {pin['identity']} {pin['version']} released {released:%Y-%m-%dT%H:%MZ}, "
                   f"{age.days} days {age.seconds // 3600} h old at {now:%Y-%m-%dT%H:%MZ}")
         if released > cutoff:
+            if args.days == 14 and first_shared_release(manifest, pin, released, now):
+                print("swift-pins: shorter wait approved for SharedContracts 1.0.0 (ADR 0058)")
+                continue
             young.append((pin, released))
 
     scope = f"changed since {args.base}" if args.base else f"in {RESOLVED}"
