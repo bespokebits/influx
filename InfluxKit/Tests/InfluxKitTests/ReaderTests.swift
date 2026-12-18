@@ -41,6 +41,66 @@ import Testing
         #expect(try await store.readerArticle(url) == nil)
     }
 
+    /// A page that got no answer on a weak connection (an airport's
+    /// Wi-Fi) is asked for again after a short hold, not the next day; a
+    /// page that was answered with an error waits a day as before.
+    @Test func aPageThatGotNoAnswerIsAskedForAgainSoon() async throws {
+        let store = try InfluxStore.inMemory()
+        let source = Source(id: "feed", kind: .rss, title: "News", colorIndex: 0)
+        let start = Date()
+        let missing = URL(string: "https://example.com/missing")!
+        try await store.save(sources: [source])
+        try await store.insert([
+            Item(sourceID: source.id, remoteID: "1", kind: .article, mergeKey: "one", authorName: "News",
+                 authorHandle: "", body: "Summary", url: url.absoluteString, publishedAt: start, fetchedAt: start),
+            Item(sourceID: source.id, remoteID: "2", kind: .article, mergeKey: "two", authorName: "News",
+                 authorHandle: "", body: "Summary", url: missing.absoluteString, publishedAt: start, fetchedAt: start),
+        ])
+        let clock = TestClock(start)
+        let http = FakeHTTPClient { request in
+            if request.url == missing { return .init(status: 404) }
+            throw ConnectorError.offline
+        }
+        let library = ArticleLibrary(store: store, resolver: .testing(http), now: { clock.now })
+        await library.fill()
+        #expect(http.requests.count == 2)
+        #expect(try await store.pendingReaderArticles(now: start) == [url.absoluteString])
+
+        // Within the hold, a fill leaves the page alone.
+        clock.now = start.addingTimeInterval(60)
+        await library.fill()
+        #expect(http.requests.count == 2)
+
+        // After it, the connection is back and the page is kept.
+        clock.now = start.addingTimeInterval(ArticleLibrary.unansweredHold + 1)
+        http.respond { request in
+            if request.url == missing { return .init(status: 404) }
+            return .init(headers: ["Content-Type": "text/html"], text: "<article><p>Full article.</p></article>")
+        }
+        await library.fill()
+        #expect(http.requests.count == 3)
+        #expect(try await store.readerArticle(url)?.paragraphs.first?.text == "Full article.")
+        #expect(try await store.pendingReaderArticles(now: clock.now).isEmpty)
+    }
+
+    /// Offline, a fill stops after a few pages in a row get no answer,
+    /// rather than spending a timeout on every page waiting.
+    @Test func aFillStopsWhenPagesInARowGetNoAnswer() async throws {
+        let store = try InfluxStore.inMemory()
+        let source = Source(id: "feed", kind: .rss, title: "News", colorIndex: 0)
+        let now = Date()
+        try await store.save(sources: [source])
+        try await store.insert((1...6).map { index in
+            Item(sourceID: source.id, remoteID: "\(index)", kind: .article, mergeKey: "item\(index)", authorName: "News",
+                 authorHandle: "", body: "Summary", url: "https://example.com/\(index)", publishedAt: now, fetchedAt: now)
+        })
+        let http = FakeHTTPClient { _ in throw ConnectorError.offline }
+        let library = ArticleLibrary(store: store, resolver: .testing(http), now: { now })
+        await library.fill()
+        #expect(http.requests.count == ArticleLibrary.unansweredInARow)
+        #expect(try await store.pendingReaderArticles(now: now).count == 6)
+    }
+
     @Test func feedContentIsSavedWithItsItemEvenWithoutAWebAddress() async throws {
         let store = try InfluxStore.inMemory()
         let source = Source(id: "feed", kind: .rss, title: "News", colorIndex: 0)
@@ -281,5 +341,16 @@ import Testing
         #expect(await library.article(at: url)?.paragraphs.map(\.text) == ["New", "New text."])
         _ = await library.article(at: url)
         #expect(http.requests.count == 1)
+    }
+}
+
+/// A clock a test moves by hand.
+private final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _now: Date
+    init(_ now: Date) { _now = now }
+    var now: Date {
+        get { lock.withLock { _now } }
+        set { lock.withLock { _now = newValue } }
     }
 }

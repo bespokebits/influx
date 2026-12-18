@@ -80,6 +80,11 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
         setUpPullToRefresh()
         if AppSettings.showScrollDiagnostics { setUpDiagnostics() }
 
+        // Row times are drawn into the rows: a new time zone draws them again.
+        timeZoneWatch = NotificationCenter.default.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.timeZoneChanged() }
+        }
+
         registerForTraitChanges([UITraitUserInterfaceStyle.self, UITraitPreferredContentSizeCategory.self, UITraitDisplayScale.self]) {
             (self: Self, _: UITraitCollection) in
             self.updateEnvironment()
@@ -164,6 +169,13 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
 
     /// The environment last kept for the next launch.
     private var remembered: RowEnvironment?
+    private var timeZoneWatch: (any NSObjectProtocol)?
+
+    private func timeZoneChanged() {
+        // The zone is cached until told otherwise.
+        NSTimeZone.resetSystemTimeZone()
+        updateEnvironment()
+    }
 
     private func updateEnvironment() {
         // Before the view is in a window its traits are placeholders, and

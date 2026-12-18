@@ -8,13 +8,30 @@ import GRDB
 public actor ArticleLibrary {
     private let store: InfluxStore
     private let resolver: MediaResolver
-    private var loading: [URL: Task<ReaderArticle?, Never>] = [:]
+    private var loading: [URL: Task<Fetch, Never>] = [:]
     private var filling = false
     private var arrivalsDuringFill = false
+    /// Pages whose last fetch got no answer at all, and when. They aren't
+    /// kept as failed: a page asked for on a weak connection (an airport's
+    /// Wi-Fi) is asked for again once `unansweredHold` has passed, rather
+    /// than the next day. Kept in memory only, so a relaunch asks again.
+    private var unanswered: [URL: Date] = [:]
+    private let now: @Sendable () -> Date
+
+    /// How long a background fill leaves a page that got no answer.
+    static let unansweredHold: TimeInterval = 15 * 60
+    /// Pages in a row that get no answer before a fill stops: the
+    /// device is most likely offline, and the next fill starts again.
+    static let unansweredInARow = 3
 
     public init(store: InfluxStore, resolver: MediaResolver = MediaResolver(client: URLSession.shared)) {
+        self.init(store: store, resolver: resolver, now: { Date() })
+    }
+
+    init(store: InfluxStore, resolver: MediaResolver, now: @escaping @Sendable () -> Date) {
         self.store = store
         self.resolver = resolver
+        self.now = now
     }
 
     public func feedArticle(for id: Int64) async -> ReaderArticle? {
@@ -29,28 +46,44 @@ public actor ArticleLibrary {
         // it is when the fetch fails.
         let cached = try? await store.readerArticle(url)
         if let cached, (cached.format ?? 1) >= ReaderArticle.currentFormat { return cached }
-        if let task = loading[url] { return await task.value ?? cached }
-        let task = Task { [store, resolver] () -> ReaderArticle? in
+        if let task = loading[url] { return await task.value.article ?? cached }
+        let task = Task { [store, resolver, now] () -> Fetch in
             let limit = 2 * 1024 * 1024
             var article: ReaderArticle?
-            if let (data, response) = await resolver.response(HTTPRedirects.upgraded(url) ?? url, headers: ["Accept": "text/html, application/xhtml+xml"],
-                                                               upTo: limit + 1, timeout: .seconds(12)),
-               data.count <= limit, response.statusCode == 200,
-               ["text/html", "application/xhtml+xml"].contains(response.mimeType?.lowercased()),
-               let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) {
-                article = ReaderArticle.extract(html, base: response.url ?? url)
+            switch await resolver.page(HTTPRedirects.upgraded(url) ?? url, headers: ["Accept": "text/html, application/xhtml+xml"],
+                                       upTo: limit + 1, timeout: .seconds(12)) {
+            case .unanswered:
+                // Nothing is kept: the page is asked for again soon.
+                return Fetch(article: nil, answered: false)
+            case .refused:
+                break
+            case .answered(let data, let response):
+                if data.count <= limit, response.statusCode == 200,
+                   ["text/html", "application/xhtml+xml"].contains(response.mimeType?.lowercased()),
+                   let html = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .isoLatin1) {
+                    article = ReaderArticle.extract(html, base: response.url ?? url)
+                }
             }
-            try? await store.saveReaderArticle(article, at: url)
-            return article
+            try? await store.saveReaderArticle(article, at: url, now: now())
+            return Fetch(article: article, answered: true)
         }
         loading[url] = task
-        let article = await task.value
+        let fetch = await task.value
         loading[url] = nil
-        return article ?? cached
+        unanswered[url] = fetch.answered ? nil : now()
+        return fetch.article ?? cached
     }
 
-    /// One background fetch at a time. Failed pages can be retried at the
-    /// next day's refresh, or immediately by opening them in the Reader.
+    private struct Fetch: Sendable {
+        var article: ReaderArticle?
+        /// False when the page got no answer at all.
+        var answered: Bool
+    }
+
+    /// One background fetch at a time. A page that was answered but
+    /// couldn't be read is retried at the next day's refresh; one that got
+    /// no answer, at a fill after `unansweredHold`. Either is retried at
+    /// once by opening it in the Reader.
     public func fill() async {
         if filling {
             arrivalsDuringFill = true
@@ -60,10 +93,21 @@ public actor ArticleLibrary {
         defer { filling = false }
         repeat {
             arrivalsDuringFill = false
-            guard let addresses = try? await store.pendingReaderArticles() else { return }
+            let start = now()
+            guard let addresses = try? await store.pendingReaderArticles(now: start) else { return }
+            var unansweredInARow = 0
             for address in addresses {
                 guard !Task.isCancelled else { return }
-                if let url = URL(string: address) { _ = await article(at: url) }
+                guard let url = URL(string: address) else { continue }
+                if let when = unanswered[url], start.timeIntervalSince(when) < Self.unansweredHold { continue }
+                _ = await article(at: url)
+                if unanswered[url] == nil {
+                    unansweredInARow = 0
+                } else {
+                    unansweredInARow += 1
+                    // Offline: leave the rest for a later fill.
+                    if unansweredInARow >= Self.unansweredInARow { return }
+                }
             }
         } while arrivalsDuringFill
     }

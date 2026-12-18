@@ -148,6 +148,10 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
                                                name: NSWindow.willStartLiveResizeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(liveResizeEnded),
                                                name: NSWindow.didEndLiveResizeNotification, object: nil)
+        // Row times are drawn into the rows: a new time zone draws them again.
+        timeZoneWatch = NotificationCenter.default.addObserver(forName: .NSSystemTimeZoneDidChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.timeZoneChanged() }
+        }
 
         timeline.surface = self
         jumps.attach(timeline)
@@ -235,6 +239,14 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
 
     @objc private func showNewest() {
         timeline.jumpToNewest()
+    }
+
+    private var timeZoneWatch: (any NSObjectProtocol)?
+
+    private func timeZoneChanged() {
+        // The zone is cached until told otherwise.
+        NSTimeZone.resetSystemTimeZone()
+        updateEnvironment()
     }
 
     private func updateEnvironment() {

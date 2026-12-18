@@ -103,6 +103,12 @@ struct SammyInboxSection: View {
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: DispatchQueue.main)) { _ in
             today = Calendar.current.startOfDay(for: Date())
         }
+        // After a flight into another zone, the day starts at that zone's
+        // midnight.
+        .onReceive(NotificationCenter.default.publisher(for: .NSSystemTimeZoneDidChange).receive(on: DispatchQueue.main)) { _ in
+            NSTimeZone.resetSystemTimeZone()
+            today = Calendar.current.startOfDay(for: Date())
+        }
         .task(id: [summary.isOn, isConnecting]) {
             addsHere = await inbox.addsToInbox(account.id)
         }

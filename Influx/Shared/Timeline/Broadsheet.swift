@@ -181,4 +181,8 @@ struct RowEnvironment: Sendable, Equatable {
     /// Animation can show a row's bitmap as it is instead of keeping a
     /// colour-matched copy of each one.
     var colorSpace: String = CGColorSpace.sRGB as String
+    /// The zone row times are shown in. The times are drawn into each
+    /// row's bitmap and measured into its geometry, so after a flight
+    /// into another zone every row is drawn again in the new one.
+    var timeZone: String = TimeZone.current.identifier
 }

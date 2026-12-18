@@ -159,6 +159,31 @@ public actor MediaResolver {
         }
     }
 
+    /// What asking for a page came to.
+    enum PageAnswer: Sendable {
+        /// A successful response and its body.
+        case answered(Data, HTTPURLResponse)
+        /// An answer that can't be used, or an address that isn't
+        /// fetched: an error status, a redirect that leads nowhere
+        /// allowed, a name that resolves to a private address.
+        case refused
+        /// No answer at all: no network, a name that gave no address, or
+        /// the deadline passed first. Worth asking again soon.
+        case unanswered
+    }
+
+    /// Like `response`, telling a page that got no answer from one that
+    /// was refused, so a caller can try again sooner after the first.
+    func page(_ url: URL, headers: [String: String], upTo limit: Int, timeout: Duration) async -> PageAnswer {
+        await withDeadline(timeout) { () async -> PageAnswer? in
+            switch await self.lookup(url, limit: limit, headers: headers, timeout: timeout) {
+            case .fetched(let fetched): return .answered(fetched.data, fetched.response)
+            case .refused: return .refused
+            case .unanswered: return .unanswered
+            }
+        } ?? .unanswered
+    }
+
     private func fetchSize(_ url: String) async -> Size? {
         guard let target = URL(string: url),
               let fetched = await get(target, limit: ImageSize.prefixLength, headers: ["Range": "bytes=0-\(ImageSize.prefixLength - 1)"]),
@@ -196,9 +221,27 @@ public actor MediaResolver {
     /// that resolves only to public addresses, and the request connects to
     /// the address that was checked rather than resolving the name again.
     private func get(_ url: URL, limit: Int, headers: [String: String], timeout: Duration? = nil) async -> Fetched? {
+        guard case .fetched(let fetched) = await lookup(url, limit: limit, headers: headers, timeout: timeout) else { return nil }
+        return fetched
+    }
+
+    /// What `get` came to, with a refusal told apart from no answer.
+    private enum Lookup: Sendable {
+        case fetched(Fetched)
+        case refused
+        case unanswered
+    }
+
+    private func lookup(_ url: URL, limit: Int, headers: [String: String], timeout: Duration? = nil) async -> Lookup {
         var target = url
         for _ in 0...Self.redirectLimit {
-            guard let address = await publicAddress(of: target), !Task.isCancelled else { return nil }
+            let address: [UInt8]
+            switch await publicAddress(of: target) {
+            case .address(let found): address = found
+            case .notPublic: return .refused
+            case .unresolved: return .unanswered
+            }
+            guard !Task.isCancelled else { return .unanswered }
             var request = URLRequest(url: target, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: (timeout ?? self.timeout).seconds)
             // Pinned requests are written by hand, so nothing adds one for
             // us, and some hosts (Wikimedia) refuse requests without it.
@@ -206,22 +249,31 @@ public actor MediaResolver {
             for (field, value) in headers {
                 request.setValue(value, forHTTPHeaderField: field)
             }
-            guard let (data, response) = try? await client.send(request, upTo: limit, at: address) else { return nil }
+            let data: Data, response: HTTPURLResponse
+            do {
+                (data, response) = try await client.send(request, upTo: limit, at: address)
+            } catch ConnectorError.offline {
+                return .unanswered
+            } catch is CancellationError {
+                return .unanswered
+            } catch {
+                return .refused
+            }
             switch response.statusCode {
             case 200..<300:
-                return Fetched(data: data, url: target, status: response.statusCode,
-                               contentType: response.value(forHTTPHeaderField: "Content-Type"),
-                               contentLength: response.value(forHTTPHeaderField: "Content-Length"),
-                               contentRange: response.value(forHTTPHeaderField: "Content-Range"), response: response)
+                return .fetched(Fetched(data: data, url: target, status: response.statusCode,
+                                        contentType: response.value(forHTTPHeaderField: "Content-Type"),
+                                        contentLength: response.value(forHTTPHeaderField: "Content-Length"),
+                                        contentRange: response.value(forHTTPHeaderField: "Content-Range"), response: response))
             case 300..<400:
                 guard let location = response.value(forHTTPHeaderField: "Location"),
-                      let next = URL(string: location, relativeTo: target)?.absoluteURL else { return nil }
+                      let next = URL(string: location, relativeTo: target)?.absoluteURL else { return .refused }
                 target = next
             default:
-                return nil
+                return .refused
             }
         }
-        return nil
+        return .refused
     }
 
     /// Where an address leads, as far as its name and what the name
@@ -251,11 +303,20 @@ public actor MediaResolver {
     /// The address to connect to for `url`, when it is https to a public
     /// name whose every address is public. IPv4 is preferred, as the one
     /// most likely to be reachable.
-    private func publicAddress(of url: URL) async -> [UInt8]? {
-        guard url.scheme == "https", let host = url.host, PublicAddress.isPublicName(host),
-              let resolved = await addresses.resolve(host), !resolved.isEmpty,
-              resolved.allSatisfy(PublicAddress.isPublic) else { return nil }
-        return resolved.first { $0.count == 4 } ?? resolved.first
+    private func publicAddress(of url: URL) async -> Resolved {
+        guard url.scheme == "https", let host = url.host, PublicAddress.isPublicName(host) else { return .notPublic }
+        guard let resolved = await addresses.resolve(host), let first = resolved.first else { return .unresolved }
+        guard resolved.allSatisfy(PublicAddress.isPublic) else { return .notPublic }
+        return .address(resolved.first { $0.count == 4 } ?? first)
+    }
+
+    private enum Resolved {
+        case address([UInt8])
+        /// Not https, not a public name, or a name with an address that
+        /// isn't public.
+        case notPublic
+        /// A public name that gave no address.
+        case unresolved
     }
 
     private func remember<Value>(_ cache: inout [String: Value], _ key: String, _ value: Value) {
