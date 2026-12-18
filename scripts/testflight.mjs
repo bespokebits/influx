@@ -19,6 +19,15 @@
 //   scripts/testflight.mjs preview-status               its newest builds
 //   scripts/testflight.mjs preview-wait <build>         until both platforms' builds of that number reach testers
 //
+// When Xcode Cloud can't build, scripts/influx-testflight.sh builds Influx
+// itself on the build machine and uploads it (docs/device-builds.md). Such a
+// build belongs to no Xcode Cloud run, so `status` and `wait` don't see it.
+// Here:
+//
+//   scripts/testflight.mjs next-build                   the number for a build made there (scripts/build-number.mjs)
+//   scripts/testflight.mjs builds                       Influx's newest builds, whatever made them
+//   scripts/testflight.mjs upload-wait <build>          until both platforms' builds of that number reach testers
+//
 // The account's Xcode Cloud products share one build lane, so `start` refuses
 // (exit 3) while a run of any product is in progress, this one's included,
 // and says which. `--anyway` starts regardless. A run that never started
@@ -51,13 +60,14 @@ import { createSign } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { nextBuild, parseBuild } from "./build-number.mjs";
 import { unfinished } from "./xcode-cloud-lane.mjs";
 
 const BUNDLE_ID = "dev.bespokebits.influx";
 const PREVIEW_BUNDLE_ID = "dev.bespokebits.influx.preview";
 /** The internal testers' group, under this name in both apps. */
 const INTERNAL_GROUP = "Internal";
-/** How long `preview-wait` waits for an upload to show up at all, and for its builds to reach testers. */
+/** How long `preview-wait` and `upload-wait` wait for an upload to show up at all, and for its builds to reach testers. */
 const UPLOAD_MINUTES = 30;
 const PROCESSING_MINUTES = 90;
 const WORKFLOW = "TestFlight (manual)";
@@ -338,29 +348,52 @@ async function previewSetup() {
   if (added < missing.length) process.exit(1);
 }
 
-/** Preview's builds of one number, or its newest when no number is given. */
-async function previewBuilds(number) {
-  const preview = await previewApp();
+/** An app's builds of one number, or its newest when no number is given. */
+async function uploadedBuilds(app, number) {
   const which = number ? `&filter[version]=${number}` : "&sort=-uploadedDate";
-  return buildStates(await api(`/v1/builds?filter[app]=${preview.id}${which}&limit=6&include=preReleaseVersion,buildBetaDetail`));
+  return buildStates(await api(`/v1/builds?filter[app]=${app.id}${which}&limit=6&include=preReleaseVersion,buildBetaDetail`));
 }
 
-async function previewStatus() {
-  const builds = await previewBuilds();
-  if (builds.length === 0) console.log("Influx Preview has no builds yet");
+async function uploadedStatus(app) {
+  const builds = await uploadedBuilds(app);
+  if (builds.length === 0) console.log(`${app.attributes.name} has no builds yet`);
   for (const b of builds) console.log(buildLine(b));
 }
 
-/** Waits until the iOS and macOS builds of `number` are with the internal
+/** Every build number TestFlight has for an app, on either platform and in any version, expired ones too. */
+async function buildNumbers(app) {
+  const numbers = [];
+  let next = `/v1/builds?filter[app]=${app.id}&fields[builds]=version&limit=200`;
+  while (next) {
+    const page = await api(next);
+    numbers.push(...page.data.map((b) => b.attributes.version));
+    next = page.links?.next?.replace(API, "");
+  }
+  return numbers;
+}
+
+/** Prints the number for a build of Influx made now on the build machine,
+ *  and nothing else, so a script can take it. Exits 1 when no number above
+ *  the highest in TestFlight can be made. */
+async function nextBuildNumber() {
+  const numbers = await buildNumbers(await influxApp());
+  try {
+    console.log(nextBuild(numbers));
+  } catch (error) {
+    fail(error.message, 1);
+  }
+}
+
+/** Waits until an app's iOS and macOS builds of `number` are with the internal
  *  testers. Exits 1 when one fails, or when either hasn't shown up
  *  UPLOAD_MINUTES after the wait began: an upload App Store Connect refuses
  *  after accepting the file never becomes a build. It also gives up after
  *  PROCESSING_MINUTES, so builds that no group takes never hold it open. */
-async function previewWait(number) {
+async function uploadWait(app, number) {
   const started = Date.now();
   const deadline = started + UPLOAD_MINUTES * 60_000;
   for (;;) {
-    const builds = await previewBuilds(number);
+    const builds = await uploadedBuilds(app, number);
     const both = ["IOS", "MAC_OS"].every((p) => builds.some((b) => b.platform === p));
     if ((both && buildsReady(builds)) || buildsFailed(builds)) {
       for (const b of builds) console.log(buildLine(b));
@@ -401,7 +434,7 @@ async function external() {
   const groups = (await api(`/v1/apps/${app.id}/betaGroups`)).data;
   for (const g of groups) {
     const a = g.attributes;
-    console.log(`group "${a.name}": ${a.isInternalGroup ? "internal" : "external"}` +
+    console.log(`group "${a.name}": ${a.isInternalGroup ? `internal, ${a.hasAccessToAllBuilds ? "gets every build" : "gets only the builds added to it"}` : "external"}` +
       (a.isInternalGroup ? "" : `, public link ${a.publicLinkEnabled ? `on (${a.publicLink}, limit ${a.publicLinkLimit ?? "none"})` : "off"}`));
   }
   if (!groups.some((g) => !g.attributes.isInternalGroup)) console.log("external group: MISSING");
@@ -621,15 +654,15 @@ async function wait(number) {
   }
 }
 
-const USAGE = "usage: scripts/testflight.mjs start [branch] [--dry-run] [--anyway] | status | lane | external | prepare | submit <build> <what-to-test file> | public-link <limit> | wait <run number> | preview-setup | preview-status | preview-wait <build>";
+const USAGE = "usage: scripts/testflight.mjs start [branch] [--dry-run] [--anyway] | status | lane | external | prepare | submit <build> <what-to-test file> | public-link <limit> | wait <run number> | preview-setup | preview-status | preview-wait <build> | next-build | builds | upload-wait <build>";
 const [command, ...rest] = process.argv.slice(2);
 const flags = rest.filter((r) => r.startsWith("-"));
 const args = rest.filter((r) => !r.startsWith("-"));
 // Anything unexpected is refused before any request: a mistyped --dry-run
 // must not start a real build.
 const allowedFlags = command === "start" ? ["--dry-run", "--anyway"] : [];
-const maxArgs = { start: 1, status: 0, lane: 0, external: 0, prepare: 0, submit: 2, "public-link": 1, wait: 1, "preview-setup": 0, "preview-status": 0, "preview-wait": 1 }[command];
-const minArgs = { submit: 2, "public-link": 1, wait: 1, "preview-wait": 1 }[command] ?? 0;
+const maxArgs = { start: 1, status: 0, lane: 0, external: 0, prepare: 0, submit: 2, "public-link": 1, wait: 1, "preview-setup": 0, "preview-status": 0, "preview-wait": 1, "next-build": 0, builds: 0, "upload-wait": 1 }[command];
+const minArgs = { submit: 2, "public-link": 1, wait: 1, "preview-wait": 1, "upload-wait": 1 }[command] ?? 0;
 if (maxArgs === undefined || args.length > maxArgs || args.length < minArgs || flags.some((f) => !allowedFlags.includes(f))) fail(USAGE);
 switch (command) {
   case "start":
@@ -648,7 +681,8 @@ switch (command) {
     await prepare();
     break;
   case "submit":
-    if (!/^\d+$/.test(args[0])) fail(USAGE);
+    // A build made on the build machine has a dotted number.
+    if (!parseBuild(args[0])) fail(USAGE);
     await submit(args[0], args[1]);
     break;
   case "public-link": {
@@ -662,11 +696,21 @@ switch (command) {
     await previewSetup();
     break;
   case "preview-status":
-    await previewStatus();
+    await uploadedStatus(await previewApp());
     break;
   case "preview-wait":
     if (!/^\d+$/.test(args[0])) fail(USAGE);
-    await previewWait(args[0]);
+    await uploadWait(await previewApp(), args[0]);
+    break;
+  case "next-build":
+    await nextBuildNumber();
+    break;
+  case "builds":
+    await uploadedStatus(await influxApp());
+    break;
+  case "upload-wait":
+    if (!parseBuild(args[0])) fail(USAGE);
+    await uploadWait(await influxApp(), args[0]);
     break;
   case "wait": {
     const number = /^\d+$/.test(args[0] ?? "") ? Number(args[0]) : NaN;

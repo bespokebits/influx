@@ -1,36 +1,91 @@
 #!/usr/bin/env bash
-# Builds Influx Preview (ADR 0042) on this Mac from the checked-out commit and
-# uploads it to TestFlight, for internal testers. This is how a change gets
-# checked on devices before it merges; Influx itself is built by Xcode Cloud
-# after every merge (scripts/testflight.mjs, AGENTS.md, ADR 0042).
+# Builds Influx Preview (ADR 0042), or Influx itself, on this Mac from the
+# checked-out commit, for TestFlight.
+#
+# Influx Preview is how a change gets checked on devices before it merges,
+# for internal testers:
 #
 #   scripts/preview-testflight.sh           build, upload and wait for both
 #                                           platforms
 #   scripts/preview-testflight.sh --print   the commands, one per line,
 #                                           without running them
 #
+# Influx itself is built by Xcode Cloud (scripts/testflight.mjs, AGENTS.md).
+# `--app influx`, which scripts/influx-testflight.sh passes, makes the same
+# build here, for when Xcode Cloud can't (docs/device-builds.md):
+#
+#   scripts/influx-testflight.sh            archive both platforms and export
+#                                           them here, signed for App Store
+#                                           Connect; nothing is uploaded
+#   scripts/influx-testflight.sh --upload   archive, upload and wait for both
+#                                           platforms; only from a commit on
+#                                           origin/main
+#   --print with either                     the commands, without running them
+#
 # It needs Xcode signed in to the team's account, which signs and uploads
 # (automatic signing; no key or certificate is read from a file), and the
 # App Store Connect key that scripts/testflight.mjs uses, to follow the
-# upload. The working tree must be clean, so the build is its commit.
+# upload and, for Influx, to number the build. The working tree must be
+# clean, so the build is its commit.
 #
-# The build number is the UTC minute (YYMMDDHHMM), the same for both
-# platforms: unique and rising without asking App Store Connect.
+# Influx Preview's build number is the UTC minute (YYMMDDHHMM), the same for
+# both platforms: unique and rising without asking App Store Connect.
+# Influx's is the first integer of its highest build in TestFlight and the
+# UTC minute, such as 55.2612180317: above Xcode Cloud's build 55 and below
+# its build 56 (scripts/build-number.mjs). It is read from TestFlight before
+# anything is built, and nothing is built when it would not be the highest.
+#
+# Before an archive of Influx, this does what Xcode Cloud's post-clone hook
+# does (ci_scripts/ci_post_clone.sh): it copies Package.resolved into the
+# generated project, and the archives then build from those pins alone
+# (-disableAutomaticPackageResolution). Influx's archives are exported for
+# App Store Connect, as Xcode Cloud's are, so a build can go on to public
+# testers (scripts/testflight.mjs submit); Influx Preview's are for internal
+# testing only.
 #
 # INFLUX_XCODEBUILD, in the environment or in ~/.config/influx/devices.conf,
 # names a wrapper to run in place of `xcodebuild`, as in scripts/verify.sh.
+# Without it, INFLUX_LOCAL_XCODEBUILD does, the name
+# scripts/local-device-build.sh reads: a machine that names a wrapper under
+# either never gets a bare `xcodebuild` here. That one is written for a
+# build whose products must outlive the wrapper, which an archive does not
+# need, so a machine where the two would differ names INFLUX_XCODEBUILD too.
 # `--print` is for a session that may only start a build as a command of its
 # own: it runs each printed line itself, in order. INFLUX_PREVIEW_OUT names
-# the folder for the archives (default: a new one under TMPDIR).
+# the folder for Influx Preview's archives, and INFLUX_TESTFLIGHT_OUT the
+# folder for Influx's archives and exports (default: a new one under TMPDIR).
 #
 # INFLUX_SYNC_SERVER, in the environment or in devices.conf (the environment
 # wins, as for INFLUX_XCODEBUILD), names Influx Sync's server for this build
 # (ADR 0045), as an https origin: https://sync.example.com, a port allowed,
 # no path. Both archives then carry it; without it they name no server, as
 # every committed file does. The address is never written in the
-# repository: keep it in devices.conf or the environment.
+# repository: keep it in devices.conf or the environment. For Influx it
+# stands in for the Xcode Cloud workflow's variable of the same name, and
+# the run says only whether it is set.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+usage() {
+  echo "usage: scripts/preview-testflight.sh [--print] | scripts/influx-testflight.sh [--upload] [--print]" >&2
+  exit 2
+}
+app=preview upload=0 print=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --app) [[ "${2:-}" == preview || "${2:-}" == influx ]] || usage; app="$2"; shift 2 ;;
+    --upload) upload=1; shift ;;
+    --print) print=1; shift ;;
+    *) usage ;;
+  esac
+done
+if [[ "$app" == influx ]]; then
+  me=influx-testflight name="Influx" scheme=Influx
+else
+  # Influx Preview is always uploaded; the switch is Influx's.
+  [[ "$upload" == 0 ]] || usage
+  me=preview-testflight name="Influx Preview" scheme=InfluxPreview upload=1
+fi
 
 # devices.conf; ~/.config/flux is its older home.
 devices_env="${INFLUX_DEVICES_ENV:-}"
@@ -42,64 +97,105 @@ env_xcodebuild="${INFLUX_XCODEBUILD:-}"
 env_sync_server="${INFLUX_SYNC_SERVER:-}"
 # shellcheck source=/dev/null
 [[ -f "$devices_env" ]] && source "$devices_env"
-read -r -a xcodebuild_cmd <<<"${env_xcodebuild:-${INFLUX_XCODEBUILD:-xcodebuild}}"
+read -r -a xcodebuild_cmd <<<"${env_xcodebuild:-${INFLUX_XCODEBUILD:-${INFLUX_LOCAL_XCODEBUILD:-xcodebuild}}}"
 sync_server="${env_sync_server:-${INFLUX_SYNC_SERVER:-}}"
 # An https origin and nothing else: a dotted host of letters, digits and
 # hyphens, an optional port, no path, query or user.
 if [[ -n "$sync_server" && ! "$sync_server" =~ ^https://[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+(:[0-9]{1,5})?$ ]]; then
-  echo "preview-testflight: INFLUX_SYNC_SERVER must be an https origin with no path, such as https://sync.example.com" >&2
+  echo "$me: INFLUX_SYNC_SERVER must be an https origin with no path, such as https://sync.example.com" >&2
   exit 2
 fi
 sync_setting=()
 [[ -n "$sync_server" ]] && sync_setting=("INFLUX_SYNC_SERVER=$sync_server")
 
 if [[ -n "$(git status --porcelain)" ]]; then
-  echo "preview-testflight: the working tree has changes; commit them first, so the build is its commit" >&2
+  echo "$me: the working tree has changes; commit them first, so the build is its commit" >&2
+  exit 2
+fi
+# What the testers of Influx run is what main has; a commit that is not
+# there yet goes out as Influx Preview.
+if [[ "$app" == influx && "$upload" == 1 ]] && ! git merge-base --is-ancestor HEAD origin/main 2>/dev/null; then
+  echo "$me: Influx is uploaded only from a commit on origin/main, and this one is not there (fetch, or merge it first)" >&2
   exit 2
 fi
 commit="$(git rev-parse --short=7 HEAD)"
-build="$(date -u +%y%m%d%H%M)"
 tmp="${TMPDIR:-/tmp}"
-out="${INFLUX_PREVIEW_OUT:-${tmp%/}/influx-preview-$build}"
+pins=()
+if [[ "$app" == influx ]]; then
+  # Asked here, not among the commands below, so that nothing is built when
+  # there is no number above the highest one.
+  if ! build="$("$PWD/scripts/testflight.mjs" next-build)" || [[ -z "$build" ]]; then
+    echo "$me: no build number for Influx, so nothing was built" >&2
+    exit 1
+  fi
+  out="${INFLUX_TESTFLIGHT_OUT:-${tmp%/}/influx-testflight-$build}"
+  pins=(-disableAutomaticPackageResolution)
+  if [[ "$upload" == 1 ]]; then options=InfluxUpload.plist; else options=InfluxExport.plist; fi
+else
+  build="$(date -u +%y%m%d%H%M)"
+  out="${INFLUX_PREVIEW_OUT:-${tmp%/}/influx-preview-$build}"
+  options=PreviewUpload.plist
+fi
 out="${out%/}"
 
 archive() { # scheme, platform
   printf '%q ' "${xcodebuild_cmd[@]}" -project "$PWD/Influx.xcodeproj" -scheme "$1" \
     -destination "generic/platform=$2" -archivePath "$out/$1.xcarchive" -allowProvisioningUpdates \
+    ${pins[@]+"${pins[@]}"} \
     "CURRENT_PROJECT_VERSION=$build" "INFLUX_COMMIT=$commit" ${sync_setting[@]+"${sync_setting[@]}"} archive
   echo
 }
 # Xcode packages the app with `rsync` from the PATH, and only Apple's takes
 # the options it passes: with another first (Homebrew's), the export ends in
-# "Copy failed". So the upload runs with the system's tools first, and the
+# "Copy failed". So the export runs with the system's tools first, and the
 # rest of the PATH after them, where a wrapper named in INFLUX_XCODEBUILD and
-# whatever it runs are still found.
-upload() { # scheme
+# whatever it runs are still found. The options file says whether the export
+# is uploaded or kept in the folder.
+distribute() { # scheme
   printf '%q ' env "PATH=/usr/bin:/bin:/usr/sbin:/sbin:$PATH" "${xcodebuild_cmd[@]}" -exportArchive -archivePath "$out/$1.xcarchive" -exportPath "$out/$1" \
-    -exportOptionsPlist "$PWD/Configs/PreviewUpload.plist" -allowProvisioningUpdates
+    -exportOptionsPlist "$PWD/Configs/$options" -allowProvisioningUpdates
   echo
 }
 commands() {
-  # First, so a missing app record or key stops it before anything is built,
-  # and so the builds have a group to go to: it changes nothing when the
-  # group and its testers are there already.
-  printf '%q ' "$PWD/scripts/testflight.mjs" preview-setup; echo
+  if [[ "$app" == preview ]]; then
+    # First, so a missing app record or key stops it before anything is built,
+    # and so the builds have a group to go to: it changes nothing when the
+    # group and its testers are there already. Influx's own group is the one
+    # it copies from, and the build number above has asked for the key.
+    printf '%q ' "$PWD/scripts/testflight.mjs" preview-setup; echo
+  fi
   printf '%q ' xcodegen generate --spec "$PWD/project.yml"; echo
-  archive InfluxPreview-iOS iOS
-  archive InfluxPreview-macOS macOS
-  upload InfluxPreview-iOS
-  upload InfluxPreview-macOS
-  printf '%q ' "$PWD/scripts/testflight.mjs" preview-wait "$build"; echo
+  if [[ "$app" == influx ]]; then
+    # The pins, where Xcode reads them: inside the generated project, which
+    # git can't carry.
+    local swiftpm="$PWD/Influx.xcodeproj/project.xcworkspace/xcshareddata/swiftpm"
+    printf '%q ' mkdir -p "$swiftpm"; echo
+    printf '%q ' cp "$PWD/Package.resolved" "$swiftpm/Package.resolved"; echo
+  fi
+  archive "$scheme-iOS" iOS
+  archive "$scheme-macOS" macOS
+  distribute "$scheme-iOS"
+  distribute "$scheme-macOS"
+  if [[ "$app" == preview ]]; then
+    printf '%q ' "$PWD/scripts/testflight.mjs" preview-wait "$build"; echo
+  elif [[ "$upload" == 1 ]]; then
+    printf '%q ' "$PWD/scripts/testflight.mjs" upload-wait "$build"; echo
+  fi
 }
 
-case "${1:-}" in
-  --print) commands ;;
-  "")
-    echo "preview-testflight: Influx Preview 0.1.0 ($build) from $commit, archives in $out"
-    while IFS= read -r line; do
-      echo "+ $line"
-      eval "$line"
-    done < <(commands)
-    ;;
-  *) echo "usage: scripts/preview-testflight.sh [--print]" >&2; exit 2 ;;
-esac
+if [[ "$print" == 1 ]]; then
+  commands
+  exit 0
+fi
+echo "$me: $name 0.1.0 ($build) from $commit, archives in $out"
+if [[ "$app" == influx ]]; then
+  if [[ -n "$sync_server" ]]; then echo "$me: Influx Sync server: set"; else echo "$me: Influx Sync server: unset"; fi
+  if [[ "$upload" == 1 ]]; then echo "$me: both builds go to TestFlight"; else echo "$me: nothing is uploaded; pass --upload to send the builds to TestFlight"; fi
+fi
+while IFS= read -r line; do
+  echo "+ $line"
+  eval "$line"
+done < <(commands)
+if [[ "$app" == influx && "$upload" == 0 ]]; then
+  echo "$me: exported, not uploaded: $out/$scheme-iOS and $out/$scheme-macOS"
+fi

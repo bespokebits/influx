@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- How scripts/influx-testflight.sh exports an Influx archive when it is not
+     told to upload: signed for distribution exactly as InfluxUpload.plist
+     signs it, and kept in the export folder. It shows that this Mac can
+     sign Influx for App Store Connect without sending anything there. Keep
+     it the same as InfluxUpload.plist but for the destination. -->
+<plist version="1.0">
+<dict>
+	<key>method</key>
+	<string>app-store-connect</string>
+	<key>destination</key>
+	<string>export</string>
+	<key>signingStyle</key>
+	<string>automatic</string>
+	<key>manageAppVersionAndBuildNumber</key>
+	<false/>
+</dict>
+</plist>

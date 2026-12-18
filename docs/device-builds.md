@@ -16,6 +16,10 @@ takes builds. The steps below are only for the next outage, and even then
 they come after what a session can do itself (AGENTS.md, "Who does the
 work").
 
+When TestFlight takes builds and only Xcode Cloud can't make them, none of
+that applies: Influx goes to TestFlight from the build machine (see "When
+only Xcode Cloud can't build").
+
 ## Steps: a build on the devices while TestFlight is down
 
 On the build machine, in a session of its own (not over SSH), from an
@@ -201,6 +205,19 @@ so a local Influx build is the last TestFlight number and the minute, such as
 `devices.conf` when Xcode Cloud builds again. If a server refuses builds below
 a minimum, check the number against it too.
 
+A build of Influx that the build machine uploads to TestFlight
+(`scripts/influx-testflight.sh`) is numbered the same way, with nothing to
+set: it reads the highest build number TestFlight has for Influx, on either
+platform, and takes that number's first integer and the minute. After Xcode
+Cloud's build 55 that is `55.2612180317`, then `55.<a later minute>`; after
+Xcode Cloud builds 56 it is `56.<minute>`. So each upload is above the one
+before, and Xcode Cloud's next number is above them all. Apple's rules allow
+it: a build number is one to three integers separated by periods, at most 18
+characters, and a missing integer counts as zero, so 55 is 55.0
+(`scripts/build-number.mjs`). The script stops before building when the new
+number would not be the highest, which happens only for a second build in
+the same minute.
+
 ## Signing and handing the build over
 
 - **Build in a session on the build machine, not over SSH.** Signing reads the
@@ -218,6 +235,87 @@ a minimum, check the number against it too.
 - **Push.** A development-signed app gets a sandbox push token. CloudKit sorts
   that out itself; any server of our own that sends pushes by token must send
   these to Apple's sandbox gateway.
+
+## When only Xcode Cloud can't build
+
+On 2026-12-17 the developer account reached its Xcode Cloud usage limit
+(#494). TestFlight still took builds; only the workflow that builds Influx
+could not run. Influx then goes to TestFlight from the build machine, made
+by the script that already does this for Influx Preview:
+
+```sh
+scripts/influx-testflight.sh            # archive and export here; nothing is uploaded
+scripts/influx-testflight.sh --upload   # archive, upload and wait for both platforms
+```
+
+Run it in a session on the build machine, not over SSH, from a clean
+checkout. `--upload` is refused unless the commit is on `origin/main`: what
+the testers of Influx run is what `main` has, and a commit that is not there
+yet goes out as Influx Preview. `--print` with either form lists the
+commands without running them, for a session that may only start a build as
+a command of its own.
+
+What it needs:
+
+- Xcode signed in to the team's account. Automatic signing makes what is
+  missing in the account and keeps it: a development profile for
+  `dev.bespokebits.influx` on each platform for the archives, and an App
+  Store profile on each for the exports. The distribution certificates are
+  the ones Xcode manages for the team; none is kept in a file.
+- The App Store Connect key that `scripts/testflight.mjs` uses (its header
+  says where it is kept). The script numbers the build from what TestFlight
+  has, so even a run that uploads nothing reads the key.
+- In `devices.conf`: the wrapper to run in place of `xcodebuild`, if the
+  machine needs one, as `INFLUX_XCODEBUILD`. Without that name the script
+  runs the local builds' wrapper, `INFLUX_LOCAL_XCODEBUILD`, rather than a
+  bare `xcodebuild`; that one keeps build products an archive does not
+  need, so name `INFLUX_XCODEBUILD` where the two would differ.
+- Also in `devices.conf`: `INFLUX_SYNC_SERVER`, the address the Xcode Cloud
+  workflow keeps in its variable of the same name. The run prints
+  `Influx Sync server: set` or `unset`, never the address. A build made
+  with it unset has no Influx Cloud section.
+- XcodeGen on the PATH.
+
+What success looks like:
+
+- Without `--upload`, each archive ends `** ARCHIVE SUCCEEDED **`, each
+  export ends `** EXPORT SUCCEEDED **`, and the last line is
+  `influx-testflight: exported, not uploaded: <folder>/Influx-iOS and
+  <folder>/Influx-macOS`. The first folder holds `Influx.ipa` and the second
+  `Influx.pkg`, both signed for App Store Connect. Nothing left the machine.
+- With `--upload`, each export also says `Upload succeeded`, and the wait
+  then prints one line for each platform and exits 0:
+  `TestFlight IOS 0.1.0 (55.<minute>): VALID, internal IN_BETA_TESTING` and
+  the same for `MAC_OS`. Influx's internal group takes every build by
+  itself, so there is no step to add the build to it. It exits 1 when a
+  build fails processing, when either platform has not shown up after 30
+  minutes, or when the builds have not reached the testers after 90.
+  `scripts/testflight.mjs builds` shows the newest builds at any time;
+  `status` and `wait` show only Xcode Cloud's runs.
+
+A build made this way can go on to public testers as Xcode Cloud's can
+(`scripts/testflight.mjs submit <build> <file>`): its export is made for App
+Store Connect, not for internal testing only.
+
+What differs from Xcode Cloud's build:
+
+- **Package pins.** The same: the script copies `Package.resolved` into the
+  generated project, as `ci_scripts/ci_post_clone.sh` does, and the archives
+  build from those pins alone (`-disableAutomaticPackageResolution`).
+- **XcodeGen.** Xcode Cloud downloads the version the hook pins, by its
+  digest. Here the build machine's own XcodeGen generates the project.
+- **Xcode.** The build machine's, not the version the workflow names.
+- **The server's address.** From `devices.conf` or the environment, not from
+  the workflow's variable. Keep the two the same.
+- **The commit.** The version line names it (`INFLUX_COMMIT`); Xcode Cloud's
+  builds leave it empty.
+- **Tests.** The script archives; it runs no tests.
+- **Ignored files.** Xcode Cloud builds a new clone. Here a gitignored
+  `Configs/*.local.xcconfig` left in the checkout is read by the build and
+  does not make the working tree count as changed.
+
+When Xcode Cloud builds again, `scripts/testflight.mjs start` needs nothing
+changed: its next build number is above every number made here.
 
 ## When TestFlight is back
 
