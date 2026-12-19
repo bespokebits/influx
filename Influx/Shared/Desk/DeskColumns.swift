@@ -1,6 +1,7 @@
 // The Desk beside its sidebar (ADR 0059): the timeline at its fixed width,
 // then the spine and the reading pane; or, in a space too narrow for both,
-// the timeline with the pane folded to a tab on the trailing edge. The
+// the timeline alone, with an open page folded to a tab on the trailing
+// edge. The
 // timeline stays in one place in the view tree through every change here,
 // and its width never changes, so its rows are never laid out again.
 import SwiftUI
@@ -8,7 +9,6 @@ import InfluxKit
 
 struct DeskColumns<Timeline: View>: View {
     let desk: Desk
-    let viewName: String
     /// The timeline column, for the arrangement shown.
     @ViewBuilder let timeline: (DeskLayout.Arrangement) -> Timeline
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -26,8 +26,11 @@ struct DeskColumns<Timeline: View>: View {
                         // tab leaves.
                         .padding(.leading, folded ? max(0, (width - DeskLayout.tabWidth - DeskLayout.timelineWidth) / 2) : 0)
                     Spacer(minLength: 0)
-                    if folded {
-                        FoldedTab(desk: desk)
+                    // Only a page can be folded away: with nothing open
+                    // there is no tab. The timeline keeps its place either
+                    // way.
+                    if folded, let open = desk.open {
+                        FoldedTab(desk: desk, title: open.title)
                             .frame(width: DeskLayout.tabWidth)
                     }
                 }
@@ -61,12 +64,13 @@ struct DeskColumns<Timeline: View>: View {
     /// arrangement, so the pages pushed in it and where they were scrolled
     /// to are kept when the window crosses a breakpoint (an iPad turning
     /// round, a window resized) and while the folded pane is slid back.
-    /// Open, it fills the space beside the timeline. Folded, it slides out
-    /// over the timeline and, slid back, waits past the trailing edge.
+    /// Beside the timeline it fills the space there, empty paper with
+    /// nothing open. Folded, it slides out over the timeline with a page
+    /// and, slid back, waits past the trailing edge.
     private func pane(width: Double, folded: Bool) -> some View {
         let paneWidth = folded ? DeskLayout.slideOverWidth(in: width) : DeskLayout.paneWidth(in: width)
         let shown = !folded || desk.slidOver
-        return ReadingPane(desk: desk, viewName: viewName)
+        return ReadingPane(desk: desk)
             .frame(width: paneWidth)
             .overlay(alignment: .leading) {
                 Rectangle().fill(Color.paint(Broadsheet.rule)).frame(width: 1)
@@ -91,26 +95,38 @@ struct DeskColumns<Timeline: View>: View {
     }
 }
 
-/// The folded pane on the trailing edge: what it holds, written up the tab.
-/// A tap or click slides the pane out over the timeline.
+/// The page folded away on the trailing edge: its title, written up the
+/// tab in the timeline's own quiet colours. A tap or click slides the pane
+/// back out over the timeline.
 private struct FoldedTab: View {
     let desk: Desk
+    let title: String
 
     var body: some View {
         Button {
             desk.slidOver = true
         } label: {
-            ZStack {
-                Color.paint(Broadsheet.ink)
-                Text(label)
-                    .font(.system(size: 12, weight: .semibold))
-                    .tracking(0.6)
-                    .foregroundStyle(Color.paint(Broadsheet.paper))
-                    .lineLimit(1)
-                    .fixedSize()
-                    .rotationEffect(.degrees(90))
-            }
-            .contentShape(Rectangle())
+            // The title is laid out across the tab's height and then turned,
+            // so it never widens the tab.
+            Color.paint(Broadsheet.wash)
+                .overlay {
+                    GeometryReader { proxy in
+                        Text(label)
+                            .font(.system(size: 12, weight: .semibold))
+                            .tracking(0.6)
+                            .foregroundStyle(Color.paint(Broadsheet.ink2))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(width: max(0, proxy.size.height - 48))
+                            .rotationEffect(.degrees(90))
+                            .position(x: proxy.size.width / 2, y: proxy.size.height / 2)
+                    }
+                }
+                .overlay(alignment: .leading) {
+                    Rectangle().fill(Color.paint(Broadsheet.rule)).frame(width: 1)
+                }
+                .clipped()
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         #if os(iOS)
@@ -118,14 +134,10 @@ private struct FoldedTab: View {
         #endif
         .help("Show the Reader")
         .accessibilityLabel("Reader")
-        .accessibilityValue(label)
+        .accessibilityValue(title)
         .accessibilityHint("Slides the Reader out over the timeline")
         .accessibilityIdentifier("desk-tab")
     }
 
-    private var label: String {
-        if let open = desk.open { return "Reader · \(open.title)" }
-        let ahead = desk.tally.ahead.articleCount
-        return ahead == 0 ? "Reader" : "Reader · \(ahead.formatted()) article\(ahead == 1 ? "" : "s") ahead"
-    }
+    private var label: String { "Reader · \(title)" }
 }

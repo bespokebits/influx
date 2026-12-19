@@ -1,6 +1,5 @@
-// The Desk's reading pane (ADR 0059). It never closes: it shows the page
-// the reader opened, or with nothing open the articles ahead of their place.
-// It is the same on iPad and Mac.
+// The Desk's reading pane (ADR 0059): the page the reader opened, or empty
+// paper with nothing open. It is the same on iPad and Mac.
 import SwiftUI
 import InfluxKit
 #if os(macOS)
@@ -10,37 +9,30 @@ import AppKit
 /// The pane, wherever it shows: beside the timeline, or slid over it.
 struct ReadingPane: View {
     let desk: Desk
-    let viewName: String
 
     var body: some View {
         #if os(macOS)
         // Hosted on its own, so the pages' navigation titles and toolbar
         // items never reach the main window's title or toolbar.
-        PaneHost(desk: desk, viewName: viewName)
+        PaneHost(desk: desk)
         #else
-        ReadingPaneContent(desk: desk, viewName: viewName)
+        ReadingPaneContent(desk: desk)
         #endif
     }
 }
 
 struct ReadingPaneContent: View {
     let desk: Desk
-    let viewName: String
 
     var body: some View {
-        Group {
+        ZStack {
+            Color.paint(Broadsheet.paper)
             if let open = desk.open {
-                VStack(spacing: 0) {
-                    // A new page starts a new stack, with nothing pushed on it.
-                    ReaderPaneStack(root: open, interactions: desk.interactions, close: { desk.close() })
-                        .id(open.identity)
-                    AheadFooter(desk: desk)
-                }
-            } else {
-                AheadPage(desk: desk, viewName: viewName)
+                // A new page starts a new stack, with nothing pushed on it.
+                ReaderPaneStack(root: open, interactions: desk.interactions, close: { desk.close() })
+                    .id(open.identity)
             }
         }
-        .background(Color.paint(Broadsheet.paper))
         .foregroundStyle(Color.paint(Broadsheet.ink))
         .tint(Color.paint(Broadsheet.ink))
         // A container, so the controls inside keep their own identifiers.
@@ -156,55 +148,20 @@ extension ReaderDestination {
     }
 }
 
-/// Under an article that is one of those ahead: where it is among them,
-/// and the next one.
-private struct AheadFooter: View {
-    let desk: Desk
-
-    var body: some View {
-        if let index = desk.openArticleIndex {
-            VStack(spacing: 0) {
-                Rectangle().fill(Color.paint(Broadsheet.rule)).frame(height: 1)
-                HStack(spacing: 12) {
-                    Text("Article \(index + 1) of \(desk.tally.ahead.articleCount) ahead")
-                        .foregroundStyle(Color.paint(Broadsheet.ink2))
-                    Spacer(minLength: 12)
-                    if let next = desk.article(after: 1) {
-                        Button { desk.read(next) } label: {
-                            HStack(spacing: 6) {
-                                Text("Next: \(next.title ?? next.sourceTitle)").lineLimit(1)
-                                Image(systemName: "chevron.right")
-                            }
-                        }
-                        .buttonStyle(.plain)
-                        .keyboardShortcut("]", modifiers: .command)
-                        .help("Next article ahead (⌘])")
-                        .accessibilityIdentifier("pane-next-article")
-                    }
-                }
-                .font(.system(size: 13, weight: .medium))
-                .padding(.horizontal, 22)
-                .frame(height: 56)
-            }
-        }
-    }
-}
-
 #if os(macOS)
 /// The pane hosted in a view of its own, as the Reader panel was: its
 /// pages set navigation titles that are none of the window's.
 private struct PaneHost: NSViewRepresentable {
     let desk: Desk
-    let viewName: String
 
     func makeNSView(context: Context) -> NSHostingView<ReadingPaneContent> {
-        let hosting = NSHostingView(rootView: ReadingPaneContent(desk: desk, viewName: viewName))
+        let hosting = NSHostingView(rootView: ReadingPaneContent(desk: desk))
         hosting.sceneBridgingOptions = []
         return hosting
     }
 
     func updateNSView(_ hosting: NSHostingView<ReadingPaneContent>, context: Context) {
-        hosting.rootView = ReadingPaneContent(desk: desk, viewName: viewName)
+        hosting.rootView = ReadingPaneContent(desk: desk)
     }
 }
 #endif

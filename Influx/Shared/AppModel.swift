@@ -17,8 +17,8 @@ enum AppSettings {
     /// refused-action notice.
     static var sampleSignedOut: Bool { UserDefaults.standard.bool(forKey: "InfluxSampleSignedOut") }
     /// With the sample timeline, put the All view's place this many rows
-    /// before the newest (`-InfluxSampleAhead 40`), so the Desk's pane has
-    /// articles ahead to list. 0, the default, leaves no place.
+    /// before the newest (`-InfluxSampleAhead 40`), so the Desk's sidebar and
+    /// header have counts ahead to show. 0, the default, leaves no place.
     static var sampleAhead: Int { UserDefaults.standard.integer(forKey: "InfluxSampleAhead") }
     /// Show the hitch counter over the timeline.
     static var showScrollDiagnostics: Bool { UserDefaults.standard.bool(forKey: "InfluxShowScrollDiagnostics") }

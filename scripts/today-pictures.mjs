@@ -19,7 +19,7 @@ const UI_PATHS = ['Influx', 'InfluxKit/Sources/InfluxKit/Store/SeedFeed.swift', 
 const EXPECTED_SCREENS = [
   'ios:ios-timeline', 'ios:ios-sources',
   'ios:ipad-desk', 'ios:ipad-desk-open', 'ios:ipad-sources',
-  'mac:mac-wide-ahead', 'mac:mac-wide-open', 'mac:mac-narrow-ahead', 'mac:mac-narrow-open',
+  'mac:mac-wide', 'mac:mac-wide-open', 'mac:mac-narrow', 'mac:mac-narrow-open', 'mac:mac-narrow-tab',
 ];
 
 function git(...args) {

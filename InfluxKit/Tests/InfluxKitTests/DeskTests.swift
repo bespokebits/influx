@@ -70,13 +70,12 @@ private func store() async throws -> InfluxStore {
     return store
 }
 
-/// The sidebar's counts and the pane's list of what is ahead.
+/// The sidebar's counts.
 @Suite struct DeskCounts {
     @Test func nothingIsAheadBeforeTheReaderHasAPlace() async throws {
         let store = try await store()
-        let tally = try await store.deskTally(showing: SavedView.allID)
+        let tally = try await store.deskTally()
         #expect(tally.views[SavedView.allID] == 0)
-        #expect(tally.ahead == .none)
         // Every service with a source is listed, even with nothing ahead.
         #expect(tally.listedServices == [.mastodon, .rss])
         #expect(tally.services[.rss] == 0)
@@ -85,26 +84,10 @@ private func store() async throws -> InfluxStore {
     @Test func countsTheRowsAfterTheAllViewsPlace() async throws {
         let store = try await store()
         try await store.moveLastReadMarker(viewID: SavedView.allID, to: (t0.addingTimeInterval(10), "item:a"))
-        let tally = try await store.deskTally(showing: SavedView.allID)
+        let tally = try await store.deskTally()
         #expect(tally.views[SavedView.allID] == 4)
         #expect(tally.services == [.mastodon: 2, .rss: 2])
         #expect(tally.serviceColors[.rss] == 3, "the first RSS source's colour, by ID")
-        #expect(tally.ahead.total == 4)
-        #expect(tally.ahead.posts == 2)
-        #expect(tally.ahead.articleCount == 2)
-        #expect(tally.ahead.articles.map(\.mergeKey) == ["item:b", "item:d"])
-        #expect(tally.ahead.stoppedAt == t0.addingTimeInterval(10))
-    }
-
-    /// Next goes on to the last article ahead, however many there are.
-    @Test func everyArticleAheadIsListed() async throws {
-        let store = try await store()
-        try await store.insert((0..<150).map { item("x\($0)", in: rss, article: true, at: 100 + TimeInterval($0)) })
-        try await store.moveLastReadMarker(viewID: SavedView.allID, to: (t0.addingTimeInterval(50), "item:e"))
-        let ahead = try await store.deskTally(showing: SavedView.allID).ahead
-        #expect(ahead.articleCount == 150)
-        #expect(ahead.articles.count == 150)
-        #expect(ahead.articles.last?.mergeKey == "item:x149")
     }
 
     @Test func eachViewCountsFromItsOwnPlace() async throws {
@@ -113,13 +96,11 @@ private func store() async throws -> InfluxStore {
         try await store.save(view: social)
         try await store.moveLastReadMarker(viewID: SavedView.allID, to: (t0.addingTimeInterval(40), "item:d"))
         try await store.moveLastReadMarker(viewID: social.id, to: (t0.addingTimeInterval(10), "item:a"))
-        let tally = try await store.deskTally(showing: social.id)
+        let tally = try await store.deskTally()
         #expect(tally.views[SavedView.allID] == 1)
         #expect(tally.views[social.id] == 2)
         #expect(tally.views[SavedView.bookmarksID] == nil)
-        // The pane follows the view on screen; the services follow All.
-        #expect(tally.ahead.total == 2)
-        #expect(tally.ahead.articles.isEmpty)
+        // The services follow All.
         #expect(tally.services == [.mastodon: 1, .rss: 0])
     }
 
@@ -127,19 +108,19 @@ private func store() async throws -> InfluxStore {
         let store = try await store()
         try await store.moveLastReadMarker(viewID: SavedView.allID, to: (t0.addingTimeInterval(10), "item:a"))
         try await store.save(filter: ContentFilter(pattern: "Article", match: .keyword))
-        let tally = try await store.deskTally(showing: SavedView.allID)
+        let tally = try await store.deskTally()
         #expect(tally.views[SavedView.allID] == 2)
-        #expect(tally.ahead.articleCount == 0)
+        #expect(tally.services == [.mastodon: 2, .rss: 0])
     }
 
     @Test func theObservationFollowsThePlace() async throws {
         let store = try await store()
-        var values = store.observeDeskTally(showing: SavedView.allID).makeAsyncIterator()
+        var values = store.observeDeskTally().makeAsyncIterator()
         #expect(try await values.next()?.views[SavedView.allID] == 0)
         try await store.moveLastReadMarker(viewID: SavedView.allID, to: (t0.addingTimeInterval(30), "item:c"))
         var latest = try await values.next()
         while latest?.views[SavedView.allID] != 2, latest != nil { latest = try await values.next() }
-        #expect(latest?.ahead.articles.map(\.mergeKey) == ["item:d"])
+        #expect(latest?.services == [.mastodon: 1, .rss: 1])
     }
 
     @Test func servicesGroupTheirKinds() {

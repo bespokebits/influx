@@ -49,7 +49,7 @@ import Testing
         #expect(window.frame == frame)
         #expect(abs(controller.scrollView.frame.width - DeskLayout.timelineWidth) < 0.5)
 
-        // The same page again goes back to the articles ahead, as Esc does.
+        // The same page again closes it, as Esc does.
         controller.openReader(page, from: row)
         #expect(desk.open == nil)
         controller.openReader(page, from: row)
@@ -76,7 +76,7 @@ import Testing
     @Test func crossingTheFoldKeepsThePane() async throws {
         let app = AppModel.sample(count: 4)
         let desk = Desk(app: app)
-        let columns = DeskColumns(desk: desk, viewName: "All") { _ in Color.clear }
+        let columns = DeskColumns(desk: desk) { _ in Color.clear }
         let hosting = NSHostingView(rootView: columns)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 800),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: true)

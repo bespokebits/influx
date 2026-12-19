@@ -99,7 +99,7 @@ struct RootView: View {
         } detail: {
             VStack(spacing: 0) {
                 SignInAlert(accounts: app.accounts, states: app.feeds.states)
-                DeskColumns(desk: desk, viewName: app.views.selectedName) { arrangement in
+                DeskColumns(desk: desk) { arrangement in
                     deskTimeline(arrangement)
                 }
             }
@@ -140,8 +140,7 @@ struct RootView: View {
         .onChange(of: DeskLayout.sidebarFitsBeside(windowWidth: width), initial: true) { _, fits in
             sidebar = fits ? .all : .detailOnly
         }
-        .onAppear { desk.watch(viewID: app.views.selectedID) }
-        .onChange(of: app.views.selectedID) { _, viewID in desk.watch(viewID: viewID) }
+        .onAppear { desk.watch() }
     }
 
     /// "214 ahead of your place, oldest first".

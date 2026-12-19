@@ -5,7 +5,7 @@ import XCTest
 /// Copied temporarily into `InfluxUITests/` during a Mac capture run and removed on exit.
 /// Launches Influx offline with `-InfluxSeedTimeline YES` and records named `.keepAlways`
 /// screenshots in light and dark appearances. On an iPad simulator it records the Desk
-/// (ADR 0059) in landscape: the articles ahead, then one of them open in the pane.
+/// (ADR 0059) in landscape: nothing open, then an article open in the pane.
 final class TodayTourTests: XCTestCase {
     @MainActor
     private func snap(_ name: String) {
@@ -33,11 +33,14 @@ final class TodayTourTests: XCTestCase {
         XCTAssertTrue(timeline.waitForExistence(timeout: 15), "timeline did not appear (\(look))")
         XCTAssertTrue(timeline.staticTexts.firstMatch.waitForExistence(timeout: 15), "seeded timeline rows did not load (\(look))")
         if pad {
-            let all = app.descendants(matching: .any)
-            let article = all["ahead-article"].firstMatch
-            XCTAssertTrue(article.waitForExistence(timeout: 15), "the pane listed no articles ahead (\(look))")
             snap("ipad-desk-\(look)")
-            article.tap()
+            // The sample's articles are from its two feeds; rows are read
+            // as text. The tap goes on the article's title line.
+            let article = timeline.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@ OR label BEGINSWITH %@",
+                                                                    "Daring Fireball", "The Verge")).firstMatch
+            for _ in 0..<8 where !(article.exists && article.isHittable) { timeline.swipeDown() }
+            XCTAssertTrue(article.isHittable, "no article on screen (\(look))")
+            article.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: article.frame.width * 0.6, dy: 44)).tap()
             XCTAssertTrue(app.buttons["thread-done"].waitForExistence(timeout: 5), "the article did not open in the pane (\(look))")
             snap("ipad-desk-open-\(look)")
             app.buttons["thread-done"].tap()

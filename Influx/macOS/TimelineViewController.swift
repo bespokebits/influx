@@ -461,8 +461,8 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     }
 
     /// Opens the Reader on `destination` in the Desk's pane, from the row
-    /// with its merge key. The page already open, opened again, goes back
-    /// to the articles ahead, like a second click on a selected row.
+    /// with its merge key. The page already open, opened again, closes,
+    /// like a second click on a selected row.
     func openReader(_ destination: ReaderDestination, from row: TimelineRow? = nil) {
         if let desk {
             desk.show(destination, rowKey: row?.mergeKey)

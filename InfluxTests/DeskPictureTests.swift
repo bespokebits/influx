@@ -12,8 +12,9 @@ import AppKit
 #endif
 
 /// The Desk (ADR 0059) drawn in-process at the widths it is designed for,
-/// over the sample timeline, in light and dark: the articles ahead with
-/// nothing open, then an article open beside its row. Each picture is
+/// over the sample timeline, in light and dark: nothing open, then an
+/// article open beside its row and, where the pane folds, the article
+/// folded away to its tab. Each picture is
 /// attached to the test and written to the test's temporary folder, whose
 /// path the test prints. Macs draw with `cacheDisplay`, never a capture of
 /// the screen.
@@ -56,20 +57,25 @@ import AppKit
             let host = Host(RootView(app: app, desk: desk), size: CGSize(width: shape.width, height: shape.height), dark: dark)
             defer { host.close() }
             try await waitForRows(app.store)
-            for _ in 0..<100 where desk.showsPane && desk.tally.ahead.articleCount == 0 {
-                try await Task.sleep(for: .milliseconds(100))
-            }
             try await Task.sleep(for: .seconds(2))
             let look = dark ? "dark" : "light"
-            try record(host.picture(), "\(shape.name)-ahead-\(look)")
+            try record(host.picture(), "\(shape.name)-\(look)")
 
-            // An article ahead, opened as from its row.
+            // An article near the reader's place, opened as from its row.
             guard desk.showsPane else { continue }
             let rows = try await app.store.rows()
-            let article = try #require(desk.tally.ahead.articles.first ?? rows.last { $0.url != nil && $0.kind == .article })
-            desk.read(article)
+            let isArticle = { (row: TimelineRow) in row.kind == .article && row.url.flatMap(URL.init(string:)) != nil }
+            let article = try #require(rows.suffix(60).first(where: isArticle) ?? rows.last(where: isArticle))
+            let url = try #require(article.url.flatMap(URL.init(string:)))
+            desk.show(.article(ArticleDestination(row: article, url: url)), rowKey: article.mergeKey)
             try await Task.sleep(for: .seconds(2))
             try record(host.picture(), "\(shape.name)-open-\(look)")
+
+            // Folded, the article slid back to its tab.
+            guard desk.arrangement == .folded else { continue }
+            desk.slidOver = false
+            try await Task.sleep(for: .seconds(1))
+            try record(host.picture(), "\(shape.name)-tab-\(look)")
         }
     }
 
