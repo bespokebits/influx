@@ -3,7 +3,7 @@
 <img src="Influx/iOS/Assets.xcassets/AppIcon.appiconset/AppIcon.png" alt="Influx app icon: three coloured slips dropping into an ink tray" width="128" align="right">
 
 **One universal timeline for everything you follow.** Influx is a reader for
-iPhone and Mac that merges RSS feeds, Bluesky and Mastodon into a single
+iPhone, iPad and Mac that merges RSS feeds, Bluesky and Mastodon into a single
 timeline.
 
 - **Built for completionists.** Influx reads top to bottom, oldest first, and
