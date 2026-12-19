@@ -28,10 +28,15 @@ and commit them before proposing changes.
 
 ## Chrome inventory — what Influx HAS
 
-- **One single-column window (`InfluxApp.swift`, `RootView.swift`):** Shows the chronological
-  timeline directly (Mac can open multiple independent windows of the same single-column `WindowGroup`).
-- **macOS toolbar:** View menu (navigation placement), Sync button (opens `SyncStatusView` popover),
-  Sources button (opens Sources sheet), and Find field. Window title is the selected view's name.
+- **iPad and Mac** share the Desk (`RootView.swift`, `DeskColumns.swift`, ADR 0059).
+  The sidebar contains views, source counts, Add Source and sync status.
+  It can be hidden. The timeline is 440 points wide. When the detail area
+  is at least 818 points wide, a divider separates the timeline from the
+  reader. Closing an article leaves this reader empty. At smaller Desk
+  widths the reader slides over the timeline and can fold to a tab.
+- **Mac toolbar** shows the sidebar toggle, selected view, count ahead and Find.
+  On iPad the timeline header holds the view, count, Find and a button to
+  reveal the sidebar when hidden.
 - **iPhone chrome:** Top overlay controls and find bar above the timeline.
 - **Sheets & overlays:** Sources sheet (with add-source sheets), Views sheet, Thread sheet
   (presented by the timeline view controller), Sync status popover, and "Syncing in Progress" overlay.
@@ -40,8 +45,7 @@ and commit them before proposing changes.
 
 ## What Influx DOES NOT HAVE (do not invent these)
 
-- **No sidebar.**
-- **No three-pane or split-view layout.**
+- **No article list in the empty reader.**
 - **No theme picker** (only system Light and Dark Broadsheet themes).
 - **No sort toggle** (timeline is strictly oldest-first).
 - **No Mac screen capture:** Mac captures are drawn in-process only; if the Mac window toolbar
