@@ -185,17 +185,16 @@ import InfluxKit
         #expect(profile.absoluteString == "https://example.social/@ana")
     }
 
-    @Test func picturesAreCappedOnAWideWindow() async throws {
+    @Test func picturesUseTheFullPostWidth() async throws {
         var item = post()
         item.media = [Item.Media(kind: .image, url: "https://cdn.example/a.jpg", width: 2000, height: 1000)!]
         let row = try await row(item)
         let wide = RowEnvironment(width: 1100, scale: 2, dark: false, typography: type)
         let frame = try #require(RowLayout.geometry(for: row, in: wide).media.first)
-        #expect(frame.width == RowLayout.mediaMaxWidth)
-        #expect(frame.height == RowLayout.mediaMaxWidth / 2)
-        // A phone's column is narrower than the cap.
+        #expect(frame.maxX == wide.width - RowLayout.inset)
+        #expect(abs(frame.height - frame.width / 2) <= 0.5)
         let narrow = try #require(RowLayout.geometry(for: row, in: environment).media.first)
-        #expect(narrow.width < RowLayout.mediaMaxWidth)
+        #expect(narrow.maxX == environment.width - RowLayout.inset)
     }
 
     /// A rich post's media is references, not URLs: each is laid out at its

@@ -1,5 +1,4 @@
-// The Desk's reading pane (ADR 0059): the page the reader opened, or empty
-// paper with nothing open. It is the same on iPad and Mac.
+// A selected page in the Desk (ADR 0059).
 import SwiftUI
 import InfluxKit
 #if os(macOS)

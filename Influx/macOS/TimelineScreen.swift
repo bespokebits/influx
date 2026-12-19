@@ -10,6 +10,7 @@ struct TimelineScreen: NSViewControllerRepresentable {
     let jumps: TimelineJumps
     /// The window's way to this timeline for the Item menu.
     let items: TimelineItems
+    let windowTimeline: WindowTimeline
     /// The window's Desk, where pages open.
     var desk: Desk?
     /// Whether the Desk's spine shows beside the timeline, and the row the
@@ -17,15 +18,57 @@ struct TimelineScreen: NSViewControllerRepresentable {
     var showsSpine = false
     var openRowKey: String?
 
-    func makeNSViewController(context: Context) -> TimelineViewController {
-        TimelineViewController(app: app, viewID: viewID, jumps: jumps, items: items, desk: desk)
+    func makeNSViewController(context: Context) -> TimelineContainer {
+        let timeline = windowTimeline.controller(for: viewID) {
+            TimelineViewController(app: app, viewID: viewID, jumps: jumps, items: items, desk: desk)
+        }
+        return TimelineContainer(timeline)
     }
 
-    func updateNSViewController(_ controller: TimelineViewController, context: Context) {
-        controller.showDesk(spine: showsSpine, openRowKey: openRowKey)
+    func updateNSViewController(_ container: TimelineContainer, context: Context) {
+        container.timeline.showDesk(spine: showsSpine, openRowKey: openRowKey)
+    }
+}
+
+/// Give every SwiftUI mount its own host. SwiftUI may remove the previous
+/// host after mounting the next one, so it must never own the feed directly.
+final class TimelineContainer: NSViewController {
+    let timeline: TimelineViewController
+
+    init(_ timeline: TimelineViewController) {
+        self.timeline = timeline
+        super.init(nibName: nil, bundle: nil)
     }
 
-    static func dismantleNSViewController(_ controller: TimelineViewController, coordinator: ()) {
-        controller.tearDown()
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func loadView() {
+        let content = NSView(frame: timeline.view.bounds)
+        timeline.view.removeFromSuperview()
+        if timeline.parent != nil { timeline.removeFromParent() }
+        addChild(timeline)
+        timeline.view.autoresizingMask = [.width, .height]
+        content.addSubview(timeline.view)
+        view = content
+    }
+}
+
+/// A split view can remount its detail when a window grows. The window
+/// owns one timeline through those remounts. Only a different saved view
+/// or closing the window ends the timeline and saves its position.
+@MainActor
+final class WindowTimeline {
+    private var current: (viewID: String, controller: TimelineViewController)?
+
+    func controller(for viewID: String, make: () -> TimelineViewController) -> TimelineViewController {
+        if let current, current.viewID == viewID { return current.controller }
+        current?.controller.tearDown()
+        let controller = make()
+        current = (viewID, controller)
+        return controller
+    }
+
+    isolated deinit {
+        current?.controller.tearDown()
     }
 }

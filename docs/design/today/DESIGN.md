@@ -30,10 +30,12 @@ and commit them before proposing changes.
 
 - **iPad and Mac** share the Desk (`RootView.swift`, `DeskColumns.swift`, ADR 0059).
   The sidebar contains views, source counts, Add Source and sync status.
-  It can be hidden. The timeline is 440 points wide. When the detail area
-  is at least 818 points wide, a divider separates the timeline from the
-  reader. Closing an article leaves this reader empty. At smaller Desk
-  widths the reader slides over the timeline and can fold to a tab.
+  It opens on request. On iPad the header and rules span the feed, with
+  borderless posts centred at up to 600 points. Opening a page moves the
+  posts left and adds a reader on the right. Below 800 points it overlays
+  the feed. On Mac the posts fill the available width. Opening the reader
+  grows the window by up to 610 points when space permits. Closing the
+  reader restores the browsing width.
 - **Mac toolbar** shows the sidebar toggle, selected view, count ahead and Find.
   On iPad the timeline header holds the view, count, Find and a button to
   reveal the sidebar when hidden.
@@ -45,7 +47,7 @@ and commit them before proposing changes.
 
 ## What Influx DOES NOT HAVE (do not invent these)
 
-- **No article list in the empty reader.**
+- **No idle reader, article queue or folded tab.**
 - **No theme picker** (only system Light and Dark Broadsheet themes).
 - **No sort toggle** (timeline is strictly oldest-first).
 - **No Mac screen capture:** Mac captures are drawn in-process only; if the Mac window toolbar

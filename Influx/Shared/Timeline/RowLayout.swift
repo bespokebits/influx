@@ -93,9 +93,8 @@ enum RowLayout {
     static let linkPadding: CGFloat = 10
     /// Space between the avatar and the text column.
     static let avatarGap: CGFloat = 12
-    /// Images, link cards and quotes are never wider than this, so a wide
-    /// Mac window shows a picture at a comfortable reading size rather
-    /// than one that fills the column. A phone's column is narrower anyway.
+    /// Maximum width for quotes inside the Reader. Timeline media uses
+    /// the full text column the user chose.
     static let mediaMaxWidth: CGFloat = 560
     /// A link card's image goes across the top of the card when it is at
     /// least this much wider than tall; squarer images stay a thumbnail.
@@ -138,7 +137,6 @@ enum RowLayout {
         let avatar = CGRect(x: inset, y: top, width: side, height: side)
         let left = inset + side + avatarGap
         let textWidth = max(width - left - inset, 1)
-        let boxWidth = min(textWidth, mediaMaxWidth)
         let metaHeight = Broadsheet.lineHeight(type.meta)
         var y = top
 
@@ -216,12 +214,12 @@ enum RowLayout {
             y += gap + 4
             let padding = linkPadding
             let cardTop = y
-            if let image = card.image, CGFloat(image.aspect) >= largeCardAspect, boxWidth >= largeCardMinWidth {
+            if let image = card.image, CGFloat(image.aspect) >= largeCardAspect, textWidth >= largeCardMinWidth {
                 // A large card: the picture across the top, the words below.
-                let imageHeight = (boxWidth / CGFloat(image.aspect)).rounded()
-                linkImage = CGRect(x: left, y: y, width: boxWidth, height: imageHeight)
+                let imageHeight = (textWidth / CGFloat(image.aspect)).rounded()
+                linkImage = CGRect(x: left, y: y, width: textWidth, height: imageHeight)
                 y += imageHeight + padding
-                let inner = boxWidth - padding * 2
+                let inner = textWidth - padding * 2
                 linkSite = CGRect(x: left + padding, y: y, width: inner, height: metaHeight)
                 y += metaHeight + 2
                 let titleHeight = lines(RowText.linkTitle(card, type), width: inner, font: type.linkTitle, max: linkTitleLines)
@@ -238,9 +236,9 @@ enum RowLayout {
                 // A small card: site and title, with a square thumbnail
                 // only when there is room left for the text.
                 let height = (padding * 2 + metaHeight + 2 + Broadsheet.lineHeight(type.linkTitle) * linkTitleLines).rounded(.up)
-                var inner = boxWidth - padding * 2
-                if card.image != nil, boxWidth >= height * 3 {
-                    linkImage = CGRect(x: left + boxWidth - height, y: y, width: height, height: height)
+                var inner = textWidth - padding * 2
+                if card.image != nil, textWidth >= height * 3 {
+                    linkImage = CGRect(x: left + textWidth - height, y: y, width: height, height: height)
                     inner -= height
                 }
                 linkSite = CGRect(x: left + padding, y: y + padding, width: inner, height: metaHeight)
@@ -249,7 +247,7 @@ enum RowLayout {
                 y += height
             }
             let cardHeight = (y - cardTop).rounded(.up)
-            link = CGRect(x: left, y: cardTop, width: boxWidth, height: cardHeight)
+            link = CGRect(x: left, y: cardTop, width: textWidth, height: cardHeight)
             y = cardTop + cardHeight
         }
 
@@ -260,15 +258,15 @@ enum RowLayout {
             // An article's picture was sized from its file, so a small one
             // can be kept small.
             let keepSmall = row.kind == .article
-            media = MediaGrid.frames(for: row.media, width: boxWidth, keepingSmallImagesSmall: keepSmall).map { $0.offsetBy(dx: left, dy: top) }
-            y += MediaGrid.height(for: row.media, width: boxWidth, keepingSmallImagesSmall: keepSmall)
+            media = MediaGrid.frames(for: row.media, width: textWidth, keepingSmallImagesSmall: keepSmall).map { $0.offsetBy(dx: left, dy: top) }
+            y += MediaGrid.height(for: row.media, width: textWidth, keepingSmallImagesSmall: keepSmall)
         }
 
         var quote: CGRect?, quoteImage: CGRect?, quoteHeader: CGRect?, quoteBody: CGRect?, quoteSite: CGRect?
         if let quoted = row.quote {
             y += gap + 4
             let padding = linkPadding
-            let inner = boxWidth - padding * 2
+            let inner = textWidth - padding * 2
             let cardTop = y
             if quoted.isUnavailable {
                 // A fixed height, set by the text size alone: one line at
@@ -280,7 +278,7 @@ enum RowLayout {
                 y += line
             } else {
                 // The picture keeps its shape, like a single image in a post.
-                if let image = quoted.image, let frame = MediaGrid.frames(for: [image], width: boxWidth).first {
+                if let image = quoted.image, let frame = MediaGrid.frames(for: [image], width: textWidth).first {
                     quoteImage = frame.offsetBy(dx: left, dy: y)
                     y += frame.height
                 }
@@ -300,7 +298,7 @@ enum RowLayout {
                 y += metaHeight
             }
             y += padding
-            quote = CGRect(x: left, y: cardTop, width: boxWidth, height: y - cardTop)
+            quote = CGRect(x: left, y: cardTop, width: textWidth, height: y - cardTop)
         }
 
         var actions: [CGRect] = []

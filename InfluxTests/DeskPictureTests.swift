@@ -13,8 +13,7 @@ import AppKit
 
 /// The Desk (ADR 0059) drawn in-process at the widths it is designed for,
 /// over the sample timeline, in light and dark: nothing open, then an
-/// article open beside its row and, where the pane folds, the article
-/// folded away to its tab. Each picture is
+/// article open beside its row or over the timeline. Each picture is
 /// attached to the test and written to the test's temporary folder, whose
 /// path the test prints. Macs draw with `cacheDisplay`, never a capture of
 /// the screen.
@@ -39,8 +38,8 @@ import AppKit
     #else
     nonisolated static let shapes = [
         Shape(name: "mac-wide", width: 1440, height: 900),
-        Shape(name: "mac-medium", width: 1100, height: 800),
-        Shape(name: "mac-narrow", width: 720, height: 800),
+        Shape(name: "mac-medium", width: 1010, height: 800),
+        Shape(name: "mac-narrow", width: 520, height: 800),
     ]
     #endif
 
@@ -61,6 +60,15 @@ import AppKit
             let look = dark ? "dark" : "light"
             try record(host.picture(), "\(shape.name)-\(look)")
 
+            #if os(macOS)
+            let feed = try #require(host.timeline)
+            let before = feed.contentView.bounds
+            let layout = try #require((feed.documentView as? NSCollectionView)?.collectionViewLayout as? PrecomputedLayout)
+            let version = layout.model?.version
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(feed === host.timeline, "idle feed changed")
+            #endif
+
             // An article near the reader's place, opened as from its row.
             guard desk.showsPane else { continue }
             let rows = try await app.store.rows()
@@ -71,11 +79,18 @@ import AppKit
             try await Task.sleep(for: .seconds(2))
             try record(host.picture(), "\(shape.name)-open-\(look)")
 
-            // Folded, the article slid back to its tab.
-            guard desk.arrangement == .folded else { continue }
-            desk.slidOver = false
-            try await Task.sleep(for: .seconds(1))
-            try record(host.picture(), "\(shape.name)-tab-\(look)")
+            #if os(macOS)
+            #expect(feed === host.timeline)
+            #expect(feed.contentView.bounds == before)
+            #expect(layout.model?.version == version)
+            #endif
+            desk.close()
+            try await Task.sleep(for: .milliseconds(500))
+            #if os(macOS)
+            #expect(host.width == shape.width)
+            #expect(feed.contentView.bounds == before)
+            #expect(layout.model?.version == version)
+            #endif
         }
     }
 
@@ -136,6 +151,16 @@ private final class Host {
     }
     #else
     private let window: NSWindow
+    var width: CGFloat { window.frame.width }
+    var timeline: TimelineScrollView? {
+        guard let content = window.contentView else { return nil }
+        var views = [content]
+        while let view = views.popLast() {
+            if let feed = view as? TimelineScrollView { return feed }
+            views.append(contentsOf: view.subviews)
+        }
+        return nil
+    }
 
     init(_ view: some View, size: CGSize, dark: Bool) {
         window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .resizable, .fullSizeContentView],

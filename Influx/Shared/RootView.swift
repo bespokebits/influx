@@ -15,14 +15,14 @@ struct RootView: View {
     /// The window's Desk (ADR 0059): the reading pane and the sidebar's
     /// counts, kept across view switches.
     @State private var desk: Desk
-    /// Whether the Desk's sidebar shows. Set from the window's width when
-    /// it crosses `DeskLayout.sidebarBesideFrom`, and by the reader.
-    @State private var sidebar: NavigationSplitViewVisibility = .all
+    /// Showing the reader must never change the user's sidebar choice.
+    @State private var sidebar: NavigationSplitViewVisibility = .detailOnly
     @FocusState private var findFocused: Bool
     @Environment(\.scenePhase) private var scenePhase
     /// When the app last went to the background, for how long it was away.
     @State private var wentAwayAt: ContinuousClock.Instant?
     #if os(macOS)
+    @State private var windowTimeline = WindowTimeline()
     @Environment(\.controlActiveState) private var activeState
     #endif
 
@@ -41,9 +41,7 @@ struct RootView: View {
         if let error = app.storeError {
             StoreErrorView(error: error, retry: retry)
         } else {
-            withLifecycle(GeometryReader { geometry in
-                shell(width: geometry.size.width)
-            })
+            withLifecycle(shell)
             .onChange(of: SignInWatch(accounts: app.accounts.accounts, states: app.feeds.states), initial: true) { _, watch in
                 SignInNotices.update(accounts: watch.accounts, states: watch.states)
             }
@@ -60,15 +58,17 @@ struct RootView: View {
     /// The iPhone layout in a narrow window, the Desk in a wide one
     /// (ADR 0059). The Mac window is never narrower than the Desk.
     @ViewBuilder
-    private func shell(width: CGFloat) -> some View {
+    private var shell: some View {
         #if os(iOS)
-        if DeskLayout.arrangement(width: width) == .phone {
-            phone
-        } else {
-            deskShell(width: width)
+        GeometryReader { geometry in
+            if DeskLayout.arrangement(width: geometry.size.width) == .phone {
+                phone
+            } else {
+                deskShell
+            }
         }
         #else
-        deskShell(width: width)
+        deskShell
         #endif
     }
 
@@ -92,7 +92,7 @@ struct RootView: View {
 
     /// The Desk: the sidebar, then the timeline, the spine and the reading
     /// pane.
-    private func deskShell(width: CGFloat) -> some View {
+    private var deskShell: some View {
         NavigationSplitView(columnVisibility: $sidebar) {
             DeskSidebar(app: app, desk: desk, showSources: { showsSources = true }, editViews: { showsViews = true })
                 .navigationSplitViewColumnWidth(min: 200, ideal: DeskLayout.sidebarWidth - 20, max: 320)
@@ -137,9 +137,6 @@ struct RootView: View {
         .searchable(text: $find.query, isPresented: $find.isPresented, placement: .toolbar, prompt: "Find in Timeline")
         .searchFocused($findFocused)
         #endif
-        .onChange(of: DeskLayout.sidebarFitsBeside(windowWidth: width), initial: true) { _, fits in
-            sidebar = fits ? .all : .detailOnly
-        }
         .onAppear { desk.watch() }
     }
 
@@ -158,7 +155,6 @@ struct RootView: View {
             DeskTimelineHeader(title: app.views.selectedName, subtitle: aheadLine,
                                showsSidebarButton: sidebar == .detailOnly,
                                showSidebar: { sidebar = .all }, find: { find.begin() })
-                .padding(.trailing, arrangement == .desk ? DeskLayout.spineWidth : 0)
             timeline(arrangement)
         }
         #else
@@ -356,18 +352,18 @@ struct RootView: View {
     private func timelineScreen(_ arrangement: DeskLayout.Arrangement) -> TimelineScreen {
         // The spine shows only beside the pane; the open row's wash
         // wherever the pane does.
-        let spine = arrangement == .desk
+        let spine = arrangement == .desk && desk.open != nil
         let openRow = arrangement == .phone ? nil : desk.openRowKey
         #if os(iOS)
         // Under Find's bar and its matches or veil, or the folded pane slid
         // out over it, the timeline can't be reached by VoiceOver either.
-        let covered = find.isPresented || (arrangement == .folded && desk.slidOver)
+        let covered = find.isPresented || (arrangement == .folded && desk.open != nil)
         return TimelineScreen(app: app, viewID: app.views.selectedID, jumps: jumps, items: items,
                               isCovered: covered, syncHoldsScrolling: app.syncingGate?.coversTimeline == true,
                               desk: desk, showsSpine: spine, openRowKey: openRow)
         #else
         return TimelineScreen(app: app, viewID: app.views.selectedID, jumps: jumps, items: items,
-                              desk: desk, showsSpine: spine, openRowKey: openRow)
+                              windowTimeline: windowTimeline, desk: desk, showsSpine: spine, openRowKey: openRow)
         #endif
     }
 

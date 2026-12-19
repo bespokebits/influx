@@ -44,6 +44,7 @@ final class TodayTourTests: XCTestCase {
             XCTAssertTrue(app.buttons["thread-done"].waitForExistence(timeout: 5), "the article did not open in the pane (\(look))")
             snap("ipad-desk-open-\(look)")
             app.buttons["thread-done"].tap()
+            app.buttons["show-sidebar"].tap()
         } else {
             snap("ios-timeline-\(look)")
         }

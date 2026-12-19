@@ -34,8 +34,7 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
     /// The window's Desk: where pages open while it shows a reading pane.
     private let desk: Desk?
     /// The spine beside the timeline while the Desk shows the pane, with
-    /// its bar level with the open row (ADR 0059). The timeline keeps its
-    /// width; the spine is beside it, never over it.
+    /// its bar over the edge of the open row (ADR 0059).
     private let spine = SpineView()
     /// A wash over the open row, in the collection view's own coordinates
     /// so it scrolls with the row, never drawn into the row's bitmap.
@@ -157,8 +156,7 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
     // MARK: - The Desk's spine
 
     /// Shows or hides the spine, and marks the row the pane's page came
-    /// from. The timeline's own width stays as it is: the Desk gives this
-    /// view the spine's width on top of the timeline's.
+    /// from. The bar never takes width from the bitmap.
     func showDesk(spine shows: Bool, openRowKey key: String?) {
         loadViewIfNeeded()
         let changed = spine.isHidden == shows
@@ -169,11 +167,9 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
     }
 
     private func layOutSpine() {
-        let spineWidth = spine.isHidden ? 0 : CGFloat(DeskLayout.spineWidth)
         let bounds = view.bounds
-        let timelineFrame = CGRect(x: 0, y: 0, width: bounds.width - spineWidth, height: bounds.height)
-        if collectionView.frame != timelineFrame { collectionView.frame = timelineFrame }
-        spine.frame = CGRect(x: timelineFrame.maxX, y: 0, width: spineWidth, height: bounds.height)
+        if collectionView.frame != bounds { collectionView.frame = bounds }
+        spine.frame = CGRect(x: bounds.maxX - 3, y: 0, width: 3, height: bounds.height)
     }
 
     /// Puts the wash over the open row and the spine's bar level with it.
@@ -186,7 +182,7 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
             spine.mark(nil)
             return
         }
-        let frame = timeline.model.frame(ofRow: index)
+        let frame = layout.centered(timeline.model.frame(ofRow: index))
         openWash.frame = frame
         openWash.isHidden = false
         spine.mark(spine.isHidden ? nil : collectionView.convert(frame, to: spine))
@@ -242,7 +238,7 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
         // laying out for them would be thrown away a moment later.
         guard collectionView != nil, let window = view.window else { return }
         let environment = RowEnvironment(
-            width: collectionView.bounds.width,
+            width: DeskLayout.postWidth(in: collectionView.bounds.width),
             scale: traitCollection.displayScale,
             dark: traitCollection.userInterfaceStyle == .dark,
             typography: Typography(traits: traitCollection)
@@ -375,7 +371,7 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
     /// A wash over a Find result that fades, in the collection view's own
     /// coordinates so it scrolls with the row. It takes no touches.
     func flash(_ frame: CGRect) {
-        let mark = UIView(frame: frame)
+        let mark = UIView(frame: layout.centered(frame))
         mark.isUserInteractionEnabled = false
         mark.backgroundColor = UIColor.systemYellow.withAlphaComponent(0.25)
         mark.accessibilityIdentifier = "find-highlight"
@@ -395,9 +391,18 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
         !collectionView.isDecelerating
     }
 
+    /// Ignore the margins and map both taps and long presses to the same
+    /// bitmap coordinates, even while older rows are awaiting a resize.
+    private func postPoint(_ point: CGPoint) -> CGPoint? {
+        guard timeline.model.count > 0 else { return nil }
+        let row = timeline.model.row(at: point.y)
+        let frame = layout.centered(timeline.model.frame(ofRow: row))
+        guard frame.contains(point) else { return nil }
+        return CGPoint(x: point.x - frame.minX, y: point.y)
+    }
+
     @objc private func tapped(_ tap: UITapGestureRecognizer) {
-        guard presentedViewController == nil else { return }
-        let point = tap.location(in: collectionView)
+        guard presentedViewController == nil, let point = postPoint(tap.location(in: collectionView)) else { return }
         timeline.choose(at: point)
         guard let hit = timeline.hit(at: point) else { return }
         perform(hit)
@@ -469,7 +474,7 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
     /// A long press on a row shows its menu.
     func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath],
                         point: CGPoint) -> UIContextMenuConfiguration? {
-        guard presentedViewController == nil, let row = timeline.choose(at: point) else { return nil }
+        guard presentedViewController == nil, let point = postPoint(point), let row = timeline.choose(at: point) else { return nil }
         let actions = ItemAction.available(for: row)
         guard !actions.isEmpty else { return nil }
         return UIContextMenuConfiguration(actionProvider: { [weak self] _ in
@@ -511,7 +516,7 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
         case .reveal(let key):
             // A sheet from before, or the folded pane slid out, would hide
             // the row.
-            desk?.slidOver = false
+            if desk?.arrangement == .folded, desk?.open != nil { desk?.close() }
             if presentedViewController != nil {
                 dismiss(animated: false) { [weak self] in self?.timeline.reveal(key) }
             } else {
@@ -520,7 +525,7 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
         case .notice(let message):
             // Shown over the timeline, so a sheet from before closes first,
             // and the folded pane slides back.
-            desk?.slidOver = false
+            if desk?.arrangement == .folded, desk?.open != nil { desk?.close() }
             if presentedViewController != nil {
                 dismiss(animated: false) { [weak self] in self?.showNotice(message) }
             } else {
@@ -555,7 +560,7 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
             let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
             if let frame = timeline.visibleFrame(of: row) {
                 sheet.popoverPresentationController?.sourceView = collectionView
-                sheet.popoverPresentationController?.sourceRect = frame
+                sheet.popoverPresentationController?.sourceRect = layout.centered(frame)
             }
             present(sheet, animated: true)
         case .details:
@@ -896,20 +901,16 @@ final class TimelineCollectionView: UICollectionView {
 }
 
 
-/// The Desk's spine (ADR 0059): a soft gutter with a fold line, and a dark
+/// The Desk's spine (ADR 0059): a dark
 /// bar level with the row open in the pane.
 final class SpineView: UIView {
-    private let fold = UIView()
     private let bar = UIView()
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        backgroundColor = Broadsheet.wash
         clipsToBounds = true
         isUserInteractionEnabled = false
         accessibilityIdentifier = "desk-spine"
-        fold.backgroundColor = Broadsheet.rule
-        addSubview(fold)
         bar.backgroundColor = Broadsheet.ink
         bar.layer.cornerRadius = 2.5
         bar.isHidden = true
@@ -919,11 +920,6 @@ final class SpineView: UIView {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        fold.frame = CGRect(x: 8, y: 0, width: 1, height: bounds.height)
-    }
-
     /// Puts the bar level with `row`, in this view's coordinates; nil
     /// hides it.
     func mark(_ row: CGRect?) {
@@ -931,7 +927,7 @@ final class SpineView: UIView {
             bar.isHidden = true
             return
         }
-        bar.frame = CGRect(x: 6, y: row.minY, width: 5, height: row.height)
+        bar.frame = CGRect(x: 0, y: row.minY, width: bounds.width, height: row.height)
         bar.isHidden = false
     }
 }

@@ -26,12 +26,10 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     private var liveScrolling = false
     /// A link's request that came before the timeline was on screen.
     private var waitingRequest: TimelineItems.Request?
-    /// The window's Desk: pages open in its reading pane (ADR 0059), and
-    /// the window never widens for them.
+    /// The window's Desk manages expansion and restoration (ADR 0059).
     private let desk: Desk?
     /// The spine beside the timeline while the pane shows beside it, with
-    /// its bar level with the open row. The timeline keeps its width; the
-    /// spine is beside it, never over it.
+    /// its bar over the edge of the open row.
     let spine = SpineView()
     /// A wash over the open row, in the collection view's own coordinates
     /// so it scrolls with the row, never drawn into the row's bitmap.
@@ -175,6 +173,7 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
 
     override func viewDidAppear() {
         super.viewDidAppear()
+        if let window = view.window { desk?.window = window }
         updateEnvironment()
         if let request = waitingRequest {
             waitingRequest = nil
@@ -198,13 +197,13 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
             // A sheet from before, or the folded pane slid out, could hide
             // the row.
             closeSheet()
-            desk?.slidOver = false
+            if desk?.arrangement == .folded, desk?.open != nil { desk?.close() }
             timeline.reveal(key)
         case .notice(let message):
             // Shown over the timeline, so a sheet from before closes first,
             // and the folded pane slides back.
             closeSheet()
-            desk?.slidOver = false
+            if desk?.arrangement == .folded, desk?.open != nil { desk?.close() }
             showNotice(message)
         }
     }
@@ -221,8 +220,7 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     // MARK: - The Desk's spine
 
     /// Shows or hides the spine, and marks the row the pane's page came
-    /// from. The timeline's own width stays as it is: the Desk gives this
-    /// view the spine's width on top of the timeline's.
+    /// from. The bar never takes width from the bitmap.
     func showDesk(spine shows: Bool, openRowKey key: String?) {
         loadViewIfNeeded()
         let changed = spine.isHidden == shows
@@ -233,11 +231,9 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     }
 
     private func layOutSpine() {
-        let spineWidth = spine.isHidden ? 0 : CGFloat(DeskLayout.spineWidth)
         let bounds = view.bounds
-        let timelineFrame = NSRect(x: 0, y: 0, width: bounds.width - spineWidth, height: bounds.height)
-        if scrollView.frame != timelineFrame { scrollView.frame = timelineFrame }
-        spine.frame = NSRect(x: timelineFrame.maxX, y: 0, width: spineWidth, height: bounds.height)
+        if scrollView.frame != bounds { scrollView.frame = bounds }
+        spine.frame = CGRect(x: bounds.maxX - 3, y: 0, width: 3, height: bounds.height)
     }
 
     /// Puts the wash over the open row and the spine's bar level with it.
@@ -293,7 +289,7 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     }
 
     private func updateEnvironment() {
-        guard let window = view.window else { return }
+        guard let window = view.window, desk?.resizing != true else { return }
         timeline.use(RowEnvironment(
             width: scrollView.contentSize.width,
             scale: window.backingScaleFactor,
@@ -465,6 +461,7 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     /// like a second click on a selected row.
     func openReader(_ destination: ReaderDestination, from row: TimelineRow? = nil) {
         if let desk {
+            desk.window = view.window
             desk.show(destination, rowKey: row?.mergeKey)
         } else {
             presentSheet(ReaderSheet(root: destination, interactions: interactions) { [weak self] in self?.closeSheet() })
@@ -767,10 +764,9 @@ private final class FindHighlight: NSView {
 }
 
 
-/// The Desk's spine (ADR 0059): a soft gutter with a fold line, and a dark
+/// The Desk's spine (ADR 0059): a dark
 /// bar level with the row open in the pane.
 final class SpineView: NSView {
-    private let fold = CALayer()
     private let bar = CALayer()
     /// Where the bar is, for tests; nil while it is hidden.
     private(set) var barFrame: NSRect?
@@ -779,7 +775,6 @@ final class SpineView: NSView {
         super.init(frame: frame)
         wantsLayer = true
         layer?.masksToBounds = true
-        layer?.addSublayer(fold)
         bar.cornerRadius = 2.5
         bar.isHidden = true
         layer?.addSublayer(bar)
@@ -795,18 +790,8 @@ final class SpineView: NSView {
 
     override func updateLayer() {
         effectiveAppearance.performAsCurrentDrawingAppearance {
-            layer?.backgroundColor = Broadsheet.wash.cgColor
-            fold.backgroundColor = Broadsheet.rule.cgColor
             bar.backgroundColor = Broadsheet.ink.cgColor
         }
-    }
-
-    override func layout() {
-        super.layout()
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        fold.frame = CGRect(x: 8, y: 0, width: 1, height: bounds.height)
-        CATransaction.commit()
     }
 
     /// Puts the bar level with `row`, in this view's coordinates; nil
@@ -815,7 +800,7 @@ final class SpineView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         if let row {
-            let frame = NSRect(x: 6, y: row.minY, width: 5, height: row.height)
+            let frame = NSRect(x: 0, y: row.minY, width: bounds.width, height: row.height)
             bar.frame = frame
             bar.isHidden = false
             barFrame = frame

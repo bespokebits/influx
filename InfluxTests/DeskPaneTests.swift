@@ -5,9 +5,8 @@ import SwiftUI
 import Testing
 @testable import Influx
 
-// On the Mac a row opens in the Desk's reading pane (ADR 0059), never in a
-// sheet or a panel over the timeline. The window keeps its size, the rows
-// keep their width, and the spine's bar sits level with the open row.
+// On the Mac a row opens in the Desk's reading pane (ADR 0059), with room
+// added for the page only while it is open.
 @MainActor
 @Suite(.serialized) struct DeskPane {
     private func timeline(spine: Bool) async throws -> (TimelineViewController, NSWindow, Desk, TimelineRow) {
@@ -15,7 +14,7 @@ import Testing
         let desk = Desk(app: app)
         desk.arrangement = spine ? .desk : .folded
         let controller = TimelineViewController(app: app, viewID: "all", jumps: TimelineJumps(), items: TimelineItems(), desk: desk)
-        let width = DeskLayout.timelineWidth + (spine ? DeskLayout.spineWidth : 0)
+        let width = 520.0
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 900),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: true)
         window.contentViewController = controller
@@ -35,36 +34,79 @@ import Testing
         .article(ArticleDestination(row: row, url: try #require(URL(string: row.url ?? ""))))
     }
 
-    @Test func aRowOpensInThePaneAndTheWindowKeepsItsSize() async throws {
+    @Test func selectionExpandsOnceAndBothWaysOfClosingRestoreTheWindow() async throws {
         let (controller, window, desk, row) = try await timeline(spine: true)
         defer { controller.tearDown() }
         let frame = window.frame
-        #expect(abs(controller.scrollView.frame.width - DeskLayout.timelineWidth) < 0.5)
+        let visible = try #require(window.screen?.visibleFrame)
+        let expanded = try #require(DeskLayout.expandedFrame(frame, visible: visible))
 
         let page = try article(row)
         controller.openReader(page, from: row)
         #expect(desk.open == page)
         #expect(desk.openRowKey == row.mergeKey)
         #expect(controller.presentedViewControllers?.isEmpty ?? true)
-        #expect(window.frame == frame)
-        #expect(abs(controller.scrollView.frame.width - DeskLayout.timelineWidth) < 0.5)
+        #expect(window.frame.width == expanded.width)
+        let other = ReaderDestination.article(ArticleDestination(row: row, url: try #require(URL(string: "https://example.org/next"))))
+        controller.openReader(other, from: row)
+        #expect(desk.open == other)
+        #expect(window.frame.width == expanded.width)
 
         // The same page again closes it, as Esc does.
-        controller.openReader(page, from: row)
+        controller.openReader(other, from: row)
         #expect(desk.open == nil)
+        #expect(window.frame.width == frame.width)
         controller.openReader(page, from: row)
         controller.cancelOperation(nil)
         #expect(desk.open == nil)
+        #expect(window.frame.width == frame.width)
     }
 
-    /// Folding the pane hides the spine and gives its width back to the
-    /// window, not to the rows: they keep their width, so nothing is laid
-    /// out again.
-    @Test func foldingThePaneKeepsTheRowsWidth() async throws {
+    /// Report full screen without taking over the test machine's display.
+    private final class TestWindow: NSWindow {
+        var inFullScreen = false
+        override var styleMask: NSWindow.StyleMask {
+            get { inFullScreen ? super.styleMask.union(.fullScreen) : super.styleMask }
+            set { super.styleMask = newValue }
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func closingInFullScreenPreservesTheBrowsingWidth(reopen: Bool) async throws {
+        let (controller, other, desk, row) = try await timeline(spine: false)
+        defer { controller.tearDown() }
+        let window = TestWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 650),
+                                styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+        desk.window = window
+        let page = try article(row)
+        let before = window.frame
+        desk.show(page, rowKey: row.mergeKey)
+        let expanded = window.frame
+        #expect(expanded.width > before.width)
+        window.inFullScreen = true
+        desk.close()
+        #expect(window.frame == expanded)
+        #expect(desk.extraWidth == 0)
+        if reopen { desk.show(page, rowKey: row.mergeKey) }
+
+        window.inFullScreen = false
+        NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: other)
+        #expect(window.frame == expanded)
+        NotificationCenter.default.post(name: NSWindow.didExitFullScreenNotification, object: window)
+        if reopen {
+            #expect(window.frame == expanded)
+            #expect(desk.extraWidth == expanded.width - before.width)
+            desk.close()
+        }
+        #expect(window.frame.width == before.width)
+        #expect(desk.extraWidth == 0)
+    }
+
+    @Test func hidingTheMarkerKeepsTheRowsWidth() async throws {
         let (controller, window, _, _) = try await timeline(spine: true)
         defer { controller.tearDown() }
         let rowWidth = controller.scrollView.contentSize.width
-        window.setContentSize(NSSize(width: DeskLayout.timelineWidth, height: 900))
+        #expect(controller.scrollView.frame.width == window.contentView?.bounds.width)
         controller.showDesk(spine: false, openRowKey: nil)
         controller.view.layoutSubtreeIfNeeded()
         #expect(controller.scrollView.contentSize.width == rowWidth)
@@ -74,8 +116,11 @@ import Testing
     /// Crossing the fold keeps the very same pane, so the pages pushed in
     /// it and where they were scrolled to survive a window resized past it.
     @Test func crossingTheFoldKeepsThePane() async throws {
-        let app = AppModel.sample(count: 4)
-        let desk = Desk(app: app)
+        let (controller, original, desk, row) = try await timeline(spine: false)
+        defer {
+            controller.tearDown()
+            original.contentViewController = nil
+        }
         let columns = DeskColumns(desk: desk) { _ in Color.clear }
         let hosting = NSHostingView(rootView: columns)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 800),
@@ -95,7 +140,12 @@ import Testing
             try await Task.sleep(for: .milliseconds(100))
             hosting.layoutSubtreeIfNeeded()
         }
-        try await resize(1100)
+        try await resize(520)
+        #expect(pane() == nil)
+        desk.window = window
+        desk.show(try article(row), rowKey: row.mergeKey)
+        let expanded = window.frame.width
+        try await resize(expanded)
         #expect(desk.arrangement == .desk)
         let wide = try #require(pane())
 
@@ -103,9 +153,14 @@ import Testing
         #expect(desk.arrangement == .folded)
         #expect(pane() === wide)
 
-        try await resize(1100)
+        try await resize(expanded)
         #expect(desk.arrangement == .desk)
         #expect(pane() === wide)
+        desk.close()
+        #expect(window.frame.width == 520)
+        try await Task.sleep(for: .milliseconds(400))
+        hosting.layoutSubtreeIfNeeded()
+        #expect(pane() == nil)
     }
 
     @Test func theSpinesBarSitsLevelWithTheOpenRow() async throws {

@@ -12,8 +12,8 @@ import Testing
 
     @Test func halfAScreenFoldsThePane() {
         // Half of a 13-inch iPad in landscape, an iPad mini in portrait,
-        // and a narrow Mac window.
-        for width in [500.0, 683, 744, 817] {
+        // and a narrow iPad window.
+        for width in [500.0, 683, 744, 799] {
             #expect(DeskLayout.arrangement(width: width) == .folded, "\(width)")
         }
     }
@@ -21,28 +21,30 @@ import Testing
     @Test func portraitAndLandscapeShowThePane() {
         // An 11-inch iPad in portrait, a 13-inch in portrait, an 11-inch in
         // landscape, and what's left beside a sidebar on a 13-inch.
-        for width in [818.0, 834, 1032, 1194, 1376 - DeskLayout.sidebarWidth] {
+        for width in [800.0, 834, 1032, 1194, 1376 - DeskLayout.sidebarWidth] {
             #expect(DeskLayout.arrangement(width: width) == .desk, "\(width)")
         }
-        #expect(DeskLayout.narrowestOpenPane == 818)
+        #expect(DeskLayout.narrowestOpenPane == 800)
     }
 
-    @Test func theSidebarSitsBesideOnlyInAWideWindow() {
-        #expect(DeskLayout.sidebarFitsBeside(windowWidth: 1376))
-        #expect(DeskLayout.sidebarFitsBeside(windowWidth: 1440))
-        #expect(!DeskLayout.sidebarFitsBeside(windowWidth: 1194))
-        #expect(!DeskLayout.sidebarFitsBeside(windowWidth: 1032))
-        // Beside the sidebar, the rest is always wide enough for the pane.
-        #expect(DeskLayout.arrangement(width: DeskLayout.sidebarBesideFrom - DeskLayout.sidebarWidth) == .desk)
+    @Test func postsKeepTheirMeasureWhenAPageOpens() {
+        for (width, column) in [(1180.0, 600.0), (1376, 600), (820, 440), (800, 440), (590, 590), (375, 375)] {
+            #expect(DeskLayout.postWidth(in: width) == column)
+            #expect(DeskLayout.postWidth(in: column) == column)
+        }
+        #expect(DeskLayout.slideOverWidth(in: 590) == 526)
+        #expect(DeskLayout.slideOverWidth(in: 300) == 300)
     }
 
-    @Test func thePaneTakesWhatTheTimelineLeaves() {
-        #expect(DeskLayout.paneWidth(in: 834) == 376)
-        #expect(DeskLayout.paneWidth(in: 1194) == 736)
-        #expect(DeskLayout.paneWidth(in: 700) == DeskLayout.narrowestPane)
-        #expect(DeskLayout.slideOverWidth(in: 683) == 619)
-        #expect(DeskLayout.slideOverWidth(in: 817) == 640)
-        #expect(DeskLayout.slideOverWidth(in: 500) == 436)
+    @Test func expansionRespectsTheCurrentDisplay() {
+        let screen = CGRect(x: -1920, y: 64, width: 1920, height: 1000)
+        let start = CGRect(x: -1820, y: 100, width: 1010, height: 800)
+        #expect(DeskLayout.expandedFrame(start, visible: screen) == CGRect(x: -1820, y: 100, width: 1620, height: 800))
+        let right = CGRect(x: -520, y: 100, width: 520, height: 800)
+        #expect(DeskLayout.expandedFrame(right, visible: screen) == CGRect(x: -1130, y: 100, width: 1130, height: 800))
+        let large = CGRect(x: -1920, y: 100, width: 1560, height: 800)
+        #expect(DeskLayout.expandedFrame(large, visible: screen)?.width == 1920)
+        #expect(DeskLayout.expandedFrame(large.insetBy(dx: -1, dy: 0), visible: screen) == nil)
     }
 }
 

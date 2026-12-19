@@ -32,22 +32,29 @@ final class DeskTests: XCTestCase {
         add(attachment)
     }
 
-    /// The sidebar, the timeline and the pane side by side, the pane empty
-    /// with nothing open. Tapping an article's row opens it in the pane,
-    /// the layout holds in portrait, and the pane's close button leaves it
-    /// empty again.
+    /// The full-width feed has a centred column of posts. Only selection
+    /// adds the pane. Rotation keeps the article and closing fills the window.
     @MainActor
     func testAnArticleOpensInThePane() throws {
         let app = try launch()
         let all = app.descendants(matching: .any)
-        XCTAssertTrue(all["desk-sidebar"].waitForExistence(timeout: 5))
+        let timeline = app.collectionViews["timeline"]
+        let row = timeline.staticTexts.firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertFalse(all["reading-pane"].exists)
+        XCTAssertEqual(timeline.frame.width, app.frame.width, accuracy: 2)
+        XCTAssertEqual(row.frame.midX, timeline.frame.midX, accuracy: 1)
+        XCTAssertEqual(row.frame.width, 600, accuracy: 1)
+        XCTAssertLessThan(app.buttons["show-sidebar"].frame.maxX, row.frame.minX)
+        XCTAssertGreaterThan(app.buttons["find-button"].frame.minX, row.frame.maxX)
         XCTAssertFalse(app.buttons["thread-done"].exists, "nothing is open at launch")
         XCTAssertFalse(app.buttons["sources-button"].exists && app.buttons["sources-button"].frame.minX > app.frame.midX,
                        "the iPhone's buttons don't show in the Desk")
         snap("ipad-desk-landscape")
 
         try openArticle(in: app)
-        XCTAssertFalse(all["desk-tab"].exists, "the pane is beside the timeline, not folded")
+        XCTAssertEqual(timeline.frame.width, 600, accuracy: 1)
+        XCTAssertEqual(row.frame.width, 600, accuracy: 1)
         snap("ipad-desk-open-landscape")
 
         XCUIDevice.shared.orientation = .portrait
@@ -56,7 +63,9 @@ final class DeskTests: XCTestCase {
 
         app.buttons["thread-done"].tap()
         XCTAssertTrue(app.buttons["thread-done"].waitForNonExistence(timeout: 5))
-        XCTAssertFalse(all["desk-tab"].exists)
+        XCTAssertFalse(all["reading-pane"].exists)
+        XCTAssertEqual(timeline.frame.width, app.frame.width, accuracy: 2)
+        XCTAssertEqual(row.frame.midX, timeline.frame.midX, accuracy: 1)
         snap("ipad-desk-portrait")
         XCUIDevice.shared.orientation = .landscapeLeft
     }
@@ -79,6 +88,7 @@ final class DeskTests: XCTestCase {
     @MainActor
     func testTheSidebarOpensSources() throws {
         let app = try launch()
+        app.buttons["show-sidebar"].tap()
         let add = app.buttons["sources-button"].firstMatch
         XCTAssertTrue(add.waitForExistence(timeout: 5))
         add.tap()

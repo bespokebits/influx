@@ -1,6 +1,7 @@
 // A timeline cell. It shows the row's finished bitmap and draws nothing
 // itself.
 import UIKit
+import InfluxKit
 
 final class TimelineCell: UICollectionViewCell {
     override init(frame: CGRect) {
@@ -12,6 +13,31 @@ final class TimelineCell: UICollectionViewCell {
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// Extend the bitmap's hairline through the margins of a centred feed.
+    /// The cell itself stays narrow for VoiceOver and hit testing.
+    private var fullRule: UIView?
+
+    override func apply(_ layoutAttributes: UICollectionViewLayoutAttributes) {
+        super.apply(layoutAttributes)
+        let frame = layoutAttributes.frame
+        guard frame.minX > 0 || frame.width >= DeskLayout.narrowestDesk else {
+            fullRule?.isHidden = true
+            return
+        }
+        if fullRule == nil {
+            clipsToBounds = false
+            let rule = UIView()
+            rule.isUserInteractionEnabled = false
+            rule.backgroundColor = Broadsheet.rule
+            addSubview(rule)
+            fullRule = rule
+        }
+        let hairline = 1 / max(1, traitCollection.displayScale)
+        fullRule?.isHidden = false
+        fullRule?.frame = CGRect(x: -frame.minX, y: frame.height - hairline,
+                                 width: frame.width + 2 * frame.minX, height: hairline)
+    }
 
     /// Builds the VoiceOver text when it's read, not when the cell is shown.
     private var label: (() -> String)?
