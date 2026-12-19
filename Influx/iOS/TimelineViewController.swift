@@ -31,11 +31,22 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
     private var launchTimed = false
     /// A link's request that came before the timeline was on screen.
     private var waitingRequest: TimelineItems.Request?
+    /// The window's Desk: where pages open while it shows a reading pane.
+    private let desk: Desk?
+    /// The spine beside the timeline while the Desk shows the pane, with
+    /// its bar level with the open row (ADR 0059). The timeline keeps its
+    /// width; the spine is beside it, never over it.
+    private let spine = SpineView()
+    /// A wash over the open row, in the collection view's own coordinates
+    /// so it scrolls with the row, never drawn into the row's bitmap.
+    private let openWash = UIView()
+    private var openRowKey: String?
 
-    init(app: AppModel, viewID: String, jumps: TimelineJumps, items: TimelineItems) {
+    init(app: AppModel, viewID: String, jumps: TimelineJumps, items: TimelineItems, desk: Desk? = nil) {
         self.app = app
         self.jumps = jumps
         self.items = items
+        self.desk = desk
         timeline = TimelineController(store: app.store, viewID: viewID, opening: app.takeOpening(for: viewID))
         interactions = RowInteractions(app: app)
         super.init(nibName: nil, bundle: nil)
@@ -59,6 +70,14 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
         // configuring cells early, and a late bitmap must find its cell visible.
         collectionView.isPrefetchingEnabled = false
         view.addSubview(collectionView)
+        spine.isHidden = true
+        view.addSubview(spine)
+        openWash.isUserInteractionEnabled = false
+        openWash.backgroundColor = Broadsheet.ink.withAlphaComponent(0.05)
+        openWash.layer.zPosition = 5
+        openWash.isHidden = true
+        openWash.accessibilityIdentifier = "open-row-wash"
+        collectionView.addSubview(openWash)
         // Rows are bitmaps, so one recognizer serves every row: the
         // controller finds what the tap reached from the row's geometry.
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
@@ -129,8 +148,48 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        layOutSpine()
         updateEnvironment()
         placeRefreshIndicator()
+        placeOpenRowMarks()
+    }
+
+    // MARK: - The Desk's spine
+
+    /// Shows or hides the spine, and marks the row the pane's page came
+    /// from. The timeline's own width stays as it is: the Desk gives this
+    /// view the spine's width on top of the timeline's.
+    func showDesk(spine shows: Bool, openRowKey key: String?) {
+        loadViewIfNeeded()
+        let changed = spine.isHidden == shows
+        openRowKey = key
+        spine.isHidden = !shows
+        if changed { view.setNeedsLayout() }
+        placeOpenRowMarks()
+    }
+
+    private func layOutSpine() {
+        let spineWidth = spine.isHidden ? 0 : CGFloat(DeskLayout.spineWidth)
+        let bounds = view.bounds
+        let timelineFrame = CGRect(x: 0, y: 0, width: bounds.width - spineWidth, height: bounds.height)
+        if collectionView.frame != timelineFrame { collectionView.frame = timelineFrame }
+        spine.frame = CGRect(x: timelineFrame.maxX, y: 0, width: spineWidth, height: bounds.height)
+    }
+
+    /// Puts the wash over the open row and the spine's bar level with it.
+    /// Called as the timeline scrolls: it moves two views, and writes no
+    /// state.
+    private func placeOpenRowMarks() {
+        guard collectionView != nil else { return }
+        guard let key = openRowKey, let index = timeline.model.index(of: key) else {
+            openWash.isHidden = true
+            spine.mark(nil)
+            return
+        }
+        let frame = timeline.model.frame(ofRow: index)
+        openWash.frame = frame
+        openWash.isHidden = false
+        spine.mark(spine.isHidden ? nil : collectionView.convert(frame, to: spine))
     }
 
     /// An overlay intercepts new touches. Stop a fling that began before
@@ -149,6 +208,7 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         timeline.scrolled()
         showPullProgress()
+        if !spine.isHidden, openRowKey != nil { placeOpenRowMarks() }
     }
 
     /// The status bar goes to the marker or the newest rows, not the oldest.
@@ -239,6 +299,7 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
         layout.invalidateLayout()
         collectionView.layoutIfNeeded()
         placeRefreshIndicator()
+        placeOpenRowMarks()
         timeLaunchIfDrawn()
     }
 
@@ -365,7 +426,7 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
             UIApplication.shared.open(url)
         case .article(let row, let url):
             interactions.markRead(row)
-            openReader(.article(ArticleDestination(row: row, url: url)))
+            openReader(.article(ArticleDestination(row: row, url: url)), from: row)
         case .reader(let destination): openReader(destination)
         case .arrival(let row):
             let screen = ArrivalSheet(store: app.store, row: row) { [weak self] in self?.dismiss(animated: true) }
@@ -376,8 +437,14 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
         }
     }
 
-    private func openReader(_ destination: ReaderDestination) {
+    /// Opens the Reader on `destination`: in the Desk's pane while it shows
+    /// one, else in a sheet, as on the iPhone.
+    private func openReader(_ destination: ReaderDestination, from row: TimelineRow? = nil) {
         guard presentedViewController == nil else { return }
+        if let desk, desk.showsPane {
+            desk.show(destination, rowKey: row?.mergeKey)
+            return
+        }
         let screen = ReaderSheet(root: destination, interactions: interactions) { [weak self] in self?.dismiss(animated: true) }
         let host = UIHostingController(rootView: screen)
         host.modalPresentationStyle = .pageSheet
@@ -393,7 +460,7 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
                 return
             }
             let boost = ReaderBoost.line(for: row)
-            openReader(withThread ? .thread(post, boost: boost) : .post(post, boost: boost))
+            openReader(withThread ? .thread(post, boost: boost) : .post(post, boost: boost), from: row)
         }
     }
 
@@ -442,14 +509,18 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
                 perform(hit)
             }
         case .reveal(let key):
-            // A sheet from before would hide the row.
+            // A sheet from before, or the folded pane slid out, would hide
+            // the row.
+            desk?.slidOver = false
             if presentedViewController != nil {
                 dismiss(animated: false) { [weak self] in self?.timeline.reveal(key) }
             } else {
                 timeline.reveal(key)
             }
         case .notice(let message):
-            // Shown over the timeline, so a sheet from before closes first.
+            // Shown over the timeline, so a sheet from before closes first,
+            // and the folded pane slides back.
+            desk?.slidOver = false
             if presentedViewController != nil {
                 dismiss(animated: false) { [weak self] in self?.showNotice(message) }
             } else {
@@ -822,4 +893,45 @@ final class TimelineCollectionView: UICollectionView {
         .keyboardUpArrow, .keyboardDownArrow, .keyboardPageUp, .keyboardPageDown,
         .keyboardHome, .keyboardEnd, .keyboardSpacebar,
     ]
+}
+
+
+/// The Desk's spine (ADR 0059): a soft gutter with a fold line, and a dark
+/// bar level with the row open in the pane.
+final class SpineView: UIView {
+    private let fold = UIView()
+    private let bar = UIView()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = Broadsheet.wash
+        clipsToBounds = true
+        isUserInteractionEnabled = false
+        accessibilityIdentifier = "desk-spine"
+        fold.backgroundColor = Broadsheet.rule
+        addSubview(fold)
+        bar.backgroundColor = Broadsheet.ink
+        bar.layer.cornerRadius = 2.5
+        bar.isHidden = true
+        bar.accessibilityIdentifier = "desk-spine-bar"
+        addSubview(bar)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        fold.frame = CGRect(x: 8, y: 0, width: 1, height: bounds.height)
+    }
+
+    /// Puts the bar level with `row`, in this view's coordinates; nil
+    /// hides it.
+    func mark(_ row: CGRect?) {
+        guard let row else {
+            bar.isHidden = true
+            return
+        }
+        bar.frame = CGRect(x: 6, y: row.minY, width: 5, height: row.height)
+        bar.isHidden = false
+    }
 }

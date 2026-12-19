@@ -31,10 +31,15 @@ struct InfluxApp: App {
                     // A link opened while a window is open goes to it, not
                     // to a new window.
                     .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
+                    // Never narrower than the Desk (ADR 0059): the Mac
+                    // has no iPhone layout to fall back on.
+                    .frame(minWidth: DeskLayout.narrowestDesk, minHeight: 420)
                     #endif
             }
         }
         .commands {
+            // Show and hide the Desk's sidebar (⌃⌘S).
+            SidebarCommands()
             SourcesCommands(requests: app.sourcesRequests)
             TimelineCommands(app: app)
             ItemCommands()

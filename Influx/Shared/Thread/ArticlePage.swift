@@ -297,11 +297,7 @@ struct ReaderExternalLinks: View {
         #if os(iOS)
         showingSafari = true
         #else
-        if let browser = WebBrowser.defaultApp() {
-            NSWorkspace.shared.open([url], withApplicationAt: browser, configuration: NSWorkspace.OpenConfiguration())
-        } else {
-            NSWorkspace.shared.open(url)
-        }
+        WebBrowser.open(url)
         #endif
     }
 }
@@ -320,13 +316,22 @@ enum WebBrowser {
     static func defaultApp() -> URL? {
         NSWorkspace.shared.urlForApplication(toOpen: probe)
     }
+
+    /// Opens `url` in the default browser, never in an app that claims it.
+    static func open(_ url: URL) {
+        if let browser = defaultApp() {
+            NSWorkspace.shared.open([url], withApplicationAt: browser, configuration: NSWorkspace.OpenConfiguration())
+        } else {
+            NSWorkspace.shared.open(url)
+        }
+    }
 }
 #endif
 
 #if os(iOS)
 import SafariServices
 
-private struct ReaderSafari: UIViewControllerRepresentable {
+struct ReaderSafari: UIViewControllerRepresentable {
     let url: URL
     func makeUIViewController(context: Context) -> SFSafariViewController {
         SFSafariViewController(url: url)

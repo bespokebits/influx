@@ -26,21 +26,23 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     private var liveScrolling = false
     /// A link's request that came before the timeline was on screen.
     private var waitingRequest: TimelineItems.Request?
-    /// The Reader panel while it is open, and the constraint it slides by.
-    private(set) var reader: ReaderPanel?
-    private var readerTrailing: NSLayoutConstraint?
-    /// The window's size before the Reader panel opened. A window too narrow
-    /// for the panel grows when it opens; closing the panel gives the window
-    /// back this width, and this height too unless the reader resized the
-    /// window in between. Full screen leaves the window as it is.
-    private(set) var sizeBeforeReader: NSSize?
-    private var windowResizedWithReader = false
-    private var sizeWatch: [any NSObjectProtocol] = []
+    /// The window's Desk: pages open in its reading pane (ADR 0059), and
+    /// the window never widens for them.
+    private let desk: Desk?
+    /// The spine beside the timeline while the pane shows beside it, with
+    /// its bar level with the open row. The timeline keeps its width; the
+    /// spine is beside it, never over it.
+    let spine = SpineView()
+    /// A wash over the open row, in the collection view's own coordinates
+    /// so it scrolls with the row, never drawn into the row's bitmap.
+    let openWash = OpenRowWash()
+    private(set) var openRowKey: String?
 
-    init(app: AppModel, viewID: String, jumps: TimelineJumps, items: TimelineItems) {
+    init(app: AppModel, viewID: String, jumps: TimelineJumps, items: TimelineItems, desk: Desk? = nil) {
         self.app = app
         self.jumps = jumps
         self.items = items
+        self.desk = desk
         timeline = TimelineController(store: app.store, viewID: viewID, opening: app.takeOpening(for: viewID))
         interactions = RowInteractions(app: app)
         super.init(nibName: nil, bundle: nil)
@@ -70,9 +72,12 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
         scrollView.drawsBackground = true
         scrollView.backgroundColor = Broadsheet.paper
         scrollView.frame = container.bounds
-        scrollView.autoresizingMask = [.width, .height]
         scrollView.contentView.postsBoundsChangedNotifications = true
         container.addSubview(scrollView)
+        spine.isHidden = true
+        container.addSubview(spine)
+        openWash.isHidden = true
+        collectionView.addSubview(openWash)
 
         unreadPill.bezelStyle = .glass
         unreadPill.target = self
@@ -162,9 +167,6 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     /// Stops watching the store and, with diagnostics on, the display link,
     /// which the run loop would otherwise keep alive.
     func tearDown() {
-        closeReader(animated: false)
-        // The window is going: leave its size alone.
-        forgetWindowSize()
         jumps.detach(timeline)
         items.detach(self)
         timeline.stop()
@@ -193,24 +195,64 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
             closeSheet()
             if let hit = RowHit.opening(row) { perform(hit) }
         case .reveal(let key):
-            // A sheet or the Reader panel from before could hide the row.
+            // A sheet from before, or the folded pane slid out, could hide
+            // the row.
             closeSheet()
-            closeReader()
+            desk?.slidOver = false
             timeline.reveal(key)
         case .notice(let message):
-            // Shown over the timeline, so a sheet or the Reader panel from
-            // before closes first.
+            // Shown over the timeline, so a sheet from before closes first,
+            // and the folded pane slides back.
             closeSheet()
-            closeReader()
+            desk?.slidOver = false
             showNotice(message)
         }
     }
 
     override func viewDidLayout() {
         super.viewDidLayout()
+        layOutSpine()
+        placeOpenRowMarks()
         // Lay out again when the width settles, not on every frame of a live resize.
         guard view.window?.inLiveResize != true else { return }
         updateEnvironment()
+    }
+
+    // MARK: - The Desk's spine
+
+    /// Shows or hides the spine, and marks the row the pane's page came
+    /// from. The timeline's own width stays as it is: the Desk gives this
+    /// view the spine's width on top of the timeline's.
+    func showDesk(spine shows: Bool, openRowKey key: String?) {
+        loadViewIfNeeded()
+        let changed = spine.isHidden == shows
+        openRowKey = key
+        spine.isHidden = !shows
+        if changed { layOutSpine() }
+        placeOpenRowMarks()
+    }
+
+    private func layOutSpine() {
+        let spineWidth = spine.isHidden ? 0 : CGFloat(DeskLayout.spineWidth)
+        let bounds = view.bounds
+        let timelineFrame = NSRect(x: 0, y: 0, width: bounds.width - spineWidth, height: bounds.height)
+        if scrollView.frame != timelineFrame { scrollView.frame = timelineFrame }
+        spine.frame = NSRect(x: timelineFrame.maxX, y: 0, width: spineWidth, height: bounds.height)
+    }
+
+    /// Puts the wash over the open row and the spine's bar level with it.
+    /// Called as the timeline scrolls: it moves two views, and writes no
+    /// state.
+    private func placeOpenRowMarks() {
+        guard let key = openRowKey, let index = timeline.model.index(of: key) else {
+            openWash.isHidden = true
+            spine.mark(nil)
+            return
+        }
+        let frame = timeline.model.frame(ofRow: index)
+        openWash.frame = frame
+        openWash.isHidden = false
+        spine.mark(spine.isHidden ? nil : collectionView.convert(frame, to: spine))
     }
 
     @objc private func liveResizeStarted(_ notification: Notification) {
@@ -235,6 +277,7 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
 
     @objc private func clipViewMoved() {
         timeline.scrolled()
+        if !spine.isHidden, openRowKey != nil { placeOpenRowMarks() }
     }
 
     @objc private func showNewest() {
@@ -320,6 +363,7 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
         dataSource.apply(snapshot, animatingDifferences: false)
         layout.invalidateLayout()
         collectionView.layoutSubtreeIfNeeded()
+        placeOpenRowMarks()
         let refresh = reload ? nil : Set(reconfigure)
         for indexPath in collectionView.indexPathsForVisibleItems() where indexPath.item < timeline.model.count {
             guard refresh?.contains(timeline.model.rows[indexPath.item].mergeKey) ?? true else { continue }
@@ -409,129 +453,28 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
             NSWorkspace.shared.open(url)
         case .article(let row, let url):
             interactions.markRead(row)
-            openReader(.article(ArticleDestination(row: row, url: url)))
+            openReader(.article(ArticleDestination(row: row, url: url)), from: row)
         case .reader(let destination): openReader(destination)
         case .arrival(let row):
             presentSheet(ArrivalSheet(store: app.store, row: row) { [weak self] in self?.closeSheet() })
         }
     }
 
-    /// Opens the Reader panel on `destination`. With the panel already open
-    /// it shows `destination` in place, and the post it already shows
-    /// closes it, like a second click on a selected row.
-    func openReader(_ destination: ReaderDestination) {
-        if let reader {
-            if reader.root.identity == destination.identity { closeReader() } else { reader.show(destination) }
-            return
-        }
-        rememberWindowSize()
-        let panel = ReaderPanel(root: destination, interactions: interactions) { [weak self] in self?.closeReader() }
-        panel.translatesAutoresizingMaskIntoConstraints = false
-        // Over the timeline and its pills, under the notice of a refused action.
-        view.addSubview(panel, positioned: .below, relativeTo: notice)
-        let width = panel.widthAnchor.constraint(equalToConstant: ReaderPanel.preferredWidth)
-        width.priority = .defaultHigh
-        panel.widthConstraint = width
-        let trailing = panel.trailingAnchor.constraint(equalTo: view.trailingAnchor)
-        NSLayoutConstraint.activate([
-            panel.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor),
-            panel.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            width,
-            panel.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, multiplier: 0.62),
-            trailing,
-        ])
-        // Start just past the window's trailing edge, then slide in.
-        view.layoutSubtreeIfNeeded()
-        trailing.constant = panel.frame.width + ReaderPanel.shadowReach
-        view.layoutSubtreeIfNeeded()
-        reader = panel
-        readerTrailing = trailing
-        slide(trailing, to: 0, opening: true)
-    }
-
-    /// Slides the Reader panel out and removes it: closing the page closes
-    /// the panel, and no empty panel stays behind.
-    func closeReader(animated: Bool = true) {
-        guard let panel = reader, let trailing = readerTrailing else { return }
-        reader = nil
-        readerTrailing = nil
-        if let window = view.window, let responder = window.firstResponder as? NSView, responder.isDescendant(of: panel) {
-            window.makeFirstResponder(collectionView)
-        }
-        slide(trailing, to: panel.frame.width + ReaderPanel.shadowReach, opening: false, animated: animated) { [weak self] in
-            panel.removeFromSuperview()
-            self?.restoreWindowSize()
+    /// Opens the Reader on `destination` in the Desk's pane, from the row
+    /// with its merge key. The page already open, opened again, goes back
+    /// to the articles ahead, like a second click on a selected row.
+    func openReader(_ destination: ReaderDestination, from row: TimelineRow? = nil) {
+        if let desk {
+            desk.show(destination, rowKey: row?.mergeKey)
+        } else {
+            presentSheet(ReaderSheet(root: destination, interactions: interactions) { [weak self] in self?.closeSheet() })
         }
     }
 
-    /// Notes the window's size as the Reader panel opens, and watches for the
-    /// reader resizing the window, or taking it full screen, while it is
-    /// open. A panel opened while the last one is still sliding out keeps the
-    /// size from before the first.
-    private func rememberWindowSize() {
-        guard sizeBeforeReader == nil, let window = view.window,
-              !window.styleMask.contains(.fullScreen) else { return }
-        sizeBeforeReader = window.frame.size
-        windowResizedWithReader = false
-        let center = NotificationCenter.default
-        sizeWatch = [
-            center.addObserver(forName: NSWindow.willStartLiveResizeNotification, object: window, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.windowResizedWithReader = true }
-            },
-            // Full screen keeps its own size, and the window comes out of it
-            // at the size it went in at: leave it alone.
-            center.addObserver(forName: NSWindow.willEnterFullScreenNotification, object: window, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.forgetWindowSize() }
-            },
-        ]
-    }
-
-    private func forgetWindowSize() {
-        sizeBeforeReader = nil
-        windowResizedWithReader = false
-        sizeWatch.forEach { NotificationCenter.default.removeObserver($0) }
-        sizeWatch = []
-    }
-
-    /// Once the panel is gone, gives the window back its width from before
-    /// the panel opened, keeping its top-left corner where it is. Its height
-    /// goes back too, unless the reader resized the window in between, when
-    /// the height they chose stays. Nothing changes if they took it full
-    /// screen in between.
-    private func restoreWindowSize() {
-        guard reader == nil, let size = sizeBeforeReader else { return }
-        let keepHeight = windowResizedWithReader
-        forgetWindowSize()
-        guard let window = view.window, !window.styleMask.contains(.fullScreen) else { return }
-        var frame = window.frame
-        let restored = NSSize(width: size.width, height: keepHeight ? frame.height : size.height)
-        guard restored != frame.size else { return }
-        frame.origin.y += frame.height - restored.height
-        frame.size = restored
-        window.setFrame(frame, display: true)
-    }
-
-    /// Moves the panel by its trailing constraint. Only its place changes,
-    /// never its size or the timeline's, so nothing is laid out again.
-    private func slide(_ trailing: NSLayoutConstraint, to constant: CGFloat, opening: Bool, animated: Bool = true,
-                       completion: (@MainActor () -> Void)? = nil) {
-        let still = !animated || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = still ? 0 : (opening ? 0.3 : 0.24)
-            context.timingFunction = opening
-                ? CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.2, 1)
-                : CAMediaTimingFunction(controlPoints: 0.4, 0, 1, 1)
-            context.allowsImplicitAnimation = true
-            trailing.animator().constant = constant
-        } completionHandler: {
-            completion?()
-        }
-    }
-
-    /// Esc closes the Reader panel when the timeline has the keyboard; the
-    /// panel's Close button takes Esc when it does.
+    /// Esc closes the page in the pane when the timeline has the keyboard;
+    /// the pane's Close button takes Esc when it does.
     override func cancelOperation(_ sender: Any?) {
-        if reader != nil { closeReader() } else { super.cancelOperation(sender) }
+        if let desk, desk.open != nil { desk.close() } else { super.cancelOperation(sender) }
     }
 
     /// The row's post in the Reader: with its thread, or on its own.
@@ -543,7 +486,7 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
                 return
             }
             let boost = ReaderBoost.line(for: row)
-            openReader(withThread ? .thread(post, boost: boost) : .post(post, boost: boost))
+            openReader(withThread ? .thread(post, boost: boost) : .post(post, boost: boost), from: row)
         }
     }
 
@@ -821,4 +764,86 @@ private final class FindHighlight: NSView {
     required init?(coder: NSCoder) { fatalError("not used") }
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+
+/// The Desk's spine (ADR 0059): a soft gutter with a fold line, and a dark
+/// bar level with the row open in the pane.
+final class SpineView: NSView {
+    private let fold = CALayer()
+    private let bar = CALayer()
+    /// Where the bar is, for tests; nil while it is hidden.
+    private(set) var barFrame: NSRect?
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.masksToBounds = true
+        layer?.addSublayer(fold)
+        bar.cornerRadius = 2.5
+        bar.isHidden = true
+        layer?.addSublayer(bar)
+        setAccessibilityIdentifier("desk-spine")
+        setAccessibilityElement(false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var isFlipped: Bool { true }
+    override var wantsUpdateLayer: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func updateLayer() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = Broadsheet.wash.cgColor
+            fold.backgroundColor = Broadsheet.rule.cgColor
+            bar.backgroundColor = Broadsheet.ink.cgColor
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fold.frame = CGRect(x: 8, y: 0, width: 1, height: bounds.height)
+        CATransaction.commit()
+    }
+
+    /// Puts the bar level with `row`, in this view's coordinates; nil
+    /// hides it.
+    func mark(_ row: NSRect?) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if let row {
+            let frame = NSRect(x: 6, y: row.minY, width: 5, height: row.height)
+            bar.frame = frame
+            bar.isHidden = false
+            barFrame = frame
+        } else {
+            bar.isHidden = true
+            barFrame = nil
+        }
+        CATransaction.commit()
+    }
+}
+
+/// The wash over the row open in the pane. It takes no clicks.
+final class OpenRowWash: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.zPosition = 5
+        setAccessibilityElement(false)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var wantsUpdateLayer: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func updateLayer() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            layer?.backgroundColor = Broadsheet.ink.withAlphaComponent(0.05).cgColor
+        }
+    }
 }

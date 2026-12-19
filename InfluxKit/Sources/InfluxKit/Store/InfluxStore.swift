@@ -1255,7 +1255,7 @@ public final class InfluxStore: Sendable {
             .values(in: writer)
     }
 
-    private static func rows(inView viewID: String, _ db: Database) throws -> [TimelineRow] {
+    static func rows(inView viewID: String, _ db: Database) throws -> [TimelineRow] {
         let scope: Scope
         if viewID == SavedView.allID {
             scope = .all

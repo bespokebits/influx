@@ -16,7 +16,11 @@ const IMAGES_DIR = join(TODAY_DIR, 'images');
 const MANIFEST_PATH = join(TODAY_DIR, 'manifest.json');
 
 const UI_PATHS = ['Influx', 'InfluxKit/Sources/InfluxKit/Store/SeedFeed.swift', 'project.yml'];
-const EXPECTED_SCREENS = ['ios:ios-timeline', 'ios:ios-sources'];
+const EXPECTED_SCREENS = [
+  'ios:ios-timeline', 'ios:ios-sources',
+  'ios:ipad-desk', 'ios:ipad-desk-open', 'ios:ipad-sources',
+  'mac:mac-wide-ahead', 'mac:mac-wide-open', 'mac:mac-narrow-ahead', 'mac:mac-narrow-open',
+];
 
 function git(...args) {
   return execFileSync('git', ['-C', ROOT, ...args], { encoding: 'utf8' }).trim();

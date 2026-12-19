@@ -15,9 +15,15 @@ struct TimelineScreen: UIViewControllerRepresentable {
     /// act on rows nobody can see.
     var isCovered = false
     var syncHoldsScrolling = false
+    /// The window's Desk, where pages open while it shows a reading pane.
+    var desk: Desk?
+    /// Whether the Desk's spine shows beside the timeline, and the row the
+    /// pane's page came from.
+    var showsSpine = false
+    var openRowKey: String?
 
     func makeUIViewController(context: Context) -> TimelineViewController {
-        TimelineViewController(app: app, viewID: viewID, jumps: jumps, items: items)
+        TimelineViewController(app: app, viewID: viewID, jumps: jumps, items: items, desk: desk)
     }
 
     func updateUIViewController(_ controller: TimelineViewController, context: Context) {
@@ -27,6 +33,7 @@ struct TimelineScreen: UIViewControllerRepresentable {
     /// Brings a timeline in line with what this screen says of it.
     func apply(to controller: TimelineViewController) {
         controller.holdScrollingForSync(syncHoldsScrolling)
+        controller.showDesk(spine: showsSpine, openRowKey: openRowKey)
         if controller.view.accessibilityElementsHidden != isCovered {
             controller.view.accessibilityElementsHidden = isCovered
         }

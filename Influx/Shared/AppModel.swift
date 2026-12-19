@@ -16,6 +16,10 @@ enum AppSettings {
     /// signed-out account's are, for trying the sign-in alert and the
     /// refused-action notice.
     static var sampleSignedOut: Bool { UserDefaults.standard.bool(forKey: "InfluxSampleSignedOut") }
+    /// With the sample timeline, put the All view's place this many rows
+    /// before the newest (`-InfluxSampleAhead 40`), so the Desk's pane has
+    /// articles ahead to list. 0, the default, leaves no place.
+    static var sampleAhead: Int { UserDefaults.standard.integer(forKey: "InfluxSampleAhead") }
     /// Show the hitch counter over the timeline.
     static var showScrollDiagnostics: Bool { UserDefaults.standard.bool(forKey: "InfluxShowScrollDiagnostics") }
     /// Run on a separate on-disk store filled with the sample timeline, so
@@ -296,7 +300,7 @@ final class AppModel {
         }
         ShortcutLibrary.store = nil
         if AppSettings.seedTimeline {
-            return sample()
+            return sample(ahead: AppSettings.sampleAhead)
         }
         do {
             // A perf run never falls back to the reader's own library: if its
@@ -323,8 +327,9 @@ final class AppModel {
         }
     }
 
-    /// The sample timeline in an in-memory store.
-    static func sample(count: Int = 2_000) -> AppModel {
+    /// The sample timeline in an in-memory store; `ahead` rows of it after
+    /// the All view's place.
+    static func sample(count: Int = 2_000, ahead: Int = 0) -> AppModel {
         let store = try! InfluxStore.inMemory()
         var batch = 0
         let model = AppModel(store: store) {
@@ -334,7 +339,12 @@ final class AppModel {
             guard let last = try? await store.rows().last else { return }
             _ = try? await store.insert(SeedFeed.newer(count: 20, after: last.sortDate, batch: thisBatch))
         }
-        Task { try? await SeedFeed.load(into: store, count: count) }
+        Task {
+            try? await SeedFeed.load(into: store, count: count)
+            guard ahead > 0, let rows = try? await store.rows(), rows.count > ahead else { return }
+            let place = rows[rows.count - ahead - 1]
+            _ = try? await store.moveLastReadMarker(viewID: SavedView.allID, to: (place.sortDate, place.mergeKey))
+        }
         return model
     }
 

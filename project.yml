@@ -216,7 +216,9 @@ targets:
         PRODUCT_NAME: $(INFLUX_PRODUCT_NAME)
         ASSETCATALOG_COMPILER_APPICON_NAME: $(INFLUX_APP_ICON)
         PRODUCT_MODULE_NAME: Influx
-        TARGETED_DEVICE_FAMILY: "1"
+        # iPhone and iPad (ADR 0059). iPad shows the Desk when its window is
+        # wide enough, and the iPhone layout when it isn't.
+        TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
         # Associated Domains, for the Bluesky sign-in universal link, the
         # keychain groups in Debug and Release, and iCloud and Sign in with
@@ -259,8 +261,15 @@ targets:
           - remote-notification
         # Without this, iPhone caps CADisplayLink and scrolling at 60 Hz.
         CADisableMinimumFrameDurationOnPhone: true
+        # iPhone stays portrait. iPad takes every orientation, which its
+        # multitasking needs: a window of any size, beside other apps.
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         ITSAppUsesNonExemptEncryption: false
         # OPML has no system type, so without this the file picker shows
         # .opml files with a generic icon. Same identifier as other readers.

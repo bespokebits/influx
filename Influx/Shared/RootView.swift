@@ -12,6 +12,12 @@ struct RootView: View {
     @State private var jumps: TimelineJumps
     @State private var find: TimelineFind
     @State private var items = TimelineItems()
+    /// The window's Desk (ADR 0059): the reading pane and the sidebar's
+    /// counts, kept across view switches.
+    @State private var desk: Desk
+    /// Whether the Desk's sidebar shows. Set from the window's width when
+    /// it crosses `DeskLayout.sidebarBesideFrom`, and by the reader.
+    @State private var sidebar: NavigationSplitViewVisibility = .all
     @FocusState private var findFocused: Bool
     @Environment(\.scenePhase) private var scenePhase
     /// When the app last went to the background, for how long it was away.
@@ -20,27 +26,24 @@ struct RootView: View {
     @Environment(\.controlActiveState) private var activeState
     #endif
 
-    init(app: AppModel, retry: @escaping () -> Void = {}) {
+    /// `desk` is for tests that open a page in the pane; a window makes
+    /// its own.
+    init(app: AppModel, desk: Desk? = nil, retry: @escaping () -> Void = {}) {
         self.app = app
         self.retry = retry
         let jumps = TimelineJumps()
         _jumps = State(initialValue: jumps)
         _find = State(initialValue: TimelineFind(jumps: jumps))
+        _desk = State(initialValue: desk ?? Desk(app: app))
     }
 
     var body: some View {
         if let error = app.storeError {
             StoreErrorView(error: error, retry: retry)
         } else {
-            // The sign-in alert pushes the timeline down rather than
-            // covering its first row.
-            VStack(spacing: 0) {
-                SignInAlert(accounts: app.accounts, states: app.feeds.states)
-                timeline
-            }
-            // Under the "Syncing in Progress" screen the timeline can't be
-            // reached by VoiceOver either, which could scroll it.
-            .accessibilityHidden(app.syncingGate?.coversTimeline == true)
+            withLifecycle(GeometryReader { geometry in
+                shell(width: geometry.size.width)
+            })
             .onChange(of: SignInWatch(accounts: app.accounts.accounts, states: app.feeds.states), initial: true) { _, watch in
                 SignInNotices.update(accounts: watch.accounts, states: watch.states)
             }
@@ -54,14 +57,121 @@ struct RootView: View {
         }
     }
 
-    private var timeline: some View {
+    /// The iPhone layout in a narrow window, the Desk in a wide one
+    /// (ADR 0059). The Mac window is never narrower than the Desk.
+    @ViewBuilder
+    private func shell(width: CGFloat) -> some View {
+        #if os(iOS)
+        if DeskLayout.arrangement(width: width) == .phone {
+            phone
+        } else {
+            deskShell(width: width)
+        }
+        #else
+        deskShell(width: width)
+        #endif
+    }
+
+    /// The iPhone's layout: the timeline across the window, the Reader in a
+    /// sheet.
+    private var phone: some View {
+        // The sign-in alert pushes the timeline down rather than
+        // covering its first row.
+        VStack(spacing: 0) {
+            SignInAlert(accounts: app.accounts, states: app.feeds.states)
+            timeline(.phone)
+        }
+        // Under the "Syncing in Progress" screen the timeline can't be
+        // reached by VoiceOver either, which could scroll it.
+        .accessibilityHidden(app.syncingGate?.coversTimeline == true)
+        .onAppear {
+            desk.arrangement = .phone
+            desk.stop()
+        }
+    }
+
+    /// The Desk: the sidebar, then the timeline, the spine and the reading
+    /// pane.
+    private func deskShell(width: CGFloat) -> some View {
+        NavigationSplitView(columnVisibility: $sidebar) {
+            DeskSidebar(app: app, desk: desk, showSources: { showsSources = true }, editViews: { showsViews = true })
+                .navigationSplitViewColumnWidth(min: 200, ideal: DeskLayout.sidebarWidth - 20, max: 320)
+        } detail: {
+            VStack(spacing: 0) {
+                SignInAlert(accounts: app.accounts, states: app.feeds.states)
+                DeskColumns(desk: desk, viewName: app.views.selectedName) { arrangement in
+                    deskTimeline(arrangement)
+                }
+            }
+            .background(Color.paint(Broadsheet.paper))
+            .accessibilityHidden(app.syncingGate?.coversTimeline == true)
+            #if os(iOS)
+            .toolbar(.hidden, for: .navigationBar)
+            #else
+            .navigationTitle(app.views.selectedName)
+            // The window's own title would take the title of the page in
+            // the pane, whose stack reaches the window's toolbar. The view's
+            // name and its count go in an item of their own instead.
+            .toolbar(removing: .title)
+            .toolbar {
+                ToolbarItem(placement: .navigation) {
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(app.views.selectedName)
+                            .font(.headline)
+                        Text(aheadLine)
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                    .lineLimit(1)
+                    .padding(.horizontal, 6)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityIdentifier("desk-title")
+                }
+                .sharedBackgroundVisibility(.hidden)
+                // Find stays at the trailing end, where the title kept it.
+                ToolbarSpacer(.flexible)
+            }
+            #endif
+        }
+        #if os(macOS)
+        .searchable(text: $find.query, isPresented: $find.isPresented, placement: .toolbar, prompt: "Find in Timeline")
+        .searchFocused($findFocused)
+        #endif
+        .onChange(of: DeskLayout.sidebarFitsBeside(windowWidth: width), initial: true) { _, fits in
+            sidebar = fits ? .all : .detailOnly
+        }
+        .onAppear { desk.watch(viewID: app.views.selectedID) }
+        .onChange(of: app.views.selectedID) { _, viewID in desk.watch(viewID: viewID) }
+    }
+
+    /// "214 ahead of your place, oldest first".
+    private var aheadLine: String {
+        let ahead = desk.tally.views[app.views.selectedID]
+        return ahead.map { "\($0.formatted()) ahead of your place, oldest first" } ?? "Oldest first"
+    }
+
+    /// The timeline's column in the Desk: on iPad with its own header,
+    /// since the window has no toolbar; on the Mac under the window's.
+    @ViewBuilder
+    private func deskTimeline(_ arrangement: DeskLayout.Arrangement) -> some View {
+        #if os(iOS)
+        VStack(spacing: 0) {
+            DeskTimelineHeader(title: app.views.selectedName, subtitle: aheadLine,
+                               showsSidebarButton: sidebar == .detailOnly,
+                               showSidebar: { sidebar = .all }, find: { find.begin() })
+                .padding(.trailing, arrangement == .desk ? DeskLayout.spineWidth : 0)
+            timeline(arrangement)
+        }
+        #else
+        timeline(arrangement)
+        #endif
+    }
+
+    private func timeline(_ arrangement: DeskLayout.Arrangement) -> some View {
         // Leaving a view saves its place; the next one opens at its own.
-        timelineScreen
+        timelineScreen(arrangement)
             .id(app.views.selectedID)
-            .ignoresSafeArea()
-            .focusedSceneValue(\.timelineJumps, jumps)
-            .focusedSceneValue(\.timelineItems, items)
-            .focusedSceneValue(\.timelineFind, find)
+            .ignoresSafeArea(edges: arrangement == .phone ? .all : .bottom)
             #if os(macOS)
             // Typing in Find stands a list of matches in for the timeline,
             // which stays underneath, where it was.
@@ -108,42 +218,36 @@ struct RootView: View {
                     }
                 }
             }
+            // The iPhone's buttons; the Desk has its sidebar and header.
             .overlay(alignment: .topTrailing) {
-                if !find.isPresented {
+                if arrangement == .phone, !find.isPresented {
                     buttons
                 }
             }
-            .overlay(alignment: .topLeading) {
+            .overlay(alignment: arrangement == .phone ? .topLeading : .top) {
                 // Clear of the buttons on the right, on the narrowest phone.
                 if !find.isPresented {
                     FailingFeedsNotice(feeds: app.feeds) { showsSources = true }
-                        .frame(maxWidth: 160, alignment: .leading)
-                        .padding(.leading, 16)
+                        .frame(maxWidth: arrangement == .phone ? 160 : 320, alignment: arrangement == .phone ? .leading : .center)
+                        .padding(.leading, arrangement == .phone ? 16 : 0)
+                        .padding(.top, arrangement == .phone ? 0 : 8)
                 }
             }
             #else
-            .searchable(text: $find.query, isPresented: $find.isPresented, placement: .toolbar, prompt: "Find in Timeline")
-            .searchFocused($findFocused)
-            .navigationTitle(app.views.selectedName)
-            .toolbar {
-                ToolbarItem(placement: .navigation) {
-                    ViewMenu(views: app.views) { showsViews = true }
-                }
-                if let sync = app.sync {
-                    ToolbarItem {
-                        SyncButton(sync: sync)
-                    }
-                }
-                ToolbarItem {
-                    Button("Sources", systemImage: "list.bullet") { showsSources = true }
-                        .accessibilityIdentifier("sources-button")
-                }
-            }
             .overlay(alignment: .top) {
                 FailingFeedsNotice(feeds: app.feeds) { showsSources = true }
                     .padding(.top, 8)
             }
             #endif
+    }
+
+    /// What every window does, whichever layout it shows: its links, its
+    /// sheets, and starting the app's watches.
+    private func withLifecycle(_ content: some View) -> some View {
+        content
+            .focusedSceneValue(\.timelineJumps, jumps)
+            .focusedSceneValue(\.timelineItems, items)
+            .focusedSceneValue(\.timelineFind, find)
             // A link back to an item, from Sammy: also the one that
             // launched the app. Everything else on the scheme is ignored.
             .onOpenURL { url in
@@ -250,14 +354,21 @@ struct RootView: View {
             }
     }
 
-    private var timelineScreen: TimelineScreen {
+    private func timelineScreen(_ arrangement: DeskLayout.Arrangement) -> TimelineScreen {
+        // The spine shows only beside the pane; the open row's wash
+        // wherever the pane does.
+        let spine = arrangement == .desk
+        let openRow = arrangement == .phone ? nil : desk.openRowKey
         #if os(iOS)
-        // Under Find's bar and its matches or veil, the timeline can't be
-        // reached by VoiceOver either.
-        TimelineScreen(app: app, viewID: app.views.selectedID, jumps: jumps, items: items,
-                       isCovered: find.isPresented, syncHoldsScrolling: app.syncingGate?.coversTimeline == true)
+        // Under Find's bar and its matches or veil, or the folded pane slid
+        // out over it, the timeline can't be reached by VoiceOver either.
+        let covered = find.isPresented || (arrangement == .folded && desk.slidOver)
+        return TimelineScreen(app: app, viewID: app.views.selectedID, jumps: jumps, items: items,
+                              isCovered: covered, syncHoldsScrolling: app.syncingGate?.coversTimeline == true,
+                              desk: desk, showsSpine: spine, openRowKey: openRow)
         #else
-        TimelineScreen(app: app, viewID: app.views.selectedID, jumps: jumps, items: items)
+        return TimelineScreen(app: app, viewID: app.views.selectedID, jumps: jumps, items: items,
+                              desk: desk, showsSpine: spine, openRowKey: openRow)
         #endif
     }
 

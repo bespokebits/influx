@@ -3,9 +3,13 @@
 # renders (`docs/design/today/`).
 #
 # Capture rules:
-#   - Mac renders run strictly in-process (never CGWindowList/ScreenCaptureKit/screencapture).
-#   - iOS whole-screen renders run offline on the simulator with `-InfluxSeedTimeline YES`.
+#   - Mac renders run strictly in-process (never CGWindowList/ScreenCaptureKit/screencapture):
+#     the Desk pictures test (InfluxTests/DeskPictureTests.swift) draws them.
+#   - iOS whole-screen renders run offline on the simulator with `-InfluxSeedTimeline YES`,
+#     on an iPhone and on an iPad simulator (the Desk, ADR 0059).
 #   - Reuses INFLUX_XCODEBUILD, INFLUX_SIMULATOR_UDID, and ~/.config/influx/devices.conf (matching scripts/verify.sh).
+#     INFLUX_IPAD_SIMULATOR_UDID names the iPad simulator; without it, the newest available
+#     iPad Pro 13-inch is used.
 set -euo pipefail
 
 ROOT="$(git rev-parse --show-toplevel)"
@@ -39,15 +43,14 @@ case "$cmd" in
     read -r -a xcodebuild_cmd <<<"${env_xcodebuild:-${INFLUX_XCODEBUILD:-xcodebuild}}"
     configured_simulator_udid="${env_simulator_udid:-${INFLUX_SIMULATOR_UDID:-}}"
     configured_simulator_name="${env_simulator:-${INFLUX_SIMULATOR:-${FLUX_SIMULATOR:-}}}"
+    configured_ipad_udid="${INFLUX_IPAD_SIMULATOR_UDID:-}"
 
     IOS_SRC="docs/design/today/capture/TodayTourTests.swift"
     IOS_DST="InfluxUITests/TodayTourTests.swift"
-    MAC_SRC="docs/design/today/capture/TodayPictures.swift"
-    MAC_DST="InfluxTests/TodayPictures.swift"
     TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/influx-today-capture.XXXXXXXX")"
 
     cleanup() {
-      rm -f "$IOS_DST" "$MAC_DST"
+      rm -f "$IOS_DST"
       rm -rf "$TMP_DIR"
       if [ -f "project.yml" ] && command -v xcodegen >/dev/null 2>&1; then
         xcodegen generate --quiet || true
@@ -56,7 +59,6 @@ case "$cmd" in
     trap cleanup EXIT
 
     [ -f "$IOS_SRC" ] && cp "$IOS_SRC" "$IOS_DST"
-    [ -f "$MAC_SRC" ] && cp "$MAC_SRC" "$MAC_DST"
     xcodegen generate
 
     run_xcodebuild() {
@@ -86,20 +88,18 @@ case "$cmd" in
 
     IMPORT_ARGS=()
 
-    if [ -f "$MAC_DST" ]; then
-      MAC_LOG="$TMP_DIR/mac.log"
-      run_xcodebuild "influx-today-mac" \
-        -project "$ROOT/Influx.xcodeproj" \
-        -scheme Influx-macOS \
-        -configuration Test \
-        -destination platform=macOS,arch=arm64 \
-        -only-testing:InfluxTests-macOS/TodayPictures \
-        test | tee "$MAC_LOG"
-      MAC_BUNDLE="$(extract_bundle "$MAC_LOG" "$TMP_DIR/influx-today-mac.xcresult")"
-      mkdir -p "$TMP_DIR/mac-out"
-      xcrun xcresulttool export attachments --path "$MAC_BUNDLE" --output-path "$TMP_DIR/mac-out"
-      IMPORT_ARGS+=(--mac "$TMP_DIR/mac-out" --mac-device "macOS $(sw_vers -productVersion)")
-    fi
+    MAC_LOG="$TMP_DIR/mac.log"
+    run_xcodebuild "influx-today-mac" \
+      -project "$ROOT/Influx.xcodeproj" \
+      -scheme Influx-macOS \
+      -configuration Test \
+      -destination platform=macOS,arch=arm64 \
+      -only-testing:InfluxTests-macOS/DeskPictures \
+      test | tee "$MAC_LOG"
+    MAC_BUNDLE="$(extract_bundle "$MAC_LOG" "$TMP_DIR/influx-today-mac.xcresult")"
+    mkdir -p "$TMP_DIR/mac-out"
+    xcrun xcresulttool export attachments --path "$MAC_BUNDLE" --output-path "$TMP_DIR/mac-out"
+    IMPORT_ARGS+=(--mac "$TMP_DIR/mac-out" --mac-device "macOS $(sw_vers -productVersion)")
 
     if [ -f "$IOS_DST" ]; then
       SIM_UDID="${configured_simulator_udid:-$(SIM_NAME="$configured_simulator_name" xcrun simctl list devices available -j | node -e '
@@ -120,36 +120,43 @@ case "$cmd" in
         }
         process.exit(1);
       ')}"
-      xcrun simctl boot "$SIM_UDID" 2>/dev/null || true
+      IPAD_UDID="${configured_ipad_udid:-$(xcrun simctl list devices available -j | node -e '
+        const data = JSON.parse(require("fs").readFileSync(0, "utf8"));
+        const entries = Object.entries(data.devices || {})
+          .filter(([rt]) => rt.includes("iOS"))
+          .sort(([a], [b]) => b.localeCompare(a));
+        for (const [, devs] of entries) {
+          const found = devs.find(d => d.isAvailable && d.name.includes("iPad Pro 13-inch"));
+          if (found) { console.log(found.udid); process.exit(0); }
+        }
+        process.exit(1);
+      ')}"
 
-      xcrun simctl ui "$SIM_UDID" appearance light
-      IOS_LIGHT_LOG="$TMP_DIR/ios-light.log"
-      run_xcodebuild "influx-today-ios-light" \
-        -project "$ROOT/Influx.xcodeproj" \
-        -scheme InfluxUITests-iOS \
-        -configuration Test \
-        -destination "id=${SIM_UDID}" \
-        -only-testing:InfluxUITests-iOS/TodayTourTests/testCaptureLight \
-        test | tee "$IOS_LIGHT_LOG"
-      IOS_LIGHT_BUNDLE="$(extract_bundle "$IOS_LIGHT_LOG" "$TMP_DIR/influx-today-ios-light.xcresult")"
-      mkdir -p "$TMP_DIR/ios-light-out"
-      xcrun xcresulttool export attachments --path "$IOS_LIGHT_BUNDLE" --output-path "$TMP_DIR/ios-light-out"
-
-      xcrun simctl ui "$SIM_UDID" appearance dark
-      IOS_DARK_LOG="$TMP_DIR/ios-dark.log"
-      run_xcodebuild "influx-today-ios-dark" \
-        -project "$ROOT/Influx.xcodeproj" \
-        -scheme InfluxUITests-iOS \
-        -configuration Test \
-        -destination "id=${SIM_UDID}" \
-        -only-testing:InfluxUITests-iOS/TodayTourTests/testCaptureDark \
-        test | tee "$IOS_DARK_LOG"
-      IOS_DARK_BUNDLE="$(extract_bundle "$IOS_DARK_LOG" "$TMP_DIR/influx-today-ios-dark.xcresult")"
-      mkdir -p "$TMP_DIR/ios-dark-out"
-      xcrun xcresulttool export attachments --path "$IOS_DARK_BUNDLE" --output-path "$TMP_DIR/ios-dark-out"
-
-      xcrun simctl ui "$SIM_UDID" appearance light || true
-      IMPORT_ARGS+=(--ios "$TMP_DIR/ios-light-out,$TMP_DIR/ios-dark-out" --ios-device "iOS Simulator")
+      # The tour in both looks on one simulator, its attachments exported
+      # to $TMP_DIR/<label>-<look>-out.
+      tour() {
+        local udid="$1" label="$2" look Look log bundle
+        xcrun simctl boot "$udid" 2>/dev/null || true
+        for look in light dark; do
+          Look="$(tr '[:lower:]' '[:upper:]' <<<"${look:0:1}")${look:1}"
+          xcrun simctl ui "$udid" appearance "$look"
+          log="$TMP_DIR/${label}-${look}.log"
+          run_xcodebuild "influx-today-${label}-${look}" \
+            -project "$ROOT/Influx.xcodeproj" \
+            -scheme InfluxUITests-iOS \
+            -configuration Test \
+            -destination "id=${udid}" \
+            "-only-testing:InfluxUITests-iOS/TodayTourTests/testCapture${Look}" \
+            test | tee "$log"
+          bundle="$(extract_bundle "$log" "$TMP_DIR/influx-today-${label}-${look}.xcresult")"
+          mkdir -p "$TMP_DIR/${label}-${look}-out"
+          xcrun xcresulttool export attachments --path "$bundle" --output-path "$TMP_DIR/${label}-${look}-out"
+        done
+        xcrun simctl ui "$udid" appearance light || true
+      }
+      tour "$SIM_UDID" ios
+      tour "$IPAD_UDID" ipad
+      IMPORT_ARGS+=(--ios "$TMP_DIR/ios-light-out,$TMP_DIR/ios-dark-out,$TMP_DIR/ipad-light-out,$TMP_DIR/ipad-dark-out" --ios-device "iOS Simulator")
     fi
 
     XCODE_VER="$(xcodebuild -version | tr '\n' ' ' | sed 's/  */ /g; s/ $//')"
