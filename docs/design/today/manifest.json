@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "app": "Influx",
-  "uiTreeHash": "e4db9da954a51161",
+  "uiTreeHash": "8726840b32cf23df",
   "uiPaths": [
     "Influx",
     "InfluxKit/Sources/InfluxKit/Store/SeedFeed.swift",
@@ -12,7 +12,7 @@
     "mac": "macOS 27.3",
     "ios": "iOS Simulator"
   },
-  "generatedAt": "2026-12-19T14:19:39.816Z",
+  "generatedAt": "2026-12-20T02:47:45.889Z",
   "images": [
     {
       "file": "ios-sources-dark.webp",
@@ -21,7 +21,7 @@
       "appearance": "dark",
       "method": "simulator-screenshot",
       "test": "TodayTourTests/testCaptureDark()",
-      "capturedAt": "2026-12-19T14:07:08.591Z"
+      "capturedAt": "2026-12-20T02:33:45.808Z"
     },
     {
       "file": "ios-sources-light.webp",
@@ -30,7 +30,7 @@
       "appearance": "light",
       "method": "simulator-screenshot",
       "test": "TodayTourTests/testCaptureLight()",
-      "capturedAt": "2026-12-19T14:07:23.663Z"
+      "capturedAt": "2026-12-20T02:30:07.936Z"
     },
     {
       "file": "ios-timeline-dark.webp",
@@ -39,7 +39,7 @@
       "appearance": "dark",
       "method": "simulator-screenshot",
       "test": "TodayTourTests/testCaptureDark()",
-      "capturedAt": "2026-12-19T14:07:04.497Z"
+      "capturedAt": "2026-12-20T02:33:41.729Z"
     },
     {
       "file": "ios-timeline-light.webp",
@@ -48,7 +48,7 @@
       "appearance": "light",
       "method": "simulator-screenshot",
       "test": "TodayTourTests/testCaptureLight()",
-      "capturedAt": "2026-12-19T14:07:19.672Z"
+      "capturedAt": "2026-12-20T02:30:03.867Z"
     },
     {
       "file": "ipad-desk-dark.webp",
@@ -57,7 +57,7 @@
       "appearance": "dark",
       "method": "simulator-screenshot",
       "test": "TodayTourTests/testCaptureDark()",
-      "capturedAt": "2026-12-19T14:18:42.381Z"
+      "capturedAt": "2026-12-20T02:47:15.030Z"
     },
     {
       "file": "ipad-desk-light.webp",
@@ -66,7 +66,7 @@
       "appearance": "light",
       "method": "simulator-screenshot",
       "test": "TodayTourTests/testCaptureLight()",
-      "capturedAt": "2026-12-19T14:19:07.402Z"
+      "capturedAt": "2026-12-20T02:40:00.173Z"
     },
     {
       "file": "ipad-desk-open-dark.webp",
@@ -75,7 +75,7 @@
       "appearance": "dark",
       "method": "simulator-screenshot",
       "test": "TodayTourTests/testCaptureDark()",
-      "capturedAt": "2026-12-19T14:18:49.096Z"
+      "capturedAt": "2026-12-20T02:47:20.827Z"
     },
     {
       "file": "ipad-desk-open-light.webp",
@@ -84,7 +84,7 @@
       "appearance": "light",
       "method": "simulator-screenshot",
       "test": "TodayTourTests/testCaptureLight()",
-      "capturedAt": "2026-12-19T14:19:16.239Z"
+      "capturedAt": "2026-12-20T02:40:05.972Z"
     },
     {
       "file": "ipad-sources-dark.webp",
@@ -93,7 +93,7 @@
       "appearance": "dark",
       "method": "simulator-screenshot",
       "test": "TodayTourTests/testCaptureDark()",
-      "capturedAt": "2026-12-19T14:18:53.955Z"
+      "capturedAt": "2026-12-20T02:47:25.966Z"
     },
     {
       "file": "ipad-sources-light.webp",
@@ -102,7 +102,7 @@
       "appearance": "light",
       "method": "simulator-screenshot",
       "test": "TodayTourTests/testCaptureLight()",
-      "capturedAt": "2026-12-19T14:19:20.639Z"
+      "capturedAt": "2026-12-20T02:40:11.171Z"
     },
     {
       "file": "mac-medium-dark.webp",
@@ -111,7 +111,7 @@
       "appearance": "dark",
       "method": "in-process",
       "test": "DeskPictures/draw(_:)",
-      "capturedAt": "2026-12-19T13:13:12.892Z"
+      "capturedAt": "2026-12-20T02:14:54.832Z"
     },
     {
       "file": "mac-medium-light.webp",
@@ -120,7 +120,7 @@
       "appearance": "light",
       "method": "in-process",
       "test": "DeskPictures/draw(_:)",
-      "capturedAt": "2026-12-19T13:13:08.289Z"
+      "capturedAt": "2026-12-20T02:14:49.083Z"
     },
     {
       "file": "mac-medium-open-dark.webp",
@@ -129,7 +129,7 @@
       "appearance": "dark",
       "method": "in-process",
       "test": "DeskPictures/draw(_:)",
-      "capturedAt": "2026-12-19T13:13:15.031Z"
+      "capturedAt": "2026-12-20T02:14:57.584Z"
     },
     {
       "file": "mac-medium-open-light.webp",
@@ -138,7 +138,7 @@
       "appearance": "light",
       "method": "in-process",
       "test": "DeskPictures/draw(_:)",
-      "capturedAt": "2026-12-19T13:13:10.413Z"
+      "capturedAt": "2026-12-20T02:14:51.819Z"
     },
     {
       "file": "mac-narrow-dark.webp",
@@ -147,7 +147,7 @@
       "appearance": "dark",
       "method": "in-process",
       "test": "DeskPictures/draw(_:)",
-      "capturedAt": "2026-12-19T13:13:23.236Z"
+      "capturedAt": "2026-12-20T02:15:06.249Z"
     },
     {
       "file": "mac-narrow-light.webp",
@@ -156,7 +156,7 @@
       "appearance": "light",
       "method": "in-process",
       "test": "DeskPictures/draw(_:)",
-      "capturedAt": "2026-12-19T13:13:17.485Z"
+      "capturedAt": "2026-12-20T02:15:00.551Z"
     },
     {
       "file": "mac-narrow-open-dark.webp",
@@ -165,7 +165,7 @@
       "appearance": "dark",
       "method": "in-process",
       "test": "DeskPictures/draw(_:)",
-      "capturedAt": "2026-12-19T13:13:25.418Z"
+      "capturedAt": "2026-12-20T02:15:08.990Z"
     },
     {
       "file": "mac-narrow-open-light.webp",
@@ -174,25 +174,7 @@
       "appearance": "light",
       "method": "in-process",
       "test": "DeskPictures/draw(_:)",
-      "capturedAt": "2026-12-19T13:13:19.667Z"
-    },
-    {
-      "file": "mac-narrow-tab-dark.webp",
-      "platform": "mac",
-      "screen": "mac-narrow-tab",
-      "appearance": "dark",
-      "method": "in-process",
-      "test": "DeskPictures/draw(_:)",
-      "capturedAt": "2026-12-19T13:13:26.498Z"
-    },
-    {
-      "file": "mac-narrow-tab-light.webp",
-      "platform": "mac",
-      "screen": "mac-narrow-tab",
-      "appearance": "light",
-      "method": "in-process",
-      "test": "DeskPictures/draw(_:)",
-      "capturedAt": "2026-12-19T13:13:20.769Z"
+      "capturedAt": "2026-12-20T02:15:03.250Z"
     },
     {
       "file": "mac-wide-dark.webp",
@@ -201,7 +183,7 @@
       "appearance": "dark",
       "method": "in-process",
       "test": "DeskPictures/draw(_:)",
-      "capturedAt": "2026-12-19T13:13:03.616Z"
+      "capturedAt": "2026-12-20T02:14:43.270Z"
     },
     {
       "file": "mac-wide-light.webp",
@@ -210,7 +192,7 @@
       "appearance": "light",
       "method": "in-process",
       "test": "DeskPictures/draw(_:)",
-      "capturedAt": "2026-12-19T13:12:58.921Z"
+      "capturedAt": "2026-12-20T02:14:37.471Z"
     },
     {
       "file": "mac-wide-open-dark.webp",
@@ -219,7 +201,7 @@
       "appearance": "dark",
       "method": "in-process",
       "test": "DeskPictures/draw(_:)",
-      "capturedAt": "2026-12-19T13:13:05.787Z"
+      "capturedAt": "2026-12-20T02:14:46.049Z"
     },
     {
       "file": "mac-wide-open-light.webp",
@@ -228,7 +210,7 @@
       "appearance": "light",
       "method": "in-process",
       "test": "DeskPictures/draw(_:)",
-      "capturedAt": "2026-12-19T13:13:01.082Z"
+      "capturedAt": "2026-12-20T02:14:40.230Z"
     }
   ]
 }
