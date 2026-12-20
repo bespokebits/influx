@@ -127,7 +127,7 @@ private func fetchRequest(_ direction: FetchDirection, cursor: String? = nil) ->
         #expect(sent.value(forHTTPHeaderField: "Authorization") == "DPoP access-1")
         #expect(sent.value(forHTTPHeaderField: "atproto-proxy") == "did:web:api.bsky.app#bsky_appview")
         let claims = try proofClaims(sent)
-        #expect(claims.ath == Data("sha256:access-1".utf8).base64URLEncoded)
+        #expect(claims.ath == "9MKET0Y7WpOlF96BtnoJyLnXlpe9Pn5RReIOHKIBPAY")
         #expect(claims.htu == "https://pds.example.com/xrpc/app.bsky.feed.getTimeline")
     }
 

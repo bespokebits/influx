@@ -167,8 +167,8 @@ private func service(
 }
 
 /// `OAuthCrypto.fake()`'s SHA-256.
-private func fakeHash(_ data: Data) -> Data {
-    Data("sha256:".utf8) + data
+private func expectedHash(_ data: Data) -> Data {
+    Data(TestSHA256.digest(data))
 }
 
 @Suite struct CallerAttestationTests {
@@ -188,7 +188,7 @@ private func fakeHash(_ data: Data) -> Data {
             "platform": "ios", "appId": appID, "keyId": "key-1",
             "attestation": Data("attestation:key-1".utf8).base64EncodedString(), "challenge": "challenge-1",
         ])
-        #expect(attest.calls.first == .init(kind: "attest", keyID: "key-1", hash: fakeHash(Data("challenge-1".utf8))))
+        #expect(attest.calls.first == .init(kind: "attest", keyID: "key-1", hash: expectedHash(Data("challenge-1".utf8))))
 
         // The request names a fresh challenge and carries the key and an
         // assertion over exactly the bytes sent.
@@ -197,7 +197,7 @@ private func fakeHash(_ data: Data) -> Data {
         #expect(try json(request) == ["aud": "https://auth.example.com", "challenge": "challenge-2"])
         #expect(request.value(forHTTPHeaderField: "X-Influx-Key") == "key-1")
         let signed = try #require(attest.calls.last)
-        #expect(signed == .init(kind: "assert", keyID: "key-1", hash: fakeHash(body)))
+        #expect(signed == .init(kind: "assert", keyID: "key-1", hash: expectedHash(body)))
         #expect(request.value(forHTTPHeaderField: "X-Influx-Assertion") == Data("assertion:key-1:2".utf8).base64EncodedString())
     }
 

@@ -176,7 +176,11 @@ public struct SammySignIn: Sendable {
         for wanted in scope.split(separator: " ") where !oauth.scopesSupported.contains(String(wanted)) {
             throw .scopeNotOffered(String(wanted))
         }
-        return begin(oauth, state: crypto.randomToken(), pkce: PKCE(crypto: crypto), scope: scope)
+        let state = crypto.randomToken()
+        guard let pkce = try? PKCE(crypto: crypto) else {
+            throw .failed(.unsupported)
+        }
+        return begin(oauth, state: state, pkce: pkce, scope: scope)
     }
 
     /// The sign-in for `oauth` with this `state` and proof key: the

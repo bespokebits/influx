@@ -17,9 +17,6 @@
 # request of its own first, then the code it covers. The check notes an
 # entry that allows nothing; remove it with the code it covered.
 
-# The public-address guard documents the ranges it refuses.
-InfluxKit/Sources/InfluxKit/Media/PublicAddress.swift | ipv6-ula | fc00[:][:]
-
 # The guard's tests: private names and addresses are the inputs it must refuse.
 InfluxKit/Tests/InfluxKitTests/MediaTests.swift | private-network-name | printer[.]local
 InfluxKit/Tests/InfluxKitTests/MediaTests.swift | private-network-name | db[.]internal

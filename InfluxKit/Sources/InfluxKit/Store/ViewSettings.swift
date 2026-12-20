@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import SettingsDocument
 
 public enum ViewSettingsError: Error {
     case invalidDocument, tooLarge, changedSinceReview
@@ -51,13 +52,15 @@ private struct ViewDocument: Codable {
 
     static func decode(_ text: String) throws -> Self {
         guard text.utf8.count <= 1_048_576 else { throw ViewSettingsError.tooLarge }
-        let data = Data(text.utf8)
-        // Every field in v1 is required. Compare the decoded shape back
-        // against the input so unknown keys at any depth fail closed.
-        guard let document = try? JSONDecoder().decode(Self.self, from: data),
-              let input = try? JSONSerialization.jsonObject(with: data) as? NSDictionary,
-              input.isEqual(try JSONSerialization.jsonObject(with: JSONEncoder().encode(document)))
-        else { throw ViewSettingsError.invalidDocument }
+        let contract = SettingsContract<Settings>(
+            app: "influx", module: "views", secretNames: [], maximumBytes: 1_048_576
+        ) { _ in }
+        guard let settings = try? contract.read(Data(text.utf8)) else {
+            throw ViewSettingsError.invalidDocument
+        }
+        // Keep view limits and error classification in the app.
+        let document = Self(format: "bespokebits.settings/1", app: "influx", module: "views",
+                            settings: settings, secrets: [])
         try document.validate()
         return document
     }

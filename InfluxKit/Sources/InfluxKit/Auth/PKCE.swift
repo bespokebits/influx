@@ -1,4 +1,5 @@
 import Foundation
+import OAuthPKCE
 
 /// A proof key for one authorization request (RFC 7636), S256 only. A new
 /// one is made for every sign-in and never reused.
@@ -9,13 +10,15 @@ public struct PKCE: Sendable, Hashable, Codable {
     public let challenge: String
     public var method: String { "S256" }
 
-    public init(crypto: OAuthCrypto) {
-        // 32 random bytes give a 43-character verifier, the shortest allowed.
-        self.init(verifier: crypto.randomToken(bytes: 32), crypto: crypto)
+    public init(crypto: OAuthCrypto) throws {
+        let proof = try OAuthPKCE.PKCE(entropy: crypto.randomBytes(32), sha256: crypto.sha256)
+        verifier = proof.verifier
+        challenge = proof.challenge
     }
 
-    init(verifier: String, crypto: OAuthCrypto) {
-        self.verifier = verifier
-        challenge = crypto.sha256(Data(verifier.utf8)).base64URLEncoded
+    init(verifier: String, crypto: OAuthCrypto) throws {
+        let proof = try OAuthPKCE.PKCE(verifier: verifier, sha256: crypto.sha256)
+        self.verifier = proof.verifier
+        challenge = proof.challenge
     }
 }

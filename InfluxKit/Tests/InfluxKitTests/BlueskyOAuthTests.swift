@@ -353,7 +353,7 @@ private func confidential(_ http: FakeHTTPClient, _ signer: FakeAssertionSigner)
         #expect(claims.htu == "https://pds.example.com/xrpc/app.bsky.feed.getTimeline")
         #expect(claims.iat == 1_793_000_000)
         #expect(claims.nonce == "n")
-        #expect(claims.ath == Data("sha256:tok".utf8).base64URLEncoded)
+        #expect(claims.ath == "GnZ0607njffhrEOak8P6jjyUV4TU3sn9jjARc4svHWI")
         #expect(!claims.jti.isEmpty)
         #expect(signature == Data("signed-by-key".utf8))
     }
@@ -373,11 +373,11 @@ import CryptoKit
 
 /// The real cryptography, on Apple platforms only.
 @Suite struct SystemCrypto {
-    @Test func pkceMatchesRFC7636() {
+    @Test func pkceMatchesRFC7636() throws {
         // RFC 7636 appendix B.
-        let pkce = PKCE(verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", crypto: .system)
+        let pkce = try PKCE(verifier: "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", crypto: .system)
         #expect(pkce.challenge == "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM")
-        #expect(PKCE(crypto: .system).verifier.count == 43)
+        #expect(try PKCE(crypto: .system).verifier.count == 43)
     }
 
     @Test func proofsVerifyWithTheirJWK() throws {

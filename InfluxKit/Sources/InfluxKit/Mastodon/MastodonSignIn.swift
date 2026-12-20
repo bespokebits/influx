@@ -73,7 +73,9 @@ public struct MastodonSignIn: Sendable {
         let oauth = MastodonOAuth(instance: instance, redirectURI: redirectURI)
         let app: Mastodon.Application = try await send(oauth.registerAppRequest())
         let state = crypto.randomToken()
-        let pkce = PKCE(crypto: crypto)
+        guard let pkce = try? PKCE(crypto: crypto) else {
+            throw .failed(.unsupported)
+        }
         return PendingMastodonSignIn(
             authorizationURL: oauth.authorizeURL(clientID: app.clientId, state: state, codeChallenge: pkce.challenge),
             oauth: oauth, app: app, state: state, pkce: pkce

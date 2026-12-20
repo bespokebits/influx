@@ -14,12 +14,11 @@ struct FakeDPoPKey: DPoPKey {
 }
 
 extension OAuthCrypto {
-    /// Deterministic stand-ins: the "hash" is a readable prefix plus the
-    /// input, and random bytes count up so each token differs.
+    /// Use a real digest and deterministic entropy for repeatable proofs.
     static func fake() -> OAuthCrypto {
         let counter = Counter()
         return OAuthCrypto(
-            sha256: { Data("sha256:".utf8) + $0 },
+            sha256: { Data(TestSHA256.digest($0)) },
             randomBytes: { count in Data(repeating: counter.next(), count: count) },
             newKey: { FakeDPoPKey() },
             restoreKey: { FakeDPoPKey(name: String(decoding: $0, as: UTF8.self)) }

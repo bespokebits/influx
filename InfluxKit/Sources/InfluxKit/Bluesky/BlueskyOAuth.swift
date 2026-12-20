@@ -297,7 +297,7 @@ public struct BlueskyOAuth: Sendable {
             server = try await authorizationServer(for: serverURL)
         }
 
-        let pkce = PKCE(crypto: crypto)
+        let pkce = try PKCE(crypto: crypto)
         let state = crypto.randomToken()
         let key = crypto.newKey()
         var fields = [

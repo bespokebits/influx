@@ -63,7 +63,7 @@ private enum Contract {
     /// and state against `http`.
     static func signIn(_ http: FakeHTTPClient, credentials: any CredentialStore = InMemoryCredentialStore()) async throws -> (SammySession, [Source]) {
         let sammy = SammySignIn(http: http, crypto: crypto, credentials: credentials)
-        let pending = sammy.begin(try await sammy.discover(server: origin), state: state, pkce: PKCE(verifier: verifier, crypto: crypto))
+        let pending = sammy.begin(try await sammy.discover(server: origin), state: state, pkce: try PKCE(verifier: verifier, crypto: crypto))
         let address = try #require(object("callback-approved.json")["url"] as? String)
         let callback = try #require(URL(string: address))
         return try await sammy.complete(pending, callback: callback)
@@ -268,7 +268,7 @@ private enum Contract {
         let recorded = try Contract.object("authorize-request.json")
         let http = try Contract.server()
         let sammy = SammySignIn(http: http, crypto: Contract.crypto, credentials: InMemoryCredentialStore())
-        let pending = sammy.begin(try await sammy.discover(server: Contract.origin), state: Contract.state, pkce: PKCE(verifier: Contract.verifier, crypto: Contract.crypto))
+        let pending = sammy.begin(try await sammy.discover(server: Contract.origin), state: Contract.state, pkce: try PKCE(verifier: Contract.verifier, crypto: Contract.crypto))
         let url = pending.authorizationURL
         var endpoint = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false))
         let items = endpoint.queryItems ?? []
@@ -282,9 +282,9 @@ private enum Contract {
 
     @Test func thePKCEChallengeIsS256OfTheVerifier() throws {
         let recorded = try Contract.strings(Contract.object("authorize-request.json")["query"])
-        #expect(PKCE(verifier: Contract.verifier, crypto: Contract.crypto).challenge == recorded["code_challenge"])
+        #expect(try PKCE(verifier: Contract.verifier, crypto: Contract.crypto).challenge == recorded["code_challenge"])
         #if canImport(CryptoKit)
-        #expect(PKCE(verifier: Contract.verifier, crypto: .system).challenge == recorded["code_challenge"])
+        #expect(try PKCE(verifier: Contract.verifier, crypto: .system).challenge == recorded["code_challenge"])
         #endif
     }
 
@@ -324,7 +324,7 @@ private enum Contract {
         let http = try Contract.server()
         let sammy = SammySignIn(http: http, crypto: Contract.crypto, credentials: InMemoryCredentialStore())
         let oauth = try await sammy.discover(server: Contract.origin)
-        let pending = sammy.begin(oauth, state: Contract.state, pkce: PKCE(verifier: Contract.verifier, crypto: Contract.crypto))
+        let pending = sammy.begin(oauth, state: Contract.state, pkce: try PKCE(verifier: Contract.verifier, crypto: Contract.crypto))
 
         let approved = try Contract.object("callback-approved.json")
         let approvedAddress = try #require(approved["url"] as? String)
