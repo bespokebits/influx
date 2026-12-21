@@ -681,9 +681,20 @@ final class TimelineScrollView: NSScrollView {
         scroller.willScroll = { [weak self] in self?.willScroll?() }
         scroller.onReaderInput = { [weak self] in self?.noteReaderInput() }
         verticalScroller = scroller
+        super.scrollerStyle = .overlay
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// Always the overlay scroller, as on a trackpad: a slim knob over the
+    /// rows while they scroll, with no track and no gutter beside them. A
+    /// Mac set to show scroll bars always, or with a mouse attached, asks
+    /// for the legacy one, whose grey track doesn't belong in the Line look
+    /// (ADR 0060).
+    override var scrollerStyle: NSScroller.Style {
+        get { super.scrollerStyle }
+        set { super.scrollerStyle = .overlay }
+    }
 
     /// Until when a scroll counts as the reader's: a moment after a wheel
     /// notch or a scrolling key, so the scroll it starts, animated or not,
@@ -723,6 +734,8 @@ final class TimelineScroller: NSScroller {
     var willScroll: (() -> Void)?
     var onReaderInput: (() -> Void)?
     private(set) var isTracking = false
+
+    override class var isCompatibleWithOverlayScrollers: Bool { true }
 
     override func mouseDown(with event: NSEvent) {
         willScroll?()

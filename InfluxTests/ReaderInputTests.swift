@@ -44,4 +44,15 @@ import Testing
     scroller?.onReaderInput?()
     #expect(view.handledReaderInputRecently)
 }
+
+/// The timeline keeps the overlay scroller even when the Mac asks for the
+/// legacy one, so no grey track or gutter runs down its edge.
+@MainActor
+@Test func theScrollerStaysOverTheRows() {
+    let view = TimelineScrollView(frame: NSRect(x: 0, y: 0, width: 600, height: 800))
+    #expect(view.scrollerStyle == .overlay)
+    view.scrollerStyle = .legacy
+    #expect(view.scrollerStyle == .overlay)
+    #expect(view.verticalScroller?.scrollerStyle == .overlay)
+}
 #endif
