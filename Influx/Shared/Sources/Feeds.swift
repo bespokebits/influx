@@ -10,6 +10,9 @@ import InfluxKit
 @Observable
 final class Feeds {
     private(set) var sources: [Source] = []
+    /// Whether `sources` has been read from the store: an empty list before
+    /// then isn't the reader's.
+    private(set) var hasLoadedSources = false
     private(set) var states: [String: SourceFetchState] = [:]
     private(set) var isRefreshing = false
 
@@ -80,8 +83,8 @@ final class Feeds {
                     // Stops watching once the app model is gone (a retry
                     // after the library failed to open makes a new one).
                     if self == nil { return }
-                    let sources = (try? await store.sources()) ?? []
-                    self?.update(sources: sources, states: states)
+                    let read = try? await store.sources()
+                    self?.update(sources: read ?? self?.sources ?? [], states: states, loaded: read != nil)
                 }
             } catch {}
         }
@@ -206,8 +209,9 @@ final class Feeds {
         setSources((try? await store.sources()) ?? sources)
     }
 
-    private func update(sources: [Source], states: [SourceFetchState]) {
+    private func update(sources: [Source], states: [SourceFetchState], loaded: Bool) {
         setSources(sources)
+        if loaded { hasLoadedSources = true }
         self.states = Dictionary(uniqueKeysWithValues: states.map { ($0.sourceID, $0) })
     }
 }

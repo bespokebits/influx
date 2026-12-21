@@ -10,7 +10,7 @@ struct AccountRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(account.name)
-                .font(.system(.body, design: .serif))
+                .font(.body.weight(.medium))
             if needsSignIn {
                 Text(SourceProblem.signedOut.message)
                     .font(.footnote.weight(.semibold))
@@ -492,7 +492,7 @@ struct AddSammySheet: View {
                     Text(error)
                         .accessibilityIdentifier("sammy-error")
                 } else {
-                    Text("Each feed you tick becomes its own source in your timeline. You can change this later in Sources.")
+                    Text("Each feed you tick becomes its own source in your timeline. You can change this later in Settings.")
                 }
             }
         }
@@ -517,8 +517,7 @@ struct AddSammySheet: View {
             Button(action: closeEmpty) {
                 Text("Close").frame(maxWidth: .infinity)
             }
-            .buttonStyle(.bordered)
-            .controlSize(.large)
+            .buttonStyle(PillButtonStyle(filled: true, verticalPadding: 10))
             .accessibilityIdentifier("sammy-close")
         }
         .padding(24)

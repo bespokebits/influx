@@ -1,123 +1,81 @@
 import SwiftUI
 import InfluxKit
 
-/// Saved views and filters: make a view over chosen sources, and hide rows
-/// by keyword or regular expression in every view or in one.
-struct ViewsScreen: View {
-    let views: Views
-    let feeds: Feeds
-    @Environment(\.dismiss) private var dismiss
-    @State private var isAddingView = false
-    @State private var addingFilterFor: FilterTarget?
-
-    var body: some View {
-        NavigationStack {
-            List {
-                Section("Views") {
-                    NavigationLink {
-                        AllViewScreen(views: views)
-                    } label: {
-                        Label("All", systemImage: "tray.full")
-                    }
-                    ForEach(views.saved) { view in
-                        NavigationLink {
-                            ViewEditor(views: views, feeds: feeds, viewID: view.id)
-                        } label: {
-                            Label(view.name, systemImage: "line.3.horizontal.decrease")
-                        }
-                        .accessibilityIdentifier("view-\(view.name)")
-                        // The Mac has no swipe to delete.
-                        .contextMenu {
-                            Button("Delete View", systemImage: "trash", role: .destructive) {
-                                Task { await views.delete(view) }
-                            }
-                        }
-                    }
-                    .onDelete { offsets in
-                        let doomed = offsets.map { views.saved[$0] }
-                        Task { for view in doomed { await views.delete(view) } }
-                    }
-                    .onMove { from, to in
-                        var reordered = views.saved
-                        reordered.move(fromOffsets: from, toOffset: to)
-                        Task { await views.reorder(reordered) }
-                    }
-                    Button("New View", systemImage: "plus") { isAddingView = true }
-                        .accessibilityIdentifier("new-view")
-                }
-                FilterSection(title: "Filters in every view", views: views, viewID: nil) {
-                    addingFilterFor = FilterTarget(viewID: nil)
-                }
-                Section {
-                    NavigationLink {
-                        ViewSettingsScreen(store: views.store)
-                    } label: {
-                        Label("Transfer Views & Filters", systemImage: "arrow.left.arrow.right")
-                    }
-                    .accessibilityIdentifier("views-transfer")
-                }
-            }
-            .navigationTitle("Views & Filters")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                        .accessibilityIdentifier("views-done")
-                }
-            }
-            .sheet(isPresented: $isAddingView) {
-                NewViewSheet(views: views, feeds: feeds)
-            }
-            .sheet(item: $addingFilterFor) { target in
-                AddFilterSheet(views: views, viewID: target.viewID)
-            }
-        }
-        #if os(macOS)
-        .frame(minWidth: 420, minHeight: 420)
-        #endif
-    }
-}
-
-/// Which view a new filter starts out applying to; nil for every view.
-private struct FilterTarget: Identifiable {
-    var viewID: String?
-    var id: String { viewID ?? "" }
-}
-
-/// The All view can't be changed, but can have filters of its own.
-private struct AllViewScreen: View {
-    let views: Views
-    @State private var isAdding = false
-
-    var body: some View {
-        List {
-            Section {
-                Text("Every source, always. Filters here hide rows in All but not in your other views.")
-                    .foregroundStyle(.secondary)
-            }
-            FilterSection(title: "Filters in All", views: views, viewID: SavedView.allID) { isAdding = true }
-        }
-        .navigationTitle("All")
-        .sheet(isPresented: $isAdding) {
-            AddFilterSheet(views: views, viewID: SavedView.allID)
-        }
-    }
-}
-
-/// A saved view's name, sources and own filters. Changes save as they're
-/// made.
-private struct ViewEditor: View {
+/// One view's editor (influx-dev#518): a view owns the sources it shows and
+/// the filters that hide rows in it. All always shows every source and
+/// can't be renamed or deleted, but has filters of its own. Changes save as
+/// they're made.
+struct ViewEditorSheet: View {
     let views: Views
     let feeds: Feeds
     let viewID: String
     @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ViewEditor(views: views, feeds: feeds, viewID: viewID, close: { dismiss() })
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("Done") { dismiss() }
+                            .accessibilityIdentifier("views-done")
+                    }
+                }
+        }
+        .tint(Color.paint(Broadsheet.ink))
+        #if os(macOS)
+        .frame(minWidth: 440, idealWidth: 480, minHeight: 480, idealHeight: 620)
+        #endif
+    }
+}
+
+/// Asks before deleting a view, which takes its filters and its place with
+/// it.
+struct DeleteViewConfirmation: ViewModifier {
+    let views: Views
+    @Binding var view: SavedView?
+    var deleted: () -> Void = {}
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog(
+            "Delete \(view?.name ?? "this view")?",
+            isPresented: Binding(get: { view != nil }, set: { if !$0 { view = nil } }),
+            titleVisibility: .visible,
+            presenting: view
+        ) { doomed in
+            Button("Delete View", role: .destructive) {
+                Task {
+                    await views.delete(doomed)
+                    deleted()
+                }
+            }
+            .accessibilityIdentifier("delete-view-confirm")
+        } message: { _ in
+            Text("Its filters go with it. Your sources and posts stay.")
+        }
+    }
+}
+
+private struct ViewEditor: View {
+    let views: Views
+    let feeds: Feeds
+    let viewID: String
+    let close: () -> Void
     @State private var name = ""
     @State private var isAddingFilter = false
+    @State private var deleting: SavedView?
 
     private var view: SavedView? { views.saved.first { $0.id == viewID } }
+    private var isAll: Bool { viewID == SavedView.allID }
 
     var body: some View {
         Form {
-            if let view {
+            if isAll {
+                Section("Sources") {
+                    Text("All shows every source, always. Its name and sources can't change, but it can have filters of its own.")
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("all-sources-fixed")
+                }
+            } else if let view {
                 Section("Name") {
                     TextField("Name", text: $name)
                         .accessibilityIdentifier("view-name")
@@ -128,25 +86,29 @@ private struct ViewEditor: View {
                 } setAll: { sourceIDs in
                     Task { await views.set(sources: sourceIDs, in: viewID) }
                 }
-                FilterSection(title: "Filters in this view", views: views, viewID: viewID) { isAddingFilter = true }
+            }
+            FilterSection(title: "Filters", views: views, viewID: viewID) { isAddingFilter = true }
+            // Filters made for every view before filters belonged to a
+            // view. They still hide rows everywhere, so they stay where
+            // they can be switched off or deleted.
+            if isAll, !views.filters(for: nil).isEmpty {
+                FilterSection(title: "Filters in every view", views: views, viewID: nil, add: nil)
+            }
+            if let view, !isAll {
                 Section {
-                    Button("Delete View", systemImage: "trash", role: .destructive) {
-                        Task {
-                            await views.delete(view)
-                            dismiss()
-                        }
-                    }
-                    .accessibilityIdentifier("delete-view")
+                    Button("Delete View…", systemImage: "trash", role: .destructive) { deleting = view }
+                        .accessibilityIdentifier("delete-view")
                 }
             }
         }
         .formStyle(.grouped)
-        .navigationTitle(view?.name ?? "View")
+        .navigationTitle(isAll ? "All" : view?.name ?? "View")
         .onAppear { name = view?.name ?? "" }
         .onDisappear { if let view { rename(view) } }
         .sheet(isPresented: $isAddingFilter) {
             AddFilterSheet(views: views, viewID: viewID)
         }
+        .modifier(DeleteViewConfirmation(views: views, view: $deleting, deleted: close))
     }
 
     private func rename(_ view: SavedView) {
@@ -173,7 +135,7 @@ private struct SourcePicker: View {
     var body: some View {
         Section {
             if sources.isEmpty {
-                Text("Add feeds or accounts in Sources first.")
+                Text("Add feeds or accounts in Settings first.")
                     .foregroundStyle(.secondary)
             }
             ForEach(ordered) { source in
@@ -209,7 +171,7 @@ private struct SourcePicker: View {
     }
 }
 
-private struct NewViewSheet: View {
+struct NewViewSheet: View {
     let views: Views
     let feeds: Feeds
     @Environment(\.dismiss) private var dismiss
@@ -240,7 +202,7 @@ private struct NewViewSheet: View {
                         Task {
                             if let view = await views.add(name: name, sourceIDs: selection.sorted()) {
                                 // A new view is one the reader wants to see.
-                                views.selectedID = view.id
+                                views.select(view.id)
                             }
                             dismiss()
                         }
@@ -261,7 +223,8 @@ private struct FilterSection: View {
     let title: String
     let views: Views
     let viewID: String?
-    let add: () -> Void
+    /// Adds a filter; nil where none can be added.
+    let add: (() -> Void)?
 
     var body: some View {
         Section {
@@ -281,8 +244,10 @@ private struct FilterSection: View {
                 let doomed = offsets.map { views.filters(for: viewID)[$0] }
                 Task { for filter in doomed { await views.delete(filter) } }
             }
-            Button("Add Filter", systemImage: "plus", action: add)
-                .accessibilityIdentifier("add-filter")
+            if let add {
+                Button("Add Filter", systemImage: "plus", action: add)
+                    .accessibilityIdentifier("add-filter")
+            }
         } header: {
             Text(title)
         } footer: {
@@ -311,15 +276,11 @@ private struct FilterRow: View {
 
 private struct AddFilterSheet: View {
     let views: Views
+    /// The view the filter hides rows in.
+    let viewID: String
     @Environment(\.dismiss) private var dismiss
     @State private var pattern = ""
     @State private var match: ContentFilter.Match = .keyword
-    @State private var viewID: String?
-
-    init(views: Views, viewID: String?) {
-        self.views = views
-        _viewID = State(initialValue: viewID)
-    }
 
     private var filter: ContentFilter { ContentFilter(pattern: pattern, match: match, viewID: viewID) }
 
@@ -337,13 +298,9 @@ private struct AddFilterSheet: View {
                     Text("Regular Expression").tag(ContentFilter.Match.regex)
                 }
                 .accessibilityIdentifier("filter-match")
-                Picker("Hide in", selection: $viewID) {
-                    Text("Every view").tag(String?.none)
-                    Text("All").tag(String?.some(SavedView.allID))
-                    ForEach(views.saved) { view in
-                        Text(view.name).tag(String?.some(view.id))
-                    }
-                }
+                Text("Hides matching rows in \(views.name(of: viewID)).")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
                 if match == .regex, !pattern.isEmpty, !filter.isValid {
                     Text("That isn't a valid regular expression.")
                         .font(.footnote)
@@ -390,29 +347,118 @@ extension Source {
     }
 }
 
-/// The view menu in the timeline's bar: switch views, or edit them.
+/// What the sidebar's and the iPhone menu's actions open (influx-dev#518).
+enum LibrarySheet: Identifiable, Hashable {
+    case newView
+    case editView(String)
+    case addFeed
+    case addAccount(Accounts.Account.Service)
+
+    var id: String {
+        switch self {
+        case .newView: "new-view"
+        case let .editView(viewID): "edit-\(viewID)"
+        case .addFeed: "add-feed"
+        case let .addAccount(service): "add-\(service.name)"
+        }
+    }
+}
+
+/// The items of the Add menu: a view, an account or an RSS feed.
+struct AddMenuItems: View {
+    let open: (LibrarySheet) -> Void
+
+    var body: some View {
+        Button("New View", systemImage: "rectangle.stack") { open(.newView) }
+            .accessibilityIdentifier("new-view")
+        Menu("Add Account", systemImage: "person.crop.circle.badge.plus") {
+            Button("Bluesky") { open(.addAccount(.bluesky)) }
+                .accessibilityIdentifier("add-bluesky")
+            Button("Mastodon") { open(.addAccount(.mastodon)) }
+                .accessibilityIdentifier("add-mastodon")
+            Button("Sammy") { open(.addAccount(.sammy)) }
+                .accessibilityIdentifier("add-sammy")
+        }
+        .accessibilityIdentifier("add-account")
+        Button("Add RSS Feed", systemImage: "dot.radiowaves.up.forward") { open(.addFeed) }
+            .accessibilityIdentifier("add-rss-feed")
+    }
+}
+
+/// The iPhone's view menu, in the strip above the timeline: switch views,
+/// sources or feeds, add a view, an account or a feed, or edit the view
+/// shown.
 struct ViewMenu: View {
     let views: Views
-    let edit: () -> Void
+    /// The reader's sources, for a service's or one feed's timeline.
+    let sources: [Source]
+    let open: (LibrarySheet) -> Void
+
+    /// Each service the reader has a source on, in the sidebar's order,
+    /// with its sources by name.
+    private var services: [(service: SourceService, sources: [Source])] {
+        let grouped = Dictionary(grouping: sources) { SourceService($0.kind) }
+        return SourceService.allCases.compactMap { service in
+            grouped[service].map { (service, $0.sorted { ($0.title.localizedLowercase, $0.id) < ($1.title.localizedLowercase, $1.id) }) }
+        }
+    }
 
     var body: some View {
         Menu {
-            Picker("View", selection: Binding(get: { views.selectedID }, set: { views.selectedID = $0 })) {
-                Text("All").tag(SavedView.allID)
-                Text("Bookmarks").tag(SavedView.bookmarksID)
+            Picker("View", selection: Binding(get: { views.selectedID }, set: { views.select($0) })) {
+                Label("All", systemImage: "square.stack").tag(SavedView.allID)
+                Label("Bookmarks", systemImage: "bookmark").tag(SavedView.bookmarksID)
                     .accessibilityIdentifier("view-bookmarks")
                 ForEach(views.saved) { view in
-                    Text(view.name).tag(view.id)
+                    Label(view.name, systemImage: "rectangle.stack").tag(view.id)
                 }
             }
             .pickerStyle(.inline)
-            Divider()
-            Button("Edit Views & Filters…", systemImage: "slider.horizontal.3", action: edit)
-                .accessibilityIdentifier("edit-views")
+            if !services.isEmpty {
+                Section("Sources") {
+                    ForEach(services, id: \.service) { entry in
+                        let service = entry.service
+                        if entry.sources.count > 1 {
+                            Menu(service.name) {
+                                Button("All \(service.name)") { views.select(SavedView.serviceViewID(service)) }
+                                Divider()
+                                ForEach(entry.sources) { source in
+                                    Button(source.title) { views.select(SavedView.sourceViewID(source.id)) }
+                                }
+                            }
+                            .accessibilityIdentifier("menu-service-\(service.rawValue)")
+                        } else {
+                            Button(service.name) { views.select(SavedView.serviceViewID(service)) }
+                                .accessibilityIdentifier("menu-service-\(service.rawValue)")
+                        }
+                    }
+                }
+            }
+            Section {
+                Menu("Add", systemImage: "plus") {
+                    AddMenuItems(open: open)
+                }
+                .accessibilityIdentifier("add-menu")
+                if views.selectedID == SavedView.allID || views.saved.contains(where: { $0.id == views.selectedID }) {
+                    Button("Edit \(views.selectedName)…", systemImage: "pencil") { open(.editView(views.selectedID)) }
+                        .accessibilityIdentifier("edit-view")
+                }
+            }
         } label: {
-            Label(views.selectedName, systemImage: "line.3.horizontal.decrease.circle")
-                .labelStyle(.titleAndIcon)
+            HStack(spacing: 4) {
+                Text(views.selectedName)
+                    .font(.system(size: 19, weight: .semibold))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.paint(Broadsheet.ink2))
+            }
+            .foregroundStyle(Color.paint(Broadsheet.ink))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
         .accessibilityIdentifier("views-menu")
+        .accessibilityLabel("View")
+        .accessibilityValue(views.selectedName)
     }
 }

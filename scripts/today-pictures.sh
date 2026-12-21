@@ -153,6 +153,10 @@ case "$cmd" in
           xcrun xcresulttool export attachments --path "$bundle" --output-path "$TMP_DIR/${label}-${look}-out"
         done
         xcrun simctl ui "$udid" appearance light || true
+        # A build host may cap booted simulators (the build wrapper waits
+        # for one to free up), so the next tour must not find this one
+        # still running.
+        xcrun simctl shutdown "$udid" 2>/dev/null || true
       }
       tour "$SIM_UDID" ios
       tour "$IPAD_UDID" ipad

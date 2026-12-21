@@ -128,15 +128,23 @@ import InfluxKit
     }
 
     @Test func theSectionSaysThePlaceGoesSealed() {
-        #expect(SyncServiceSection.sees.contains("encrypted"))
-        #expect(!SyncServiceSection.sees.contains("Those stay in iCloud"))
+        #expect(SyncServiceSection.progressPrivate.contains("encrypted"))
+        #expect(SyncServiceSection.progressOn.contains("Bluesky, Mastodon, or RSS"))
         #expect(SyncServiceSection.deleteMessage.contains("places"))
+        // The feeds switch says what the server sees, and that progress
+        // syncs without it.
+        #expect(FeedUpdatesToggle.on.contains("which feeds you follow"))
+        #expect(FeedUpdatesToggle.off.contains("reading progress still syncs"))
     }
 
     @Test func theSectionOffersInfluxCloudAsAnImprovementOverICloud() {
         #expect(SyncServiceSection.title == "Influx Cloud")
-        #expect(SyncServiceSection.lead == "Improve syncing performance with Influx Cloud.")
-        #expect(SyncServiceSection.about.contains("syncs through iCloud without it"))
+        #expect(SyncServiceSection.lead == "Improve syncing and timeline accuracy by enabling Influx Cloud.")
+        #expect(SyncServiceSection.progressOff.contains("iCloud keeps your place"))
+        // The comparison names only what Influx Cloud adds, and that iCloud stays.
+        #expect(CloudComparisonSheet.rows.map(\.topic) == ["Your place on other devices", "Posts you already passed",
+                                                            "RSS feeds", "Your reading progress"])
+        #expect(CloudComparisonSheet.footer.contains("alongside iCloud"))
         // Neutral until the server is known to remove Influx at Apple.
         #expect(!SyncServiceSection.deleteMessage.contains("Apple Account"))
         #expect(SyncServiceSection.deleteMessage.hasSuffix("You sign in with Apple once more to confirm that it’s you."))

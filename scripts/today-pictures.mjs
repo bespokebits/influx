@@ -17,8 +17,10 @@ const MANIFEST_PATH = join(TODAY_DIR, 'manifest.json');
 
 const UI_PATHS = ['Influx', 'InfluxKit/Sources/InfluxKit/Store/SeedFeed.swift', 'project.yml'];
 const EXPECTED_SCREENS = [
-  'ios:ios-timeline', 'ios:ios-sources',
-  'ios:ipad-desk', 'ios:ipad-desk-open', 'ios:ipad-sources',
+  'ios:ios-timeline', 'ios:ios-view-menu', 'ios:ios-view-editor',
+  'ios:ios-settings', 'ios:ios-settings-cloud', 'ios:ios-cloud-compare',
+  'ios:ipad-desk', 'ios:ipad-desk-open', 'ios:ipad-desk-sidebar',
+  'ios:ipad-settings', 'ios:ipad-settings-cloud', 'ios:ipad-cloud-compare',
   'mac:mac-wide', 'mac:mac-wide-open', 'mac:mac-narrow', 'mac:mac-narrow-open',
 ];
 

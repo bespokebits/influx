@@ -1,8 +1,8 @@
-// The Sources sheet over the sample feed. Sample runs never fetch, so these
+// Settings over the sample feed. Sample runs never fetch, so these
 // stay off the network.
 import XCTest
 
-final class SourcesTests: XCTestCase {
+final class SettingsTests: XCTestCase {
     /// An address that can't be a feed gets a quiet inline message, and the
     /// sheet stays open to fix it.
     @MainActor
@@ -11,7 +11,7 @@ final class SourcesTests: XCTestCase {
         app.launchArguments = ["-InfluxSeedTimeline", "YES"]
         app.launch()
 
-        let sources = app.buttons["sources-button"]
+        let sources = app.buttons["settings-button"]
         XCTAssertTrue(sources.waitForExistence(timeout: 15))
         sources.tap()
         app.buttons["add-feed"].tap()
@@ -27,14 +27,14 @@ final class SourcesTests: XCTestCase {
         XCTAssertEqual(error.label, "That doesn't look like a web address.")
     }
 
-    /// The last line of Sources says which build this is.
+    /// The last line of Settings says which build this is.
     @MainActor
-    func testSourcesShowTheVersionLine() throws {
+    func testSettingsShowTheVersionLine() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-InfluxSeedTimeline", "YES"]
         app.launch()
 
-        let sources = app.buttons["sources-button"]
+        let sources = app.buttons["settings-button"]
         XCTAssertTrue(sources.waitForExistence(timeout: 15))
         sources.tap()
 

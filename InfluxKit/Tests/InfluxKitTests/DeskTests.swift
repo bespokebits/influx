@@ -133,3 +133,127 @@ private func store() async throws -> InfluxStore {
         #expect(SourceService.allCases.map(\.name) == ["Bluesky", "Mastodon", "RSS", "Sammy"])
     }
 }
+
+/// A service's or one source's timeline, opened from the sidebar.
+@Suite struct SliceTimelines {
+    @Test func viewIDsNameWhatTheyShow() {
+        #expect(SavedView.Scope(viewID: SavedView.allID) == .all)
+        #expect(SavedView.Scope(viewID: SavedView.bookmarksID) == .bookmarks)
+        #expect(SavedView.Scope(viewID: SavedView.serviceViewID(.rss)) == .service(.rss))
+        #expect(SavedView.Scope(viewID: SavedView.sourceViewID(rss.id)) == .source(rss.id))
+        #expect(SavedView.Scope(viewID: "6F9619FF-8B86-D011-B42D-00C04FC964FF") == .saved("6F9619FF-8B86-D011-B42D-00C04FC964FF"))
+        // An unknown service or an empty source is a saved view's ID, which no saved view has.
+        #expect(SavedView.Scope(viewID: "service:myspace") == .saved("service:myspace"))
+        #expect(SavedView.Scope(viewID: "source:") == .saved("source:"))
+        #expect(SavedView.isBuiltIn(SavedView.serviceViewID(.bluesky)))
+        #expect(SavedView.isBuiltIn(SavedView.sourceViewID(rss.id)))
+        #expect(!SavedView.isBuiltIn("6F9619FF-8B86-D011-B42D-00C04FC964FF"))
+    }
+
+    @Test func aServiceShowsOnlyItsSources() async throws {
+        let store = try await store()
+        let rows = try await store.rows(inView: SavedView.serviceViewID(.rss))
+        #expect(rows.map(\.mergeKey) == ["item:b", "item:d"])
+        let mastodonRows = try await store.rows(inView: SavedView.serviceViewID(.mastodon))
+        #expect(mastodonRows.map(\.mergeKey) == ["item:a", "item:c", "item:e"])
+        #expect(try await store.rows(inView: SavedView.serviceViewID(.bluesky)).isEmpty)
+    }
+
+    @Test func aSourceShowsOnlyItself() async throws {
+        let store = try await store()
+        let rows = try await store.rows(inView: SavedView.sourceViewID(otherRSS.id))
+        #expect(rows.map(\.mergeKey) == ["item:d"])
+    }
+
+    @Test func allsFiltersHideRowsInASlice() async throws {
+        let store = try await store()
+        try await store.save(filter: ContentFilter(pattern: "Article", match: .keyword, viewID: SavedView.allID))
+        #expect(try await store.rows(inView: SavedView.serviceViewID(.rss)).isEmpty)
+        // A saved view's own filter stays in that view.
+        let social = SavedView(name: "Social", sourceIDs: [mastodon.id], sortIndex: 0)
+        try await store.save(view: social)
+        try await store.save(filter: ContentFilter(pattern: "Body", match: .keyword, viewID: social.id))
+        #expect(try await store.rows(inView: SavedView.serviceViewID(.mastodon)).count == 3)
+    }
+
+    @Test func aSliceStartsAtAllsPlaceAndKeepsItsOwn() async throws {
+        let store = try await store()
+        try await store.moveLastReadMarker(viewID: SavedView.allID, to: (t0.addingTimeInterval(10), "item:a"))
+        try await store.moveReadingPlace(viewID: SavedView.allID, to: (t0.addingTimeInterval(10), "item:a"))
+        let viewID = SavedView.serviceViewID(.mastodon)
+        let before = try await store.deskTally()
+        #expect(before.ahead(in: viewID) == 2)
+
+        try await store.startSlice(viewID: viewID)
+        #expect(try await store.lastReadMarker(viewID: viewID)?.mergeKey == "item:a")
+        #expect(try await store.readingPlace(viewID: viewID)?.mergeKey == "item:a")
+        // Opening it doesn't change its count.
+        #expect(try await store.deskTally().ahead(in: viewID) == 2)
+
+        // Reading on in the slice moves its count, not All's.
+        try await store.moveLastReadMarker(viewID: viewID, to: (t0.addingTimeInterval(50), "item:e"))
+        let after = try await store.deskTally()
+        #expect(after.ahead(in: viewID) == 0)
+        #expect(after.views[SavedView.allID] == 4)
+        #expect(after.services[.rss] == 2)
+
+        // Starting it again leaves its own place where it is.
+        try await store.moveLastReadMarker(viewID: SavedView.allID, to: (t0.addingTimeInterval(20), "item:b"))
+        try await store.startSlice(viewID: viewID)
+        #expect(try await store.lastReadMarker(viewID: viewID)?.mergeKey == "item:e")
+    }
+
+    @Test func startingAnyOtherViewDoesNothing() async throws {
+        let store = try await store()
+        try await store.moveLastReadMarker(viewID: SavedView.allID, to: (t0.addingTimeInterval(10), "item:a"))
+        try await store.startSlice(viewID: SavedView.bookmarksID)
+        #expect(try await store.lastReadMarker(viewID: SavedView.bookmarksID) == nil)
+    }
+
+    @Test func eachSourceIsCountedAndListedUnderItsService() async throws {
+        let store = try await store()
+        try await store.moveLastReadMarker(viewID: SavedView.allID, to: (t0.addingTimeInterval(10), "item:a"))
+        let tally = try await store.deskTally()
+        #expect(tally.sources == [rss.id: 1, otherRSS.id: 1, mastodon.id: 2])
+        #expect(tally.serviceSources[.rss]?.map(\.title) == ["Example", "Other"])
+        #expect(tally.serviceSources[.mastodon]?.map(\.id) == [mastodon.id])
+        #expect(tally.ahead(in: SavedView.sourceViewID(otherRSS.id)) == 1)
+        #expect(tally.ahead(in: SavedView.bookmarksID) == nil)
+
+        let sourceView = SavedView.sourceViewID(rss.id)
+        try await store.startSlice(viewID: sourceView)
+        try await store.moveLastReadMarker(viewID: sourceView, to: (t0.addingTimeInterval(20), "item:b"))
+        let after = try await store.deskTally()
+        #expect(after.sources[rss.id] == 0)
+        #expect(after.sources[otherRSS.id] == 1)
+        #expect(after.services[.rss] == 2, "the service still counts from All until its own timeline is opened")
+    }
+
+    @Test func aPostTwoSourcesCarryCountsInEach() async throws {
+        let store = try await store()
+        // The same post from both feeds: All shows one copy, each feed's
+        // timeline shows its own.
+        try await store.insert([item("x", in: rss, article: true, at: 45), item("x", in: otherRSS, article: true, at: 45)])
+        try await store.moveLastReadMarker(viewID: SavedView.allID, to: (t0.addingTimeInterval(40), "item:d"))
+        for source in [rss, otherRSS] {
+            let viewID = SavedView.sourceViewID(source.id)
+            #expect(try await store.rows(inView: viewID).contains { $0.mergeKey == "item:x" })
+            #expect(try await store.deskTally().ahead(in: viewID) == 1)
+            try await store.startSlice(viewID: viewID)
+            #expect(try await store.deskTally().ahead(in: viewID) == 1, "opening it keeps the count")
+        }
+        #expect(try await store.deskTally().services[.rss] == 1)
+    }
+
+    @Test func aNewRowGoesBelowASlicesMarker() async throws {
+        let store = try await store()
+        let viewID = SavedView.serviceViewID(.mastodon)
+        try await store.moveLastReadMarker(viewID: SavedView.allID, to: (t0.addingTimeInterval(10), "item:a"))
+        try await store.startSlice(viewID: viewID)
+        try await store.moveLastReadMarker(viewID: viewID, to: (t0.addingTimeInterval(50), "item:e"))
+        // A Mastodon post dated before the slice's marker arrives late.
+        try await store.insert([item("late", in: mastodon, at: 25)], belowTheLine: true)
+        let rows = try await store.rows(inView: viewID)
+        #expect(rows.last?.mergeKey == "item:late", "nothing is inserted above where the reader is")
+    }
+}

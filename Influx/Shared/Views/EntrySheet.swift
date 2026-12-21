@@ -163,3 +163,35 @@ struct PillButtonStyle: ButtonStyle {
             .contentShape(Capsule(style: .circular))
     }
 }
+
+/// A button that floats over the timeline or a picture, as the unread
+/// pill does: ink, with paper text, and no glass (influx-dev#518).
+struct InkPillStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(Color.paint(Broadsheet.paper))
+            .padding(.horizontal, 15)
+            .padding(.vertical, 7)
+            .background(Capsule(style: .circular).fill(Color.paint(Broadsheet.ink)))
+            .opacity(configuration.isPressed ? 0.75 : 1)
+            .contentShape(Capsule(style: .circular))
+    }
+}
+
+/// A flat action in a header: ink on the bar, no border or glass, with
+/// room to tap.
+struct FlatButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(Color.paint(Broadsheet.ink))
+            .padding(.horizontal, 8)
+            #if os(iOS)
+            .frame(minWidth: 44, minHeight: 44)
+            #else
+            .frame(minWidth: 28, minHeight: 28)
+            #endif
+            .contentShape(Rectangle())
+            .opacity(configuration.isPressed ? 0.5 : 1)
+    }
+}

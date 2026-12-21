@@ -2,10 +2,11 @@ import SwiftUI
 import UniformTypeIdentifiers
 import InfluxKit
 
-/// The reader's sources: add a feed by address, import an OPML file, and
-/// see which sources are having trouble. Problems show as a quiet line
-/// under the source, never an alert.
-struct SourcesScreen: View {
+/// Settings (influx-dev#518): the reader's accounts, their feeds (add one
+/// by address, import an OPML file, see which are having trouble), Influx
+/// Cloud, and moving views and filters between devices. Problems show as a
+/// quiet line under the source, never an alert.
+struct SettingsScreen: View {
     /// What the File menu can ask the screen to start.
     enum Action: Equatable {
         case addFeed
@@ -20,6 +21,8 @@ struct SourcesScreen: View {
     /// Influx Sync, in a build that names its server; nil, and no section,
     /// otherwise.
     var syncService: SyncService? = nil
+    /// The views, for moving them and their filters between devices.
+    var views: Views? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var isAdding = false
     @State private var isAddingMastodon = false
@@ -37,7 +40,7 @@ struct SourcesScreen: View {
                 List {
                     header
                     Section {
-                        SectionLabel(title: "Accounts")
+                        accountsHeader
                             .modifier(LabelRow(rule: rule))
                         ForEach(accounts.accounts) { account in
                             NavigationLink {
@@ -51,22 +54,18 @@ struct SourcesScreen: View {
                             .listRowSeparatorTint(rule)
                             .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
                         }
-                        addAccounts
+                        if accounts.accounts.isEmpty {
+                            Text("Add a Bluesky, Mastodon or Sammy account to read it here.")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .listRowSeparator(.hidden)
+                        }
                     }
                     .listSectionSeparator(.hidden)
                     .listRowBackground(paper)
-                    if let syncService {
-                        SyncServiceSection(service: syncService)
-                    }
                     Section {
                         feedsHeader
                             .modifier(LabelRow(rule: rule))
-                        #if os(iOS)
-                        AddRow(title: "Add Feed…") { isAdding = true }
-                            .accessibilityIdentifier("add-feed")
-                            .listRowSeparatorTint(rule)
-                            .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
-                        #endif
                         if rssSources.isEmpty {
                             Text("Add a feed by its address, or import an OPML file from another reader.")
                                 .font(.footnote)
@@ -96,6 +95,33 @@ struct SourcesScreen: View {
                                 .foregroundStyle(.secondary)
                                 .listRowSeparator(.hidden)
                         }
+                        if let syncService {
+                            FeedUpdatesToggle(service: syncService)
+                                .padding(.vertical, 4)
+                                .listRowSeparator(.hidden)
+                        }
+                    }
+                    .listSectionSeparator(.hidden)
+                    .listRowBackground(paper)
+                    if let syncService {
+                        SyncServiceSection(service: syncService)
+                    }
+                    if let views {
+                        Section {
+                            SectionLabel(title: "Views")
+                                .modifier(LabelRow(rule: rule))
+                            NavigationLink {
+                                ViewSettingsScreen(store: views.store)
+                            } label: {
+                                Label("Transfer Views & Filters", systemImage: "arrow.left.arrow.right")
+                            }
+                            .accessibilityIdentifier("views-transfer")
+                            .listRowSeparator(.hidden)
+                        }
+                        .listSectionSeparator(.hidden)
+                        .listRowBackground(paper)
+                    }
+                    Section {
                         // Which build this is, so the reader can tell an update arrived.
                         Text("Influx \(BuildInfo.versionLine)")
                             .font(.caption)
@@ -127,9 +153,9 @@ struct SourcesScreen: View {
             }
             .background(paper)
             .tint(Color.paint(Broadsheet.ink))
-            // Kept for the back button; the serif heading in the list
-            // stands in for it on screen.
-            .navigationTitle("Sources")
+            // Kept for the back button; the heading in the list stands in
+            // for it on screen.
+            .navigationTitle("Settings")
             .toolbar(removing: .title)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
@@ -181,13 +207,14 @@ struct SourcesScreen: View {
         #endif
     }
 
-    /// The serif heading and what syncs, in place of a navigation title.
+    /// The heading and what syncs, in place of a navigation title.
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Sources")
-                .font(.system(size: titleSize, weight: .medium, design: .serif))
+            Text("Settings")
+                .font(.system(size: titleSize, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
-            Text("Accounts sign in on each device. Feeds and your reading place sync through iCloud.")
+                .accessibilityIdentifier("settings-title")
+            Text("Sign in to your social accounts on each device. Feeds, views and your reading place sync through iCloud.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -198,84 +225,45 @@ struct SourcesScreen: View {
         .listRowBackground(paper)
     }
 
-    /// Adding an account: a pill per service on the Mac, one menu on a
-    /// phone, where three pills would wrap.
-    @ViewBuilder private var addAccounts: some View {
-        #if os(macOS)
-        HStack(spacing: 8) {
-            Text("Add an account")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .padding(.trailing, 4)
-            addAccountButton(.mastodon) { isAddingMastodon = true }
-                .accessibilityIdentifier("add-mastodon")
-            addAccountButton(.bluesky) { isAddingBluesky = true }
-                .accessibilityIdentifier("add-bluesky")
-            Button { isAddingSammy = true } label: {
-                HStack(spacing: 7) {
-                    SourceDot(color: Accounts.Account.Service.sammy.dotColor, size: 7)
-                    Text("Connect Sammy")
-                }
-            }
-            .buttonStyle(PillButtonStyle())
-            .accessibilityIdentifier("add-sammy")
-        }
-        .padding(.vertical, 6)
-        .listRowSeparator(.hidden)
-        #else
-        Menu {
-            Button("Mastodon") { isAddingMastodon = true }
-                .accessibilityIdentifier("add-mastodon")
-            Button("Bluesky") { isAddingBluesky = true }
-                .accessibilityIdentifier("add-bluesky")
-            Button("Connect Sammy") { isAddingSammy = true }
-                .accessibilityIdentifier("add-sammy")
-        } label: {
-            AddRowLabel(title: "Add Account…", detail: "Mastodon, Bluesky, Sammy")
-        }
-        .accessibilityIdentifier("add-account")
-        .listRowSeparatorTint(rule)
-        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
-        #endif
-    }
-
-    #if os(macOS)
-    private func addAccountButton(_ service: Accounts.Account.Service, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 7) {
-                SourceDot(color: service.dotColor, size: 7)
-                Text(service.name)
-            }
-        }
-        .buttonStyle(PillButtonStyle())
-        .accessibilityLabel("Add \(service.name) Account")
-    }
-    #endif
-
-    /// "Feeds" and its count, with adding and importing beside it.
-    private var feedsHeader: some View {
+    /// "Accounts", with a flat Add Account menu beside it.
+    private var accountsHeader: some View {
         HStack(alignment: .center) {
+            SectionLabel(title: "Accounts")
+            Spacer()
+            Menu {
+                Button("Bluesky") { isAddingBluesky = true }
+                    .accessibilityIdentifier("add-bluesky")
+                Button("Mastodon") { isAddingMastodon = true }
+                    .accessibilityIdentifier("add-mastodon")
+                Button("Connect Sammy") { isAddingSammy = true }
+                    .accessibilityIdentifier("add-sammy")
+            } label: {
+                FlatAction(title: "Add Account", symbol: "plus")
+            }
+            .menuStyle(.button)
+            .buttonStyle(.borderless)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .accessibilityIdentifier("add-account")
+        }
+    }
+
+    /// "Feeds" and its count, with importing and adding beside it.
+    private var feedsHeader: some View {
+        HStack(alignment: .center, spacing: 16) {
             SectionLabel(title: "Feeds", count: rssSources.count)
             Spacer()
-            #if os(macOS)
-            Button("Import OPML…") { isImporting = true }
-                .buttonStyle(.borderless)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("import-opml")
-            Button { isAdding = true } label: {
-                Label("Add Feed…", systemImage: "plus")
+            Button { isImporting = true } label: {
+                FlatAction(title: "Import OPML", symbol: nil)
+                    .foregroundStyle(.secondary)
             }
-            .buttonStyle(PillButtonStyle(filled: true))
+            .buttonStyle(.borderless)
+            .accessibilityIdentifier("import-opml")
+            Button { isAdding = true } label: {
+                FlatAction(title: "Add Feed", symbol: "plus")
+            }
+            .buttonStyle(.borderless)
             .accessibilityIdentifier("add-feed")
-            #else
-            Button("Import OPML") { isImporting = true }
-                // Only the words take the tap, not the whole row.
-                .buttonStyle(.borderless)
-                .font(.subheadline.weight(.medium))
-                .foregroundStyle(.secondary)
-                .accessibilityIdentifier("import-opml")
-            #endif
         }
     }
 
@@ -312,17 +300,16 @@ struct SourcesScreen: View {
     private static let opmlTypes: [UTType] = [UTType(importedAs: "org.opml.opml", conformingTo: .xml), .xml]
 }
 
-/// Asks for the Sources screen to open and start an action, from the File
-/// menu.
+/// Asks for Settings to open and start an action, from the File menu.
 @MainActor @Observable
 final class SourcesRequests {
-    var pending: SourcesScreen.Action?
+    var pending: SettingsScreen.Action?
     /// Windows showing the timeline, which act on `pending`. On the Mac
     /// the menu stays after the last one closes.
     var openWindows = 0
 }
 
-/// File > Add Feed… and Import OPML…, which open Sources, and a window
+/// File > Add Feed… and Import OPML…, which open Settings, and a window
 /// for it when none is open.
 struct SourcesCommands: Commands {
     let requests: SourcesRequests
@@ -337,7 +324,7 @@ struct SourcesCommands: Commands {
         }
     }
 
-    private func request(_ action: SourcesScreen.Action) {
+    private func request(_ action: SettingsScreen.Action) {
         requests.pending = action
         if requests.openWindows == 0 {
             openWindow(id: InfluxApp.windowID)
@@ -357,7 +344,7 @@ struct SourceRow: View {
             SourceDot(color: Color.paint(Broadsheet.sourceColor(source.colorIndex)))
             VStack(alignment: .leading, spacing: 2) {
                 Text(source.title)
-                    .font(.system(size: titleSize, design: .serif))
+                    .font(.system(size: titleSize, weight: .medium))
                     .lineLimit(1)
                 if let problem = state?.problem, isFailingLong, let since = state?.problemSince {
                     Label("\(problem.message), since \(since.formatted(.dateTime.month(.abbreviated).day().hour().minute()))", systemImage: "exclamationmark.triangle")
@@ -445,44 +432,24 @@ private struct LabelRow: ViewModifier {
     }
 }
 
-/// A row that starts something: a plus in a hairline circle and a title.
-private struct AddRowLabel: View {
+/// A flat action: a symbol and a word, in ink, no border (influx-dev#518).
+struct FlatAction: View {
     let title: String
-    var detail: String?
+    let symbol: String?
 
     var body: some View {
-        HStack(spacing: 12) {
-            Image(systemName: "plus")
-                .font(.system(size: 10, weight: .semibold))
-                .frame(width: 22, height: 22)
-                .overlay(Circle().strokeBorder(Color.paint(Broadsheet.rule)))
-                .padding(.leading, -7)
-                .accessibilityHidden(true)
-            Text(title)
-                .font(.body.weight(.medium))
-                .foregroundStyle(Color.paint(Broadsheet.ink))
-            Spacer(minLength: 8)
-            if let detail {
-                Text(detail)
-                    .font(.footnote)
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
+        HStack(spacing: 5) {
+            if let symbol {
+                Image(systemName: symbol)
+                    .font(.footnote.weight(.semibold))
+                    .accessibilityHidden(true)
             }
+            Text(title)
         }
-        .padding(.vertical, 6)
+        .font(.subheadline.weight(.medium))
+        .foregroundStyle(Color.paint(Broadsheet.ink))
+        .frame(minHeight: 32)
         .contentShape(Rectangle())
-    }
-}
-
-private struct AddRow: View {
-    let title: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            AddRowLabel(title: title)
-        }
-        .buttonStyle(.plain)
     }
 }
 

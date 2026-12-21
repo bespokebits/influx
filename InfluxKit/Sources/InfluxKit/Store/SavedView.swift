@@ -13,9 +13,61 @@ public struct SavedView: Codable, Sendable, Hashable, Identifiable, FetchableRec
     /// clash with one.
     public static let bookmarksID = "bookmarks"
 
-    /// Whether `id` names a view that is always there and isn't stored.
+    /// Whether `id` names a view that is always there and isn't stored:
+    /// All, Bookmarks, or a service's or one source's timeline.
     public static func isBuiltIn(_ id: String) -> Bool {
-        id == allID || id == bookmarksID
+        switch Scope(viewID: id) {
+        case .saved: false
+        default: true
+        }
+    }
+
+    /// The timeline of one service's sources, as the sidebar's service row
+    /// opens it. It keeps a place of its own, as a saved view does.
+    public static func serviceViewID(_ service: SourceService) -> String {
+        servicePrefix + service.rawValue
+    }
+
+    /// The timeline of one source, as the sidebar's feed row opens it.
+    public static func sourceViewID(_ sourceID: String) -> String {
+        sourcePrefix + sourceID
+    }
+
+    private static let servicePrefix = "service:"
+    private static let sourcePrefix = "source:"
+
+    /// What a view ID shows.
+    public enum Scope: Sendable, Hashable {
+        case all
+        case bookmarks
+        case service(SourceService)
+        case source(String)
+        case saved(String)
+
+        public init(viewID: String) {
+            if viewID == SavedView.allID {
+                self = .all
+            } else if viewID == SavedView.bookmarksID {
+                self = .bookmarks
+            } else if viewID.hasPrefix(SavedView.servicePrefix),
+                      let service = SourceService(rawValue: String(viewID.dropFirst(SavedView.servicePrefix.count))) {
+                self = .service(service)
+            } else if viewID.hasPrefix(SavedView.sourcePrefix), viewID.count > SavedView.sourcePrefix.count {
+                self = .source(String(viewID.dropFirst(SavedView.sourcePrefix.count)))
+            } else {
+                self = .saved(viewID)
+            }
+        }
+
+        /// Whether it is a slice of All: a service's or one source's
+        /// timeline. It hides what All's filters hide, and starts at All's
+        /// place.
+        public var isSliceOfAll: Bool {
+            switch self {
+            case .service, .source: true
+            default: false
+            }
+        }
     }
 
     /// Stable across devices, so its marker and filters sync with it.
@@ -71,9 +123,12 @@ public struct ContentFilter: Codable, Sendable, Hashable, Identifiable, Fetchabl
 
     public static let databaseTableName = "contentFilter"
 
-    /// Whether it applies in the view `viewID`.
+    /// Whether it applies in the view `viewID`. A service's or one
+    /// source's timeline is a slice of All, so All's filters apply there
+    /// too.
     public func applies(in viewID: String) -> Bool {
-        self.viewID == nil || self.viewID == viewID
+        if self.viewID == nil || self.viewID == viewID { return true }
+        return self.viewID == SavedView.allID && SavedView.Scope(viewID: viewID).isSliceOfAll
     }
 
     /// Whether the pattern can be saved: not blank, and for a regular

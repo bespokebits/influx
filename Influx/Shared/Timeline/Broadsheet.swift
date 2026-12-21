@@ -1,5 +1,7 @@
-// The Broadsheet look: paper and ink, serif text, hairline rules, and a small
-// coloured dot per source.
+// The Broadsheet look, in Line's neutral palette (influx-dev#518): a plain
+// sheet and ink, serif text, hairline rules, and a small coloured dot per
+// source. The chrome stays neutral so the sources' dots, the authors'
+// pictures and the posts' media carry the colour.
 #if canImport(UIKit)
 import UIKit
 typealias PlatformFont = UIFont
@@ -12,11 +14,17 @@ typealias PlatformColor = NSColor
 import InfluxKit
 
 enum Broadsheet {
-    static let paper = dynamic(light: (0.976, 0.965, 0.941), dark: (0.086, 0.082, 0.078))
-    static let ink = dynamic(light: (0.102, 0.094, 0.086), dark: (0.918, 0.906, 0.882))
-    static let ink2 = dynamic(light: (0.408, 0.396, 0.376), dark: (0.620, 0.608, 0.588))
-    static let rule = dynamic(light: (0.835, 0.820, 0.792), dark: (0.231, 0.224, 0.216))
-    static let wash = dynamic(light: (0.933, 0.922, 0.898), dark: (0.141, 0.137, 0.129))
+    /// The timeline's and the reader's sheet.
+    static let paper = dynamic(light: (1.000, 1.000, 1.000), dark: (0.153, 0.153, 0.153))
+    static let ink = dynamic(light: (0.141, 0.141, 0.137), dark: (0.949, 0.945, 0.937))
+    /// Secondary text: 4.5:1 or more on the sheet, the wash and a
+    /// selected row, in both themes.
+    static let ink2 = dynamic(light: (0.396, 0.396, 0.384), dark: (0.741, 0.733, 0.722))
+    static let rule = dynamic(light: (0.890, 0.890, 0.882), dark: (0.263, 0.263, 0.259))
+    /// The sidebar's ground, and Find's field.
+    static let wash = dynamic(light: (0.969, 0.969, 0.965), dark: (0.188, 0.188, 0.188))
+    /// A selected sidebar row, and a flat button while pressed.
+    static let selected = dynamic(light: (0.910, 0.910, 0.902), dark: (0.255, 0.255, 0.247))
     /// A liked heart and a boost the reader made.
     static let liked = dynamic(light: (0.784, 0.208, 0.247), dark: (0.941, 0.392, 0.416))
     static let boosted = dynamic(light: (0.180, 0.522, 0.337), dark: (0.384, 0.749, 0.537))

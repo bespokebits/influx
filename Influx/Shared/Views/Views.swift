@@ -14,7 +14,10 @@ final class Views {
     /// The view the timeline shows, remembered on this device only: each
     /// device can sit on a different view.
     var selectedID: String {
-        didSet { UserDefaults.standard.set(selectedID, forKey: Self.selectionKey) }
+        didSet {
+            UserDefaults.standard.set(selectedID, forKey: Self.selectionKey)
+            requested = selectedID
+        }
     }
 
     @ObservationIgnored let store: InfluxStore
@@ -65,12 +68,53 @@ final class Views {
         }
     }
 
+    /// The sources' names, for a source's own timeline, from Feeds.
+    var sourceTitles: [String: String] = [:]
+
     /// The name shown for a view.
     func name(of viewID: String) -> String {
-        switch viewID {
-        case SavedView.allID: "All"
-        case SavedView.bookmarksID: "Bookmarks"
-        default: saved.first { $0.id == viewID }?.name ?? "All"
+        switch SavedView.Scope(viewID: viewID) {
+        case .all: "All"
+        case .bookmarks: "Bookmarks"
+        case let .service(service): service.name
+        case let .source(sourceID): sourceTitles[sourceID] ?? "Source"
+        case let .saved(id): saved.first { $0.id == id }?.name ?? "All"
+        }
+    }
+
+    /// Shows `viewID` on the timeline. A service's or one source's
+    /// timeline opened for the first time starts at the All view's place,
+    /// before the timeline reads its own.
+    func select(_ viewID: String) {
+        requested = viewID
+        guard viewID != selectedID else { return }
+        guard SavedView.Scope(viewID: viewID).isSliceOfAll else {
+            selectedID = viewID
+            return
+        }
+        let store = store
+        Task {
+            try? await store.startSlice(viewID: viewID)
+            // A later choice, made while this one started, stands.
+            guard requested == viewID else { return }
+            selectedID = viewID
+        }
+    }
+
+    /// The view asked for last, so a slice that took a moment to start
+    /// doesn't replace a choice made after it.
+    @ObservationIgnored private var requested: String?
+
+    /// Goes back to All when the source or service the timeline shows is
+    /// gone: removed here or on another device.
+    func dropMissingSlice(sources: [Source]) {
+        switch SavedView.Scope(viewID: selectedID) {
+        case let .service(service) where !sources.contains(where: { SourceService($0.kind) == service }):
+            selectedID = SavedView.allID
+        case let .source(sourceID) where !sources.contains(where: { $0.id == sourceID }):
+            selectedID = SavedView.allID
+        default:
+            break
         }
     }
 

@@ -1,4 +1,4 @@
-// Saved views and filters over the sample feed. Sample runs use an
+// Saved views and their filters over the sample feed. Sample runs use an
 // in-memory store, so every launch starts with no views and no filters.
 import XCTest
 
@@ -20,9 +20,7 @@ final class ViewsTests: XCTestCase {
 
     @MainActor
     private func addView(named name: String, source: String, in app: XCUIApplication) {
-        app.buttons["views-menu"].tap()
-        app.buttons["edit-views"].tap()
-        app.buttons["new-view"].tap()
+        openNewView(in: app)
         let field = app.textFields["new-view-name"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
@@ -37,10 +35,20 @@ final class ViewsTests: XCTestCase {
         expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: confirm)
         waitForExpectations(timeout: 5)
         confirm.tap()
-        let done = app.buttons["views-done"]
-        expectation(for: NSPredicate(format: "isHittable == true"), evaluatedWith: done)
-        waitForExpectations(timeout: 5)
-        done.tap()
+        XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
+    }
+
+    /// The view menu's Add, then New View. Items in a menu are found by
+    /// their titles: a menu doesn't pass on their identifiers.
+    @MainActor
+    private func openNewView(in app: XCUIApplication) {
+        app.buttons["views-menu"].tap()
+        let add = app.buttons["Add"].firstMatch
+        XCTAssertTrue(add.waitForExistence(timeout: 5))
+        add.tap()
+        let new = app.buttons["New View"].firstMatch
+        XCTAssertTrue(new.waitForExistence(timeout: 5))
+        new.tap()
     }
 
     /// Leaving a view and coming back opens it where the reader left it,
@@ -62,7 +70,7 @@ final class ViewsTests: XCTestCase {
         let placeInAll = [topRow(timeline).label, timeline.staticTexts.element(boundBy: 1).label]
 
         addView(named: "Daring Fireball", source: "seed:daringfireball.net", in: app)
-        let switched = NSPredicate(format: "label CONTAINS 'Daring Fireball'")
+        let switched = NSPredicate(format: "value CONTAINS 'Daring Fireball'")
         expectation(for: switched, evaluatedWith: app.buttons["views-menu"])
         waitForExpectations(timeout: 5)
         XCTAssertTrue(timeline.waitForExistence(timeout: 5))
@@ -84,9 +92,7 @@ final class ViewsTests: XCTestCase {
     func testSelectAllSources() throws {
         let app = launch()
         XCTAssertTrue(app.buttons["views-menu"].waitForExistence(timeout: 15))
-        app.buttons["views-menu"].tap()
-        app.buttons["edit-views"].tap()
-        app.buttons["new-view"].tap()
+        openNewView(in: app)
         let field = app.textFields["new-view-name"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
         field.tap()
@@ -118,9 +124,10 @@ final class ViewsTests: XCTestCase {
         let app = launch()
         XCTAssertTrue(app.buttons["views-menu"].waitForExistence(timeout: 15))
         addView(named: "Morning", source: "seed:daringfireball.net", in: app)
-        app.buttons["views-menu"].tap()
-        app.buttons["edit-views"].tap()
+        // Transfer lives in Settings.
+        app.buttons["settings-button"].tap()
         let transfer = app.buttons["views-transfer"]
+        for _ in 0..<8 where !(transfer.exists && transfer.isHittable) { app.swipeUp(velocity: .slow) }
         XCTAssertTrue(transfer.waitForExistence(timeout: 5))
         transfer.tap()
         let load = app.buttons["transfer-export"]
@@ -130,10 +137,15 @@ final class ViewsTests: XCTestCase {
         app.buttons["transfer-review"].tap()
         let apply = app.buttons["transfer-apply"]
         XCTAssertTrue(apply.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["view-Morning (2)"].exists)
         apply.tap()
-        XCTAssertTrue(app.buttons["view-Morning (2)"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["view-Morning"].exists)
+        XCTAssertTrue(apply.waitForNonExistence(timeout: 5))
+        // The copy is in the view menu beside the original.
+        app.buttons["Done"].firstMatch.tap()
+        let menu = app.buttons["views-menu"]
+        XCTAssertTrue(menu.waitForExistence(timeout: 5))
+        menu.tap()
+        XCTAssertTrue(app.buttons["Morning (2)"].firstMatch.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Morning"].firstMatch.exists)
     }
 
     /// An invalid regular expression can't be saved, and says why.
@@ -141,8 +153,11 @@ final class ViewsTests: XCTestCase {
     func testInvalidRegexSaysSo() throws {
         let app = launch()
         XCTAssertTrue(app.buttons["views-menu"].waitForExistence(timeout: 15))
+        // All is the view shown, and its editor holds its filters.
         app.buttons["views-menu"].tap()
-        app.buttons["edit-views"].tap()
+        let edit = app.buttons["Edit All…"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        edit.tap()
         app.buttons["add-filter"].firstMatch.tap()
 
         let pattern = app.textFields["filter-pattern"]

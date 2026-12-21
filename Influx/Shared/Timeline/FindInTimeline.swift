@@ -281,7 +281,7 @@ struct ReturnFromResultButton: View {
             Button("Back to where you were", systemImage: "arrow.uturn.backward") {
                 jumps.timeline?.returnFromResult()
             }
-            .buttonStyle(.glass)
+            .buttonStyle(InkPillStyle())
             .accessibilityIdentifier("find-back")
         }
     }

@@ -179,6 +179,19 @@ enum CatchUpRepair {
         for view in try SavedView.fetchAll(db) {
             views.append(try View(sourceIDs: Set(view.sourceIDs), furthest: try furthest(view.id), db))
         }
+        // A service's or one source's timeline the reader has opened.
+        let opened = Set(markers.keys).union(places.keys).filter { SavedView.Scope(viewID: $0).isSliceOfAll }
+        if !opened.isEmpty {
+            let sources = try Source.fetchAll(db)
+            for viewID in opened.sorted() {
+                let sourceIDs: Set<String> = switch SavedView.Scope(viewID: viewID) {
+                case let .service(service): Set(sources.filter { SourceService($0.kind) == service }.map(\.id))
+                case let .source(sourceID): [sourceID]
+                default: []
+                }
+                views.append(try View(sourceIDs: sourceIDs, furthest: try furthest(viewID), db))
+            }
+        }
         return views
     }
 }

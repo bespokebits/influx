@@ -48,7 +48,7 @@ final class DeskTests: XCTestCase {
         XCTAssertLessThan(app.buttons["show-sidebar"].frame.maxX, row.frame.minX)
         XCTAssertGreaterThan(app.buttons["find-button"].frame.minX, row.frame.maxX)
         XCTAssertFalse(app.buttons["thread-done"].exists, "nothing is open at launch")
-        XCTAssertFalse(app.buttons["sources-button"].exists && app.buttons["sources-button"].frame.minX > app.frame.midX,
+        XCTAssertFalse(app.buttons["settings-button"].exists && app.buttons["settings-button"].frame.minX > app.frame.midX,
                        "the iPhone's buttons don't show in the Desk")
         snap("ipad-desk-landscape")
 
@@ -84,15 +84,43 @@ final class DeskTests: XCTestCase {
         XCTAssertTrue(app.buttons["thread-done"].waitForExistence(timeout: 5), "the article did not open in the pane")
     }
 
-    /// The sidebar's Add Source opens Sources, as the iPhone's button does.
+    /// The sidebar's Settings opens Settings, as the iPhone's gear does.
     @MainActor
-    func testTheSidebarOpensSources() throws {
+    func testTheSidebarOpensSettings() throws {
         let app = try launch()
         app.buttons["show-sidebar"].tap()
-        let add = app.buttons["sources-button"].firstMatch
-        XCTAssertTrue(add.waitForExistence(timeout: 5))
-        add.tap()
-        XCTAssertTrue(app.buttons["Done"].firstMatch.waitForExistence(timeout: 5))
+        let settings = app.buttons["settings-button"].firstMatch
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        settings.tap()
+        XCTAssertTrue(app.staticTexts["settings-title"].firstMatch.waitForExistence(timeout: 5))
         app.buttons["Done"].firstMatch.tap()
+    }
+
+    /// A service in the sidebar shows its own timeline, and one of its
+    /// feeds shows only that feed; neither opens Settings.
+    @MainActor
+    func testASourceShowsItsOwnTimeline() throws {
+        let app = try launch()
+        app.buttons["show-sidebar"].tap()
+        let title = app.staticTexts["timeline-title"]
+        let rss = app.buttons["sidebar-service-rss"].firstMatch
+        XCTAssertTrue(rss.waitForExistence(timeout: 5))
+        rss.tap()
+        expectation(for: NSPredicate(format: "label == 'RSS'"), evaluatedWith: title)
+        waitForExpectations(timeout: 5)
+        XCTAssertFalse(app.staticTexts["settings-title"].exists)
+
+        // The row reads as one element, so its chevron, at the trailing
+        // edge, is tapped by place.
+        rss.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5)).tap()
+        let feed = app.buttons["sidebar-feed-Daring Fireball"].firstMatch
+        XCTAssertTrue(feed.waitForExistence(timeout: 5))
+        feed.tap()
+        expectation(for: NSPredicate(format: "label == 'Daring Fireball'"), evaluatedWith: title)
+        waitForExpectations(timeout: 5)
+        let timeline = app.collectionViews["timeline"]
+        let other = timeline.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'The Verge'")).firstMatch
+        XCTAssertFalse(other.exists, "only the feed's own rows show")
+        snap("ipad-desk-one-feed")
     }
 }

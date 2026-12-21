@@ -1,23 +1,26 @@
 import SwiftUI
 import InfluxKit
 
-/// Influx Sync on the Sources screen, named Influx Cloud to the reader
-/// (ADR 0045): an optional improvement over iCloud, said first; whether
-/// this device is signed in to the server, Sign in with Apple and Sign
-/// Out, the switch that reads the reader's feeds through the server for
-/// every device, what the server sees (the places it carries, sealed, ADR
-/// 0053), and deleting the reader's data there. It shows only in a build
-/// that names a server (`SyncService`).
+/// Influx Sync in Settings, named Influx Cloud to the reader (ADR 0045,
+/// influx-dev#518): what it improves, said first, with a comparison with
+/// iCloud behind the info button; reading progress, which it carries
+/// sealed (ADR 0053, 0057); whether this device is signed in, with Sign in
+/// with Apple and Sign Out; the subscription; and deleting the reader's
+/// data there. The switch that checks feeds through it lives with the
+/// feeds (`FeedUpdatesToggle`). It shows only in a build that names a
+/// server (`SyncService`).
 struct SyncServiceSection: View {
     @Bindable var service: SyncService
     @State private var confirmsDelete = false
+    @State private var showsComparison = false
 
     static let title = "Influx Cloud"
-    static let lead = "Improve syncing performance with Influx Cloud."
-    static let about = "Influx already syncs through iCloud without it. Influx Cloud fetches your RSS feeds once for all your devices, so they don’t each fetch every feed themselves."
-    static let switchTitle = "Read feeds through Influx Cloud"
+    static let lead = "Improve syncing and timeline accuracy by enabling Influx Cloud."
+    static let progressTitle = "Reading progress"
+    static let progressOn = "Switch devices without losing your place in Bluesky, Mastodon, or RSS feeds."
+    static let progressPrivate = "Your progress is encrypted. Social posts and sign-ins stay on your devices."
+    static let progressOff = "iCloud keeps your place on your other devices. Influx Cloud brings it there sooner."
     static let everyDevice = "iCloud Keychain signs in your other devices automatically."
-    static let sees = "Influx Cloud sees the feeds you follow and when your devices ask for them. Your reading place, recent post positions and the rows you passed are encrypted with a key in your iCloud Keychain. Influx Cloud can’t read them. Social posts and sign-ins stay on your devices."
     static let deleteTitle = "Delete your Influx Cloud data?"
     static let deleteMessage = "Influx Cloud deletes your feed list, sealed places and encrypted timeline history, and signs out every device. Your feeds stay on your devices. You sign in with Apple once more to confirm that it’s you."
     static let appleFailedTitle = "Sign in with Apple didn’t finish"
@@ -25,43 +28,46 @@ struct SyncServiceSection: View {
 
     var body: some View {
         Section {
-            SyncServiceLabel(title: Self.title)
-                .padding(.top, 14)
-                .padding(.bottom, 2)
-                .listRowSeparator(.visible, edges: .bottom)
-                .listRowSeparator(.hidden, edges: .top)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(Self.lead)
-                    .accessibilityIdentifier("sync-service-lead")
-                Text(Self.about)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+            HStack(alignment: .firstTextBaseline) {
+                SyncServiceLabel(title: Self.title)
+                Spacer()
+                if service.isSignedIn == true {
+                    Text("Signed in")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .accessibilityIdentifier("sync-service-signed-in")
+                }
             }
-            .fixedSize(horizontal: false, vertical: true)
+            .padding(.top, 14)
+            .padding(.bottom, 2)
+            .listRowSeparator(.visible, edges: .bottom)
+            .listRowSeparator(.hidden, edges: .top)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text(Self.lead)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("sync-service-lead")
+                Button {
+                    showsComparison = true
+                } label: {
+                    Image(systemName: "info.circle")
+                        .foregroundStyle(Color.paint(Broadsheet.ink2))
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Compare iCloud and Influx Cloud")
+                .accessibilityIdentifier("sync-service-compare")
+                // On the button, as the delete dialog is: a list's section
+                // doesn't reliably present what is attached to it.
+                .sheet(isPresented: $showsComparison) {
+                    CloudComparisonSheet(sold: service.selling != nil)
+                }
+            }
             .padding(.vertical, 4)
+            .listRowSeparator(.hidden)
+            readingProgress
             signInRow
             if let panel = service.subscriptionPanel {
                 SyncSubscriptionRows(service: service, panel: panel)
             }
-            Toggle(isOn: Binding(get: { service.isOn }, set: { on in Task { await service.setOn(on) } })) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(Self.switchTitle)
-                    Text(Self.everyDevice)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                }
-            }
-            // A setting, so a switch on the Mac too, where a list's toggles
-            // are otherwise checkboxes.
-            .toggleStyle(.switch)
-            // On only with a session here; off whenever.
-            .disabled(service.working != nil || (!service.isOn && service.isSignedIn != true))
-            .accessibilityIdentifier("sync-service-switch")
-            Text(Self.sees)
-                .font(.footnote)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .listRowSeparator(.hidden)
             if let notice = service.notice {
                 Text(notice)
                     .font(.footnote)
@@ -91,6 +97,34 @@ struct SyncServiceSection: View {
         .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
         .listSectionSeparator(.hidden)
         .listRowBackground(Color.paint(Broadsheet.paper))
+    }
+
+    /// Reading progress: automatic once this device is signed in, iCloud
+    /// alone until then.
+    private var readingProgress: some View {
+        let on = service.isSignedIn == true
+        return VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(Self.progressTitle)
+                    .fontWeight(.medium)
+                Spacer()
+                Text(on ? "Automatic" : "iCloud only")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("sync-service-progress")
+            }
+            Text(on ? Self.progressOn : Self.progressOff)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+            if on {
+                Text(Self.progressPrivate)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
     }
 
     /// Whether this device is signed in, and the button that changes it.
@@ -138,7 +172,7 @@ struct SyncServiceSection: View {
 
     private var statusLine: String {
         switch service.isSignedIn {
-        case true?: "This \(SyncService.device) is signed in to Influx Cloud."
+        case true?: "This \(SyncService.device) is signed in. \(Self.everyDevice)"
         case false?: "This \(SyncService.device) isn’t signed in to Influx Cloud."
         case nil: " "
         }
@@ -156,7 +190,7 @@ struct SyncServiceSection: View {
     }
 }
 
-/// The section's small-capitals label, as the Sources screen's others.
+/// The section's small-capitals label, as Settings' others.
 private struct SyncServiceLabel: View {
     let title: String
 
@@ -234,5 +268,112 @@ private struct SyncSubscriptionRows: View {
         case .manage: await service.manageSubscription()
         case .tryAgain: await service.readSubscription()
         }
+    }
+}
+
+/// "Check feeds with Influx Cloud", with the feeds in Settings: one check
+/// for every device, or each device checking its own. Reading progress
+/// syncs either way.
+struct FeedUpdatesToggle: View {
+    @Bindable var service: SyncService
+
+    static let title = "Check feeds with Influx Cloud"
+    static let on = "One check updates all your devices. Influx Cloud can see which feeds you follow and when you check them."
+    static let off = "Each device checks feeds directly. Your reading progress still syncs."
+
+    var body: some View {
+        Toggle(isOn: Binding(get: { service.isOn }, set: { on in Task { await service.setOn(on) } })) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(Self.title)
+                Text(service.isOn ? Self.on : Self.off)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        // A setting, so a switch on the Mac too, where a list's toggles
+        // are otherwise checkboxes.
+        .toggleStyle(.switch)
+        // On only with a session here; off whenever.
+        .disabled(service.working != nil || (!service.isOn && service.isSignedIn != true))
+        .accessibilityIdentifier("sync-service-switch")
+    }
+}
+
+/// What Influx Cloud adds to iCloud, row by row, behind the info button.
+struct CloudComparisonSheet: View {
+    /// Whether this build sells Influx Cloud, so it has a price to name.
+    let sold: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    struct Row: Identifiable {
+        let topic: String
+        let iCloud: String
+        let cloud: String
+        var id: String { topic }
+    }
+
+    static let rows = [
+        Row(topic: "Your place on other devices", iCloud: "Arrives in seconds to minutes", cloud: "Arrives in moments"),
+        Row(topic: "Posts you already passed", iCloud: "Can show up again as new", cloud: "Stay behind you for a week"),
+        Row(topic: "RSS feeds", iCloud: "Each device checks its own", cloud: "Checked once, in the same order everywhere (optional)"),
+        Row(topic: "Your reading progress", iCloud: "Kept in your iCloud", cloud: "Encrypted; Influx Cloud can’t read it"),
+    ]
+    static let price = Row(topic: "Price", iCloud: "Free", cloud: "Subscription")
+    static let footer = "Influx Cloud works alongside iCloud. Your views, bookmarks and settings still sync through iCloud."
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 0) {
+                        GridRow {
+                            Text("")
+                            Text("iCloud").fontWeight(.semibold)
+                            Text("Influx Cloud").fontWeight(.semibold)
+                        }
+                        .font(.subheadline)
+                        .padding(.bottom, 10)
+                        ForEach(sold ? Self.rows + [Self.price] : Self.rows) { row in
+                            Divider().gridCellColumns(3).overlay(Color.paint(Broadsheet.rule))
+                            GridRow(alignment: .firstTextBaseline) {
+                                Text(row.topic).fontWeight(.medium)
+                                Text(row.iCloud).foregroundStyle(.secondary)
+                                Text(row.cloud)
+                            }
+                            .font(.subheadline)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.vertical, 10)
+                            .accessibilityElement(children: .combine)
+                        }
+                    }
+                    Text(Self.footer)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.top, 16)
+                }
+                .padding(20)
+            }
+            // On the scroll view alone, so Done keeps its own identifier.
+            .accessibilityIdentifier("cloud-comparison")
+            .foregroundStyle(Color.paint(Broadsheet.ink))
+            .background(Color.paint(Broadsheet.paper))
+            .navigationTitle("iCloud and Influx Cloud")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }
+                        .accessibilityIdentifier("compare-done")
+                }
+            }
+        }
+        .tint(Color.paint(Broadsheet.ink))
+        .presentationDetents([.medium, .large])
+        #if os(macOS)
+        .frame(minWidth: 560, minHeight: 360)
+        #endif
     }
 }

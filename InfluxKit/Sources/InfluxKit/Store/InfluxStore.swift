@@ -1257,17 +1257,46 @@ public final class InfluxStore: Sendable {
 
     static func rows(inView viewID: String, _ db: Database) throws -> [TimelineRow] {
         let scope: Scope
-        if viewID == SavedView.allID {
+        switch SavedView.Scope(viewID: viewID) {
+        case .all:
             scope = .all
-        } else if viewID == SavedView.bookmarksID {
+        case .bookmarks:
             scope = .bookmarked
-        } else {
-            guard let view = try SavedView.fetchOne(db, key: viewID) else { return [] }
+        case let .service(service):
+            let sources = try Source.fetchAll(db).filter { SourceService($0.kind) == service }
+            scope = .sources(Set(sources.map(\.id)))
+        case let .source(sourceID):
+            scope = .sources([sourceID])
+        case let .saved(id):
+            guard let view = try SavedView.fetchOne(db, key: id) else { return [] }
             scope = .sources(Set(view.sourceIDs))
         }
         let rows = try rowsRequest(scope).fetchAll(db)
         let filters = try ContentFilter.filter(Column("isEnabled") == true).fetchAll(db).filter { $0.applies(in: viewID) }
         return TimelineFilter(filters).apply(to: rows)
+    }
+
+    /// Gets a service's or one source's timeline ready to open: one the
+    /// reader hasn't opened yet starts at the All view's marker and place,
+    /// so it opens where they are, and its count ahead is the one the
+    /// sidebar showed. Any other view, or one opened before, is left as it
+    /// is.
+    public func startSlice(viewID: String, at now: Date = Date()) async throws {
+        guard SavedView.Scope(viewID: viewID).isSliceOfAll else { return }
+        try await writer.write { db in
+            if try LastReadMarker.fetchOne(db, key: viewID) == nil,
+               let all = try LastReadMarker.fetchOne(db, key: SavedView.allID) {
+                try LastReadMarker(viewID: viewID, sortDate: all.sortDate, mergeKey: all.mergeKey, updatedAt: now).upsert(db)
+                try SyncLog.recordChange(db, .lastReadMarker, key: viewID, at: now)
+            }
+            if try ReadingPlace.fetchOne(db, key: viewID) == nil,
+               let all = try ReadingPlace.fetchOne(db, key: SavedView.allID) {
+                let place = ReadingPlace(viewID: viewID, mergeKey: all.mergeKey, sortDate: all.sortDate, updatedAt: now,
+                                         move: ReadingPlace.move(after: nil), device: try SyncLog.device(db))
+                try place.upsert(db)
+                try SyncLog.recordChange(db, .readingPlace, key: viewID, at: now)
+            }
+        }
     }
 
     // MARK: Saved views and filters

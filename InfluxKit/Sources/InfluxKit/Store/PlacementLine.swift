@@ -171,7 +171,20 @@ struct PlacementLine {
             }
         }
         self.newestArticles = newestArticles
-        views = try SavedView.fetchAll(db).filter { furthest[$0.id] != nil }.map { ($0.id, Set($0.sourceIDs)) }
+        var views = try SavedView.fetchAll(db).filter { furthest[$0.id] != nil }.map { ($0.id, Set($0.sourceIDs)) }
+        // A service's or one source's timeline holds new rows below its
+        // own place too.
+        for viewID in furthest.keys {
+            switch SavedView.Scope(viewID: viewID) {
+            case let .service(service):
+                views.append((viewID, Set(sourceKinds.filter { SourceService($0.value) == service }.keys)))
+            case let .source(sourceID):
+                views.append((viewID, [sourceID]))
+            default:
+                break
+            }
+        }
+        self.views = views
         if furthest[SavedView.bookmarksID] != nil {
             ownBookmarks = try Set(String.fetchAll(db, SQLRequest<String>(literal: """
                 SELECT mergeKey FROM articleBookmark WHERE isBookmarked = 1 AND mergeKey IN \(Array(Set(items.map(\.mergeKey))))

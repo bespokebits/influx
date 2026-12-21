@@ -7,8 +7,10 @@ struct RootView: View {
     let app: AppModel
     /// Opens the library again, after it failed to open.
     var retry: () -> Void = {}
-    @State private var showsSources = false
-    @State private var showsViews = false
+    @State private var showsSettings = false
+    /// A view's editor, a new view, or adding an account or a feed, from
+    /// the sidebar's Add menu or the iPhone's view menu.
+    @State private var library: LibrarySheet?
     @State private var jumps: TimelineJumps
     @State private var find: TimelineFind
     @State private var items = TimelineItems()
@@ -79,6 +81,11 @@ struct RootView: View {
         // covering its first row.
         VStack(spacing: 0) {
             SignInAlert(accounts: app.accounts, states: app.feeds.states)
+            #if os(iOS)
+            if !find.isPresented {
+                phoneStrip
+            }
+            #endif
             timeline(.phone)
         }
         // Under the "Syncing in Progress" screen the timeline can't be
@@ -94,7 +101,7 @@ struct RootView: View {
     /// pane.
     private var deskShell: some View {
         NavigationSplitView(columnVisibility: $sidebar) {
-            DeskSidebar(app: app, desk: desk, showSources: { showsSources = true }, editViews: { showsViews = true })
+            DeskSidebar(app: app, desk: desk, open: { library = $0 }, showSettings: { showsSettings = true })
                 .navigationSplitViewColumnWidth(min: 200, ideal: DeskLayout.sidebarWidth - 20, max: 320)
         } detail: {
             VStack(spacing: 0) {
@@ -140,10 +147,10 @@ struct RootView: View {
         .onAppear { desk.watch() }
     }
 
-    /// "214 ahead of your place, oldest first".
+    /// "214 ahead · Oldest first".
     private var aheadLine: String {
-        let ahead = desk.tally.views[app.views.selectedID]
-        return ahead.map { "\($0.formatted()) ahead of your place, oldest first" } ?? "Oldest first"
+        let ahead = desk.tally.ahead(in: app.views.selectedID)
+        return ahead.map { "\($0.formatted()) ahead · Oldest first" } ?? "Oldest first"
     }
 
     /// The timeline's column in the Desk: on iPad with its own header,
@@ -166,7 +173,7 @@ struct RootView: View {
         // Leaving a view saves its place; the next one opens at its own.
         timelineScreen(arrangement)
             .id(app.views.selectedID)
-            .ignoresSafeArea(edges: arrangement == .phone ? .all : .bottom)
+            .ignoresSafeArea(edges: .bottom)
             #if os(macOS)
             // Typing in Find stands a list of matches in for the timeline,
             // which stays underneath, where it was.
@@ -182,7 +189,7 @@ struct RootView: View {
                 // there, but VoiceOver could still press it.
                 if !find.isPresented {
                     ReturnFromResultButton(jumps: jumps)
-                        .padding(.top, 52)
+                        .padding(.top, 8)
                 }
                 #else
                 ReturnFromResultButton(jumps: jumps)
@@ -213,24 +220,16 @@ struct RootView: View {
                     }
                 }
             }
-            // The iPhone's buttons; the Desk has its sidebar and header.
-            .overlay(alignment: .topTrailing) {
-                if arrangement == .phone, !find.isPresented {
-                    buttons
-                }
-            }
-            .overlay(alignment: arrangement == .phone ? .topLeading : .top) {
-                // Clear of the buttons on the right, on the narrowest phone.
+            .overlay(alignment: .top) {
                 if !find.isPresented {
-                    FailingFeedsNotice(feeds: app.feeds) { showsSources = true }
-                        .frame(maxWidth: arrangement == .phone ? 160 : 320, alignment: arrangement == .phone ? .leading : .center)
-                        .padding(.leading, arrangement == .phone ? 16 : 0)
-                        .padding(.top, arrangement == .phone ? 0 : 8)
+                    FailingFeedsNotice(feeds: app.feeds) { showsSettings = true }
+                        .frame(maxWidth: 320)
+                        .padding(.top, 8)
                 }
             }
             #else
             .overlay(alignment: .top) {
-                FailingFeedsNotice(feeds: app.feeds) { showsSources = true }
+                FailingFeedsNotice(feeds: app.feeds) { showsSettings = true }
                     .padding(.top, 8)
             }
             #endif
@@ -246,22 +245,38 @@ struct RootView: View {
             // A link back to an item, from Sammy: also the one that
             // launched the app. Everything else on the scheme is ignored.
             .onOpenURL { url in
-                // The link is what the reader asked for now: a Sources or
-                // Views sheet would hide the item or notice it leads to.
+                // The link is what the reader asked for now: Settings or a
+                // view's editor would hide the item or notice it leads to.
                 if ItemLink(url, scheme: ItemLinkRoute.scheme) != nil {
-                    showsSources = false
-                    showsViews = false
+                    showsSettings = false
+                    library = nil
                 }
                 Task { await ItemLinkRoute.open(url, store: app.store, views: app.views, items: items) }
             }
             .onChange(of: find.focusRequest) { findFocused = true }
             .onChange(of: jumps.rowsChanged) { find.rowsChanged() }
-            .sheet(isPresented: $showsSources) {
-                SourcesScreen(feeds: app.feeds, accounts: app.accounts, requests: app.sourcesRequests, inbox: app.sammyInbox,
-                              syncService: app.syncService)
+            .sheet(isPresented: $showsSettings) {
+                SettingsScreen(feeds: app.feeds, accounts: app.accounts, requests: app.sourcesRequests, inbox: app.sammyInbox,
+                               syncService: app.syncService, views: app.views)
             }
-            .sheet(isPresented: $showsViews) {
-                ViewsScreen(views: app.views, feeds: app.feeds)
+            .sheet(item: $library) { sheet in
+                switch sheet {
+                case .newView: NewViewSheet(views: app.views, feeds: app.feeds)
+                case let .editView(viewID): ViewEditorSheet(views: app.views, feeds: app.feeds, viewID: viewID)
+                case .addFeed: AddFeedSheet(feeds: app.feeds)
+                case .addAccount(.mastodon): AddMastodonSheet(accounts: app.accounts)
+                case .addAccount(.bluesky): AddBlueskySheet(accounts: app.accounts)
+                case .addAccount(.sammy): AddSammySheet(accounts: app.accounts)
+                }
+            }
+            // A service's or a source's timeline is named by its sources,
+            // and goes back to All once its sources are gone, the last one
+            // included. Before the list is read, nothing is gone.
+            .onChange(of: app.feeds.sources, initial: true) { _, sources in
+                app.views.sourceTitles = Dictionary(sources.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+            }
+            .onChange(of: app.feeds.hasLoadedSources ? app.feeds.sources : nil, initial: true) { _, sources in
+                if let sources { app.views.dropMissingSlice(sources: sources) }
             }
             // Initial too, for a window the File menu opened to take a request.
             .onChange(of: app.sourcesRequests.pending, initial: true) { showSourcesIfAsked() }
@@ -368,25 +383,40 @@ struct RootView: View {
     }
 
     #if os(iOS)
-    /// The sync, view, find and sources buttons at the top right.
-    private var buttons: some View {
-        HStack(spacing: 8) {
+    /// The iPhone's strip above the posts (influx-dev#518): the view shown,
+    /// which opens the view menu, then sync, Find and Settings, flat on a
+    /// solid sheet with a hairline under it.
+    private var phoneStrip: some View {
+        HStack(spacing: 2) {
+            ViewMenu(views: app.views, sources: app.feeds.sources) { library = $0 }
+            Spacer(minLength: 8)
             if let sync = app.sync {
                 SyncButton(sync: sync)
-                    .buttonStyle(.glass)
+                    .buttonStyle(.plain)
+                    .frame(minWidth: 44, minHeight: 44)
             }
-            ViewMenu(views: app.views) { showsViews = true }
-                .buttonStyle(.glass)
             Button("Find in Timeline", systemImage: "magnifyingglass") { find.begin() }
                 .accessibilityIdentifier("find-button")
                 .labelStyle(.iconOnly)
-                .buttonStyle(.glass)
-            Button("Sources", systemImage: "list.bullet") { showsSources = true }
-                .accessibilityIdentifier("sources-button")
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+            Button("Settings", systemImage: "gearshape") { showsSettings = true }
+                .accessibilityIdentifier("settings-button")
                 .labelStyle(.iconOnly)
-                .buttonStyle(.glass)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
         }
-        .padding(.trailing, 16)
+        .buttonStyle(.plain)
+        .font(.system(size: 17, weight: .medium))
+        .foregroundStyle(Color.paint(Broadsheet.ink))
+        .tint(Color.paint(Broadsheet.ink))
+        .padding(.leading, 18)
+        .padding(.trailing, 8)
+        .frame(height: 54)
+        .background(Color.paint(Broadsheet.paper).ignoresSafeArea(edges: .top))
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color.paint(Broadsheet.rule)).frame(height: 1)
+        }
     }
 
     /// The search field that comes down over the top of the timeline, on a
@@ -439,13 +469,13 @@ struct RootView: View {
 }
 
 extension RootView {
-    /// Opens Sources for a File menu request, in the key window only.
+    /// Opens Settings for a File menu request, in the key window only.
     private func showSourcesIfAsked() {
         guard app.sourcesRequests.pending != nil else { return }
         #if os(macOS)
         guard activeState == .key else { return }
         #endif
-        showsSources = true
+        showsSettings = true
     }
 }
 

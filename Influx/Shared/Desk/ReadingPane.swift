@@ -111,18 +111,18 @@ struct ReaderPaneStack: View {
                 Button { openInWeb(url) } label: {
                     Text("Open in Web").font(.system(size: 15, weight: .medium))
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(FlatButtonStyle())
                 .accessibilityIdentifier("pane-open-in-web")
                 ShareLink(item: url) {
                     Image(systemName: "square.and.arrow.up")
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(FlatButtonStyle())
                 .accessibilityLabel("Share")
             }
             Button(action: close) {
                 Image(systemName: "xmark")
             }
-            .buttonStyle(.glass)
+            .buttonStyle(FlatButtonStyle())
             .keyboardShortcut(.cancelAction)
             .help("Close (Esc)")
             .accessibilityLabel("Close")

@@ -2,7 +2,7 @@ import SwiftUI
 import InfluxKit
 
 /// Over the timeline while any feed has kept failing for more than a day
-///: names it, and opens Sources when tapped. It stays until
+///: names it, and opens Settings when tapped. It stays until
 /// the feed fetches again or is removed.
 struct FailingFeedsNotice: View {
     let feeds: Feeds
@@ -16,7 +16,7 @@ struct FailingFeedsNotice: View {
                     .font(.footnote)
                     .lineLimit(1)
             }
-            .buttonStyle(.glass)
+            .buttonStyle(PillButtonStyle(filled: true))
             .accessibilityIdentifier("failing-feeds-notice")
         }
     }

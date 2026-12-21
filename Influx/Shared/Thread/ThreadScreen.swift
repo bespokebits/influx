@@ -598,7 +598,7 @@ struct ImageViewer: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             #endif
             Button("Done", action: close)
-                .buttonStyle(.glass)
+                .buttonStyle(InkPillStyle())
                 .padding(16)
                 .accessibilityIdentifier("image-done")
         }

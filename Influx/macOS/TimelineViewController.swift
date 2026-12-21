@@ -20,8 +20,8 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     let scrollView = TimelineScrollView()
     private let collectionView = TimelineCollectionView()
     private var dataSource: NSCollectionViewDiffableDataSource<Int, String>!
-    private let unreadPill = NSButton(title: "", target: nil, action: nil)
-    private let scrollBackButton = NSButton(title: "", target: nil, action: nil)
+    private let unreadPill = PillButton(title: "", target: nil, action: nil)
+    private let scrollBackButton = PillButton(title: "", target: nil, action: nil)
     private var hud: NSTextField?
     private var liveScrolling = false
     /// A link's request that came before the timeline was on screen.
@@ -77,7 +77,6 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
         openWash.isHidden = true
         collectionView.addSubview(openWash)
 
-        unreadPill.bezelStyle = .glass
         unreadPill.target = self
         unreadPill.action = #selector(showNewest)
         unreadPill.toolTip = "Jump to the newest posts"
@@ -92,7 +91,6 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
 
         // Left of the unread pill, which keeps its place at the centre: the
         // button shows only above the newest rows, so the pill shows with it.
-        scrollBackButton.bezelStyle = .glass
         scrollBackButton.image = NSImage(systemSymbolName: ScrollBackButton.symbol, accessibilityDescription: nil)
         scrollBackButton.imagePosition = .imageLeading
         scrollBackButton.target = self
@@ -830,5 +828,39 @@ final class OpenRowWash: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer?.backgroundColor = Broadsheet.ink.withAlphaComponent(0.05).cgColor
         }
+    }
+}
+
+/// The unread pill and the scroll-back button: solid ink with the sheet's
+/// colour for their words, as on iPhone (influx-dev#518).
+final class PillButton: NSButton {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        setUp()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setUp()
+    }
+
+    private func setUp() {
+        isBordered = false
+        contentTintColor = Broadsheet.paper
+        font = .systemFont(ofSize: 13, weight: .semibold)
+        imageHugsTitle = true
+    }
+
+    override var intrinsicContentSize: NSSize {
+        let size = super.intrinsicContentSize
+        return NSSize(width: size.width + 30, height: max(30, size.height + 12))
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let radius = bounds.height / 2
+        let path = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
+        (isHighlighted ? Broadsheet.ink.withAlphaComponent(0.85) : Broadsheet.ink).setFill()
+        path.fill()
+        super.draw(dirtyRect)
     }
 }

@@ -4,11 +4,12 @@
 :root {
   --influx-font-serif: "New York", ui-serif, Georgia, Cambria, "Times New Roman", serif;
   --influx-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
-  --influx-paper: #F9F6F0;
-  --influx-ink: #1A1816;
-  --influx-ink-2: #686560;
-  --influx-rule: #D5D1CA;
-  --influx-wash: #EEEBE5;
+  --influx-paper: #FFFFFF;
+  --influx-ink: #242423;
+  --influx-ink-2: #656562;
+  --influx-rule: #E3E3E1;
+  --influx-wash: #F7F7F6;
+  --influx-selected: #E8E8E6;
   --influx-liked: #C8353F;
   --influx-boosted: #2E8556;
   --influx-favorable: #328E3E;
@@ -44,11 +45,12 @@
 }
 
 [data-theme="dark"], .dark {
-  --influx-paper: #161514;
-  --influx-ink: #EAE7E1;
-  --influx-ink-2: #9E9B96;
-  --influx-rule: #3B3937;
-  --influx-wash: #242321;
+  --influx-paper: #272727;
+  --influx-ink: #F2F1EF;
+  --influx-ink-2: #BDBBB8;
+  --influx-rule: #434342;
+  --influx-wash: #303030;
+  --influx-selected: #41413F;
   --influx-liked: #F0646A;
   --influx-boosted: #62BF89;
   --influx-favorable: #66C36B;
