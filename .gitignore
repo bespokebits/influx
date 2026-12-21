@@ -26,6 +26,7 @@ Influx/macOS/Info.plist
 .env.*
 !.env.example
 .DS_Store
+._*
 # Local build output.
 /build/
 
