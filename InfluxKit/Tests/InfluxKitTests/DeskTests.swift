@@ -245,6 +245,35 @@ private func store() async throws -> InfluxStore {
         #expect(try await store.deskTally().services[.rss] == 1)
     }
 
+    /// The counts read only the rows from each marker on. They must be the
+    /// ones a read of the whole timeline gives, wherever the reader is:
+    /// on rows that share a time, with a filter, and in every slice.
+    @Test func theCountsMatchAReadOfTheWholeTimeline() async throws {
+        let sources = [rss, otherRSS, mastodon]
+        let viewIDs = [SavedView.allID, SavedView.serviceViewID(.rss), SavedView.serviceViewID(.mastodon)]
+            + sources.map { SavedView.sourceViewID($0.id) }
+        // Three rows to a time, and every sixth hidden by the filter.
+        let items = (0..<30).map { n -> Item in
+            var item = item(n % 6 == 0 ? "hidden\(n)" : "row\(n)", in: sources[n % 3], at: Double(n / 3) + 0.123)
+            if n % 6 == 0 { item.body = "A spoiler" }
+            return item
+        }
+        for place in items {
+            let store = try InfluxStore.inMemory()
+            try await store.save(sources: sources)
+            try await store.insert(items)
+            try await store.save(filter: ContentFilter(id: "spoilers", pattern: "spoiler", match: .keyword))
+            try await store.moveLastReadMarker(viewID: SavedView.allID, to: (place.publishedAt, place.mergeKey))
+            let marker = try #require(try await store.lastReadMarker(viewID: SavedView.allID))
+            let tally = try await store.deskTally()
+            for viewID in viewIDs {
+                let rows = try await store.rows(inView: viewID)
+                let ahead = ReadingPosition.firstRow(after: marker, in: rows).map { rows.count - $0 } ?? 0
+                #expect(tally.ahead(in: viewID) == ahead, "\(viewID) from \(place.mergeKey)")
+            }
+        }
+    }
+
     @Test func aNewRowGoesBelowASlicesMarker() async throws {
         let store = try await store()
         let viewID = SavedView.serviceViewID(.mastodon)

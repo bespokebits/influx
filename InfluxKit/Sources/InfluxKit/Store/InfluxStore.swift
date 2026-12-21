@@ -1090,8 +1090,12 @@ public final class InfluxStore: Sendable {
     /// With `mergeKey`, only that merge group's row, as `scope` shows it.
     /// `bookmarkOnlyCopies` lets `.all` include items stored only from a
     /// bookmark list (the item link's lookup); timelines never set it.
-    static func rowsRequest(_ scope: Scope, mergeKey: String? = nil, bookmarkOnlyCopies: Bool = false) -> SQLRequest<TimelineRow> {
+    /// `start` leaves out the rows placed before it, whole groups at a time,
+    /// since every copy of a row shares its position.
+    static func rowsRequest(_ scope: Scope, mergeKey: String? = nil, bookmarkOnlyCopies: Bool = false,
+                            from start: Date? = nil) -> SQLRequest<TimelineRow> {
         let onlyKey: SQL = mergeKey.map { "AND item.mergeKey = \($0)" } ?? ""
+        let fromStart: SQL = start.map { "AND p.sortDate >= \($0)" } ?? ""
         let inScope: SQL
         switch scope {
         case .all:
@@ -1110,7 +1114,7 @@ public final class InfluxStore: Sendable {
                 FROM item
                 JOIN timelinePosition p ON p.mergeKey = item.mergeKey
                 JOIN source ON source.id = item.sourceID
-                WHERE \(inScope) \(onlyKey)
+                WHERE \(inScope) \(onlyKey) \(fromStart)
             )
             SELECT
                 i.id, i.kind, i.mergeKey, i.sourceID, s.title AS sourceTitle, s.colorIndex, s.kind AS sourceKind,
@@ -1255,7 +1259,8 @@ public final class InfluxStore: Sendable {
             .values(in: writer)
     }
 
-    static func rows(inView viewID: String, _ db: Database) throws -> [TimelineRow] {
+    /// `start` leaves out the rows placed before it.
+    static func rows(inView viewID: String, from start: Date? = nil, _ db: Database) throws -> [TimelineRow] {
         let scope: Scope
         switch SavedView.Scope(viewID: viewID) {
         case .all:
@@ -1271,7 +1276,7 @@ public final class InfluxStore: Sendable {
             guard let view = try SavedView.fetchOne(db, key: id) else { return [] }
             scope = .sources(Set(view.sourceIDs))
         }
-        let rows = try rowsRequest(scope).fetchAll(db)
+        let rows = try rowsRequest(scope, from: start).fetchAll(db)
         let filters = try ContentFilter.filter(Column("isEnabled") == true).fetchAll(db).filter { $0.applies(in: viewID) }
         return TimelineFilter(filters).apply(to: rows)
     }

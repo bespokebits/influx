@@ -109,16 +109,21 @@ extension InfluxStore {
 
     static func deskTally(_ db: Database) throws -> DeskTally {
         let markers = Dictionary(try LastReadMarker.fetchAll(db).map { ($0.viewID, $0) }, uniquingKeysWith: { a, _ in a })
-        let allRows = try rows(inView: SavedView.allID, db)
         let allMarker = markers[SavedView.allID]
-        let allAhead = allMarker.flatMap { ReadingPosition.firstRow(after: $0, in: allRows) }
+        // Only the rows from the marker on are read: a reader who keeps up
+        // has a few hundred ahead of them in a library of many thousands,
+        // and this runs once for every view, service and source. The second
+        // before it covers dates stored to the millisecond; `firstRow`
+        // finds the exact row.
+        func count(_ viewID: String, after marker: LastReadMarker?) throws -> Int {
+            guard let marker else { return 0 }
+            let ahead = try rows(inView: viewID, from: marker.sortDate.addingTimeInterval(-1), db)
+            return ReadingPosition.firstRow(after: marker, in: ahead).map { ahead.count - $0 } ?? 0
+        }
 
-        var views: [String: Int] = [SavedView.allID: allAhead.map { allRows.count - $0 } ?? 0]
+        var views: [String: Int] = [SavedView.allID: try count(SavedView.allID, after: allMarker)]
         for view in try SavedView.fetchAll(db) {
-            let viewRows = try rows(inView: view.id, db)
-            views[view.id] = markers[view.id]
-                .flatMap { ReadingPosition.firstRow(after: $0, in: viewRows) }
-                .map { viewRows.count - $0 } ?? 0
+            views[view.id] = try count(view.id, after: markers[view.id])
         }
 
         // Each service and each source, counted along its own timeline's
@@ -135,18 +140,15 @@ extension InfluxStore {
             let service = SourceService(source.kind)
             if colors[service] == nil { colors[service] = source.colorIndex }
         }
-        func count(_ viewID: String) throws -> Int {
-            guard let marker = markers[viewID] ?? allMarker else { return 0 }
-            let slice = try rows(inView: viewID, db)
-            return ReadingPosition.firstRow(after: marker, in: slice).map { slice.count - $0 } ?? 0
-        }
         for source in sources {
             let service = SourceService(source.kind)
             entries[service, default: []].append(DeskTally.Entry(id: source.id, title: source.title, colorIndex: source.colorIndex))
-            perSource[source.id] = try count(SavedView.sourceViewID(source.id))
+            let viewID = SavedView.sourceViewID(source.id)
+            perSource[source.id] = try count(viewID, after: markers[viewID] ?? allMarker)
         }
         for service in entries.keys {
-            services[service] = try count(SavedView.serviceViewID(service))
+            let viewID = SavedView.serviceViewID(service)
+            services[service] = try count(viewID, after: markers[viewID] ?? allMarker)
         }
         return DeskTally(views: views, services: services, serviceColors: colors, serviceSources: entries, sources: perSource)
     }
