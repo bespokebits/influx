@@ -73,6 +73,7 @@ public func influx_video_play(_ presenter: NSObject?, _ url: NSString, _ gif: Bo
         window.contentAspectRatio = NSSize(width: aspect, height: 1)
         window.makeKeyAndOrderFront(nil)
         video.player.play()
+        VideoWindow.shared.watchControls()
         #endif
         return true
     }
@@ -97,6 +98,7 @@ public func influx_video_stop() {
 private final class VideoWindow: NSObject {
     static let shared = VideoWindow()
     private var made: NSWindow?
+    private var idle: ControlsIdle?
 
     var window: NSWindow {
         if let made { return made }
@@ -111,8 +113,14 @@ private final class VideoWindow: NSObject {
         window.center()
         NotificationCenter.default.addObserver(self, selector: #selector(closed),
                                                name: NSWindow.willCloseNotification, object: window)
+        idle = ControlsIdle(playerView)
         made = window
         return window
+    }
+
+    /// Call once the window shows a new video.
+    func watchControls() {
+        idle?.start()
     }
 
     func close() {
@@ -120,9 +128,87 @@ private final class VideoWindow: NSObject {
     }
 
     @objc private func closed() {
+        idle?.stop()
         current?.stop()
         current = nil
         (made?.contentView as? AVPlayerView)?.player = nil
+    }
+}
+#endif
+
+#if os(macOS)
+/// Hides the player's controls once the pointer has rested for a while
+/// during playback, and brings them back when it moves, on a click or on a
+/// key. AVPlayerView does this itself, but was seen leaving them up for a
+/// whole video, for a reason not found (influx-dev#526). So the window
+/// watches the pointer and doesn't rely on the view's own timer.
+@MainActor
+private final class ControlsIdle {
+    /// How long the pointer rests before the controls go.
+    static let delay: TimeInterval = 3
+    /// The least movement, in points, that counts as the reader's.
+    static let slack: CGFloat = 4
+
+    private weak var view: AVPlayerView?
+    private var restedAt = NSPoint.zero
+    private var since: TimeInterval = 0
+    private var lastTick: TimeInterval = 0
+    private var monitor: Any?
+    private var timer: Timer?
+
+    init(_ view: AVPlayerView) {
+        self.view = view
+    }
+
+    /// From when a video opens until the window closes.
+    func start() {
+        stop()
+        wake()
+        lastTick = since
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .scrollWheel, .keyDown]) { [weak self] event in
+            // Before the view gets it, so the controls are there to take it.
+            MainActor.assumeIsolated {
+                if let self, event.window === self.view?.window { self.wake() }
+            }
+            return event
+        }
+        // In the default mode only: it stands still while a menu is open or
+        // the scrubber is dragged.
+        let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+        RunLoop.main.add(timer, forMode: .default)
+        self.timer = timer
+    }
+
+    func stop() {
+        timer?.invalidate()
+        timer = nil
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+    }
+
+    private func wake() {
+        since = ProcessInfo.processInfo.systemUptime
+        restedAt = NSEvent.mouseLocation
+        if let view, view.controlsStyle != .floating { view.controlsStyle = .floating }
+    }
+
+    private func tick() {
+        let now = ProcessInfo.processInfo.systemUptime
+        defer { lastTick = now }
+        guard let view, let window = view.window, let player = view.player else { return }
+        let pointer = NSEvent.mouseLocation
+        let moved = hypot(pointer.x - restedAt.x, pointer.y - restedAt.y) >= Self.slack
+        // Paused, waiting for the video or read by VoiceOver, the view
+        // decides alone. The rest starts again after a menu or a drag,
+        // which held this timer up.
+        if (moved && window.frame.contains(pointer)) || player.timeControlStatus != .playing
+            || NSWorkspace.shared.isVoiceOverEnabled || now - lastTick > 1 {
+            wake()
+        } else if now - since >= Self.delay, view.controlsStyle != .none {
+            view.controlsStyle = .none
+        }
     }
 }
 #endif
