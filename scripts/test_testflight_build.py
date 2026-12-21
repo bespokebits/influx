@@ -86,13 +86,16 @@ class TestFlightBuildTest(unittest.TestCase):
         self.assertEqual(lines[1], ["xcodegen", "generate", "--spec", str(self.repo / "project.yml")])
         self.assertEqual(lines[2], archive("InfluxPreview-iOS", "iOS"))
         self.assertEqual(lines[3], archive("InfluxPreview-macOS", "macOS"))
+        # The symbols are kept before anything is uploaded.
+        self.assertEqual(lines[4], [str(self.repo / "scripts/keep-symbols.sh"), build,
+                                    "/out/InfluxPreview-iOS.xcarchive", "/out/InfluxPreview-macOS.xcarchive"])
         # The exports run with the system's tools first on the PATH.
-        for line, scheme in ((lines[4], "InfluxPreview-iOS"), (lines[5], "InfluxPreview-macOS")):
+        for line, scheme in ((lines[5], "InfluxPreview-iOS"), (lines[6], "InfluxPreview-macOS")):
             self.assertEqual(line[0], "env")
             self.assertTrue(line[1].startswith("PATH=/usr/bin:/bin:/usr/sbin:/sbin:"), line[1])
             self.assertEqual(line[2:], export(scheme))
-        self.assertEqual(lines[6], [mjs, "preview-wait", build])
-        self.assertEqual(len(lines), 7)
+        self.assertEqual(lines[7], [mjs, "preview-wait", build])
+        self.assertEqual(len(lines), 8)
 
     def test_influx_exports_here_and_uploads_nothing_unless_told(self) -> None:
         lines = self.commands("influx-testflight.sh", INFLUX_TESTFLIGHT_OUT="/out")
@@ -115,15 +118,17 @@ class TestFlightBuildTest(unittest.TestCase):
         # No upload, no wait for one, and nothing of Influx Preview's.
         self.assertEqual(len(lines), 7)
         printed = " ".join(word for line in lines for word in line)
-        for absent in ("Upload.plist", "testflight.mjs", "InfluxPreview"):
+        for absent in ("Upload.plist", "testflight.mjs", "InfluxPreview", "keep-symbols.sh"):
             self.assertNotIn(absent, printed)
 
     def test_influx_uploads_with_the_switch_and_waits_for_its_build(self) -> None:
         lines = self.commands("influx-testflight.sh", "--upload", INFLUX_TESTFLIGHT_OUT="/out")
-        for line in lines[5:7]:
+        self.assertEqual(lines[5], [str(self.repo / "scripts/keep-symbols.sh"), BUILD,
+                                    "/out/Influx-iOS.xcarchive", "/out/Influx-macOS.xcarchive"])
+        for line in lines[6:8]:
             self.assertEqual(line[line.index("-exportOptionsPlist") + 1], str(self.repo / "Configs/InfluxUpload.plist"))
-        self.assertEqual(lines[7], [str(self.repo / "scripts/testflight.mjs"), "upload-wait", BUILD])
-        self.assertEqual(len(lines), 8)
+        self.assertEqual(lines[8], [str(self.repo / "scripts/testflight.mjs"), "upload-wait", BUILD])
+        self.assertEqual(len(lines), 9)
         # The shared script takes the app by name too, in any order.
         self.assertEqual(self.commands("preview-testflight.sh", "--upload", "--app", "influx", INFLUX_TESTFLIGHT_OUT="/out"), lines)
 

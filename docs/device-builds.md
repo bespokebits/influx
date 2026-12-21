@@ -293,6 +293,23 @@ What success looks like:
   `scripts/testflight.mjs builds` shows the newest builds at any time;
   `status` and `wait` show only Xcode Cloud's runs.
 
+The archives stay in a temp folder that macOS clears after a few days.
+Before the upload, `scripts/keep-symbols.sh` keeps each platform's dSYMs in
+`~/Library/Application Support/influx-testflight/symbols/<build>/` on the
+build machine, about 29 MB a build, and deletes those kept for 30 days. The
+upload carries symbols too, so Apple's reports in Xcode are readable without
+them. A report that a test install keeps on its device (ADR 0056) is not: it
+has addresses only. To read one, unpack the build's dSYMs for its platform
+(`tar -xzf`) and, for each frame of a binary of ours, run
+
+```sh
+atos -arch arm64 -o dSYMs/<name>.dSYM/Contents/Resources/DWARF/<binary> -offset "$(printf '0x%x' <offsetIntoBinaryTextSegment>)"
+```
+
+after checking that `dwarfdump --uuid` on that dSYM prints the frame's
+`binaryUUID`. The report's offsets are decimal and `atos` reads every number
+as hex: given a decimal one it prints the number back, with no error.
+
 A build made this way can go on to public testers as Xcode Cloud's can
 (`scripts/testflight.mjs submit <build> <file>`): its export is made for App
 Store Connect, not for internal testing only.

@@ -54,6 +54,8 @@
 # own: it runs each printed line itself, in order. INFLUX_PREVIEW_OUT names
 # the folder for Influx Preview's archives, and INFLUX_TESTFLIGHT_OUT the
 # folder for Influx's archives and exports (default: a new one under TMPDIR).
+# macOS clears that one after a few days, so scripts/keep-symbols.sh keeps an
+# uploaded build's symbols elsewhere for 30 days.
 #
 # INFLUX_SYNC_SERVER, in the environment or in devices.conf (the environment
 # wins, as for INFLUX_XCODEBUILD), names Influx Sync's server for this build
@@ -174,6 +176,10 @@ commands() {
   fi
   archive "$scheme-iOS" iOS
   archive "$scheme-macOS" macOS
+  if [[ "$upload" == 1 ]]; then
+    # Before the upload, so no build reaches a device without its symbols.
+    printf '%q ' "$PWD/scripts/keep-symbols.sh" "$build" "$out/$scheme-iOS.xcarchive" "$out/$scheme-macOS.xcarchive"; echo
+  fi
   distribute "$scheme-iOS"
   distribute "$scheme-macOS"
   if [[ "$app" == preview ]]; then
