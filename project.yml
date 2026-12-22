@@ -40,8 +40,10 @@ settings:
     # One version for the app and every framework in it: App Store Connect
     # refuses a build with a framework that has no CFBundleShortVersionString
     # (error 90057), and a framework's generated Info.plist has one only when
-    # its target has MARKETING_VERSION. Xcode Cloud sets the build number.
-    MARKETING_VERSION: "0.1.0"
+    # its target has MARKETING_VERSION. A build for TestFlight is given its
+    # version and its build number by what builds it (ADR 0061); 0.0.0 is a
+    # build made any other way.
+    MARKETING_VERSION: "0.0.0"
     CURRENT_PROJECT_VERSION: "1"
     INFLUX_APP_ICON: AppIcon
     # Where an app that shares another's keychain group keeps the sign-ins

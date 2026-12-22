@@ -276,6 +276,11 @@ What it needs:
   with it unset has no Influx Cloud section.
 - XcodeGen on the PATH.
 
+Every build gets its own version (ADR 0061), such as 0.2.0, worked out from
+the last tag and the change notes since. The last command of an upload tags
+the commit with it. If only that one fails, both builds are in TestFlight and
+the tag is still owed: run the same `app-version.py tag` line again.
+
 What success looks like:
 
 - Without `--upload`, each archive ends `** ARCHIVE SUCCEEDED **`, each
@@ -285,7 +290,7 @@ What success looks like:
   `Influx.pkg`, both signed for App Store Connect. Nothing left the machine.
 - With `--upload`, each export also says `Upload succeeded`, and the wait
   then prints one line for each platform and exits 0:
-  `TestFlight IOS 0.1.0 (55.<minute>): VALID, internal IN_BETA_TESTING` and
+  `TestFlight IOS 0.2.0 (55.<minute>): VALID, internal IN_BETA_TESTING` and
   the same for `MAC_OS`. Influx's internal group takes every build by
   itself, so there is no step to add the build to it. It exits 1 when a
   build fails processing, when either platform has not shown up after 30

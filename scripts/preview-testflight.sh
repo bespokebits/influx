@@ -35,6 +35,12 @@
 # its build 56 (scripts/build-number.mjs). It is read from TestFlight before
 # anything is built, and nothing is built when it would not be the highest.
 #
+# The version is worked out too (scripts/app-version.py, ADR 0061): the last
+# one tagged, moved by the change notes added since. Both apps are built with
+# it. Once both of Influx's builds are in TestFlight, the commit is tagged
+# with it; an export, or Influx Preview, tags nothing. The public copy has no
+# such script, and builds with the version in project.yml.
+#
 # Before an archive of Influx, this does what Xcode Cloud's post-clone hook
 # does (ci_scripts/ci_post_clone.sh): it copies Package.resolved into the
 # generated project, and the archives then build from those pins alone
@@ -122,6 +128,16 @@ if [[ "$app" == influx && "$upload" == 1 ]] && ! git merge-base --is-ancestor HE
 fi
 commit="$(git rev-parse --short=7 HEAD)"
 tmp="${TMPDIR:-/tmp}"
+# Asked before the build number and outside the commands below, so that
+# nothing is built without a version.
+version="" version_setting=()
+if [[ -f scripts/app-version.py ]]; then
+  if ! version="$(python3 scripts/app-version.py next)" || [[ -z "$version" ]]; then
+    echo "$me: no version for $name, so nothing was built" >&2
+    exit 1
+  fi
+  version_setting=("MARKETING_VERSION=$version")
+fi
 pins=()
 if [[ "$app" == influx ]]; then
   # Asked here, not among the commands below, so that nothing is built when
@@ -144,7 +160,7 @@ archive() { # scheme, platform
   printf '%q ' "${xcodebuild_cmd[@]}" -project "$PWD/Influx.xcodeproj" -scheme "$1" \
     -destination "generic/platform=$2" -archivePath "$out/$1.xcarchive" -allowProvisioningUpdates \
     ${pins[@]+"${pins[@]}"} \
-    "CURRENT_PROJECT_VERSION=$build" "INFLUX_COMMIT=$commit" ${sync_setting[@]+"${sync_setting[@]}"} archive
+    ${version_setting[@]+"${version_setting[@]}"} "CURRENT_PROJECT_VERSION=$build" "INFLUX_COMMIT=$commit" ${sync_setting[@]+"${sync_setting[@]}"} archive
   echo
 }
 # Xcode packages the app with `rsync` from the PATH, and only Apple's takes
@@ -186,6 +202,10 @@ commands() {
     printf '%q ' "$PWD/scripts/testflight.mjs" preview-wait "$build"; echo
   elif [[ "$upload" == 1 ]]; then
     printf '%q ' "$PWD/scripts/testflight.mjs" upload-wait "$build"; echo
+    if [[ -n "$version" ]]; then
+      # Last, so a version is used up only by a build that testers can get.
+      printf '%q ' python3 "$PWD/scripts/app-version.py" tag --version "$version" --build "$build" --ref "$commit"; echo
+    fi
   fi
 }
 
@@ -193,7 +213,7 @@ if [[ "$print" == 1 ]]; then
   commands
   exit 0
 fi
-echo "$me: $name 0.1.0 ($build) from $commit, archives in $out"
+echo "$me: $name ${version:-with no version of its own} ($build) from $commit, archives in $out"
 if [[ "$app" == influx ]]; then
   if [[ -n "$sync_server" ]]; then echo "$me: Influx Sync server: set"; else echo "$me: Influx Sync server: unset"; fi
   if [[ "$upload" == 1 ]]; then echo "$me: both builds go to TestFlight"; else echo "$me: nothing is uploaded; pass --upload to send the builds to TestFlight"; fi

@@ -36,6 +36,20 @@ cd "$CI_PRIMARY_REPOSITORY_PATH"
 # address is written only to a gitignored xcconfig and never printed.
 ci_scripts/sync_server_config.sh
 
+# The version (ADR 0061). scripts/preview-testflight.sh passes it to its
+# archives; an Xcode Cloud build can be given it only in project.yml. Without
+# it the build is still made, as 0.0.0, which TestFlight sorts below every
+# real one. The public copy has no such script.
+if [ -f scripts/app-version.py ]; then
+  if version="$(python3 scripts/app-version.py next)" && [ -n "$version" ]; then
+    sed "s/^\( *MARKETING_VERSION: \)\"0\.0\.0\"\$/\1\"$version\"/" project.yml > /tmp/project.yml
+    cat /tmp/project.yml > project.yml
+    echo "ci_post_clone: version $version"
+  else
+    echo "ci_post_clone: no version could be worked out; this build is 0.0.0" >&2
+  fi
+fi
+
 /tmp/xcodegen/xcodegen/bin/xcodegen generate
 
 # Xcode Cloud disables automatic SwiftPM resolution and needs Package.resolved

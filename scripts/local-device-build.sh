@@ -149,8 +149,15 @@ if [[ "$update_profiles" == 0 ]]; then
   fi
 fi
 
+fail() { echo "local-device-build: $*" >&2; exit 1; }
+
 extra=()
 [[ "$update_profiles" == 1 ]] && extra+=(-allowProvisioningUpdates)
+# The version the next TestFlight build would get (ADR 0061). It tags nothing.
+if [[ -f scripts/app-version.py ]]; then
+  version="$(python3 scripts/app-version.py next)" || fail "no version for $name, so nothing was built"
+  extra+=("MARKETING_VERSION=$version")
+fi
 log="$(mktemp -t influx-local-build)"
 echo "building $scheme ($build) at $commit; log: $log"
 if ! "${xcodebuild_cmd[@]}" -project "$PWD/Influx.xcodeproj" -scheme "$scheme" -configuration "$config" \
@@ -172,7 +179,6 @@ codesign --verify --deep --strict "$app_path"
 if [[ "$platform" == ios ]]; then info="$app_path/Info.plist" profile="$app_path/embedded.mobileprovision"
 else info="$app_path/Contents/Info.plist" profile="$app_path/Contents/embedded.provisionprofile"; fi
 plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$2"; }
-fail() { echo "local-device-build: $*" >&2; exit 1; }
 [[ "$(plist CFBundleIdentifier "$info")" == "$bundle_id" ]] || fail "the bundle ID is not $bundle_id"
 [[ "$(plist CFBundleVersion "$info")" == "$build" ]] || fail "the build number is not $build"
 [[ "$(plist InfluxCloudKitContainer "$info")" == "$container" ]] || fail "the app does not sync with $container"

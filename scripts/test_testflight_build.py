@@ -28,6 +28,13 @@ if [ "$1" = next-build ]; then
   echo "{BUILD}"
 fi
 """
+VERSION = "0.2.0"
+# Stands in for scripts/app-version.py, which the public copy doesn't have.
+VERSION_STAND_IN = f"""import os, sys
+if os.environ.get("NEXT_VERSION_FAILS"):
+    sys.exit("app-version: the tags could not be read")
+print("{VERSION}" if sys.argv[1:] == ["next"] else "wrong arguments")
+"""
 
 
 class TestFlightBuildTest(unittest.TestCase):
@@ -41,6 +48,7 @@ class TestFlightBuildTest(unittest.TestCase):
         stand_in = self.repo / "scripts" / "testflight.mjs"
         stand_in.write_text(STAND_IN)
         stand_in.chmod(0o755)
+        (self.repo / "scripts" / "app-version.py").write_text(VERSION_STAND_IN)
         self.git("init", "-q", "-b", "main")
         self.commit("fixture")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
@@ -71,13 +79,13 @@ class TestFlightBuildTest(unittest.TestCase):
     def test_preview_names_what_it_always_did(self) -> None:
         lines = self.commands("preview-testflight.sh", INFLUX_PREVIEW_OUT="/out")
         project = str(self.repo / "Influx.xcodeproj")
-        build = lines[2][lines[2].index("-allowProvisioningUpdates") + 1].removeprefix("CURRENT_PROJECT_VERSION=")
+        build = lines[2][lines[2].index("-allowProvisioningUpdates") + 2].removeprefix("CURRENT_PROJECT_VERSION=")
         self.assertRegex(build, r"^\d{10}$")
         commit = self.git("rev-parse", "--short=7", "HEAD")
         archive = lambda scheme, platform: [
             "xcodebuild", "-project", project, "-scheme", scheme, "-destination", f"generic/platform={platform}",
             "-archivePath", f"/out/{scheme}.xcarchive", "-allowProvisioningUpdates",
-            f"CURRENT_PROJECT_VERSION={build}", f"INFLUX_COMMIT={commit}", "archive"]
+            f"MARKETING_VERSION={VERSION}", f"CURRENT_PROJECT_VERSION={build}", f"INFLUX_COMMIT={commit}", "archive"]
         export = lambda scheme: [
             "xcodebuild", "-exportArchive", "-archivePath", f"/out/{scheme}.xcarchive", "-exportPath", f"/out/{scheme}",
             "-exportOptionsPlist", str(self.repo / "Configs/PreviewUpload.plist"), "-allowProvisioningUpdates"]
@@ -111,6 +119,7 @@ class TestFlightBuildTest(unittest.TestCase):
             self.assertEqual(line[line.index("-archivePath") + 1], f"/out/{scheme}.xcarchive")
             self.assertIn("-disableAutomaticPackageResolution", line)
             self.assertIn(f"CURRENT_PROJECT_VERSION={BUILD}", line)
+            self.assertIn(f"MARKETING_VERSION={VERSION}", line)
             self.assertEqual(line[-1], "archive")
         for line, scheme in ((lines[5], "Influx-iOS"), (lines[6], "Influx-macOS")):
             self.assertEqual(line[line.index("-exportPath") + 1], f"/out/{scheme}")
@@ -118,7 +127,7 @@ class TestFlightBuildTest(unittest.TestCase):
         # No upload, no wait for one, and nothing of Influx Preview's.
         self.assertEqual(len(lines), 7)
         printed = " ".join(word for line in lines for word in line)
-        for absent in ("Upload.plist", "testflight.mjs", "InfluxPreview", "keep-symbols.sh"):
+        for absent in ("Upload.plist", "testflight.mjs", "InfluxPreview", "keep-symbols.sh", "app-version.py"):
             self.assertNotIn(absent, printed)
 
     def test_influx_uploads_with_the_switch_and_waits_for_its_build(self) -> None:
@@ -128,7 +137,10 @@ class TestFlightBuildTest(unittest.TestCase):
         for line in lines[6:8]:
             self.assertEqual(line[line.index("-exportOptionsPlist") + 1], str(self.repo / "Configs/InfluxUpload.plist"))
         self.assertEqual(lines[8], [str(self.repo / "scripts/testflight.mjs"), "upload-wait", BUILD])
-        self.assertEqual(len(lines), 9)
+        # The version is recorded last, on the commit that was built.
+        self.assertEqual(lines[9], ["python3", str(self.repo / "scripts/app-version.py"), "tag", "--version", VERSION,
+                                    "--build", BUILD, "--ref", self.git("rev-parse", "--short=7", "HEAD")])
+        self.assertEqual(len(lines), 10)
         # The shared script takes the app by name too, in any order.
         self.assertEqual(self.commands("preview-testflight.sh", "--upload", "--app", "influx", INFLUX_TESTFLIGHT_OUT="/out"), lines)
 
@@ -154,6 +166,25 @@ class TestFlightBuildTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(result.stdout, "")
                 self.assertIn("no build number for Influx, so nothing was built", result.stderr)
+
+    def test_nothing_is_named_without_a_version(self) -> None:
+        for script, args in (("influx-testflight.sh", ("--upload", "--print")), ("influx-testflight.sh", ()), ("preview-testflight.sh", ())):
+            with self.subTest(script=script, args=args):
+                result = self.run_script(script, *args, NEXT_VERSION_FAILS="1")
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("so nothing was built", result.stderr)
+
+    def test_the_public_copy_builds_without_the_version_script(self) -> None:
+        (self.repo / "scripts" / "app-version.py").unlink()
+        self.commit("the public copy")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        for script, args in (("preview-testflight.sh", ()), ("influx-testflight.sh", ("--upload",))):
+            with self.subTest(script=script):
+                printed = " ".join(word for line in self.commands(script, *args) for word in line)
+                self.assertIn("CURRENT_PROJECT_VERSION=", printed)
+                self.assertNotIn("MARKETING_VERSION", printed)
+                self.assertNotIn("app-version.py", printed)
 
     def test_the_wrapper_is_never_passed_over(self) -> None:
         def first_words(script: str, **settings: str) -> set[tuple[str, ...]]:
