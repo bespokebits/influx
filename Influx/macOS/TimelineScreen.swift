@@ -17,6 +17,8 @@ struct TimelineScreen: NSViewControllerRepresentable {
     /// pane's page came from.
     var showsSpine = false
     var openRowKey: String?
+    /// The divider is being dragged: the rows keep their width until it stops.
+    var holdsRows = false
 
     func makeNSViewController(context: Context) -> TimelineContainer {
         let timeline = windowTimeline.controller(for: viewID) {
@@ -27,6 +29,7 @@ struct TimelineScreen: NSViewControllerRepresentable {
 
     func updateNSViewController(_ container: TimelineContainer, context: Context) {
         container.timeline.showDesk(spine: showsSpine, openRowKey: openRowKey)
+        container.timeline.holdRows(holdsRows)
     }
 }
 

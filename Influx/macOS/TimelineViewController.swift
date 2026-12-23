@@ -249,6 +249,21 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
         spine.mark(spine.isHidden ? nil : collectionView.convert(frame, to: spine))
     }
 
+    private var rowsHeld = false
+    private var measuresLater = false
+
+    /// While the divider is dragged the rows keep their width, as in a live
+    /// resize of the window. They are laid out once, when it stops.
+    func holdRows(_ held: Bool) {
+        guard rowsHeld != held else { return }
+        rowsHeld = held
+        timeline.monitor?.isResizing = held
+        if !held {
+            timeline.monitor?.exclude()
+            updateEnvironment()
+        }
+    }
+
     @objc private func liveResizeStarted(_ notification: Notification) {
         guard notification.object as? NSWindow === view.window else { return }
         timeline.monitor?.isResizing = true
@@ -287,7 +302,21 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     }
 
     private func updateEnvironment() {
-        guard let window = view.window, desk?.resizing != true else { return }
+        guard let window = view.window, !rowsHeld else { return }
+        if desk?.resizing == true {
+            // The columns are still being arranged. Measure once they have
+            // been: closing the page after a drag of the divider gives the
+            // timeline another width, and no layout has to follow this one.
+            guard !measuresLater else { return }
+            measuresLater = true
+            Task { [weak self] in
+                guard let self else { return }
+                measuresLater = false
+                view.window?.layoutIfNeeded()
+                updateEnvironment()
+            }
+            return
+        }
         timeline.use(RowEnvironment(
             width: scrollView.contentSize.width,
             scale: window.backingScaleFactor,

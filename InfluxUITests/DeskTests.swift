@@ -9,7 +9,11 @@ final class DeskTests: XCTestCase {
         guard UIDevice.current.userInterfaceIdiom == .pad else { throw XCTSkip("The Desk is for iPad and Mac") }
         XCUIDevice.shared.orientation = .landscapeLeft
         let app = XCUIApplication()
-        app.launchArguments = ["-InfluxSeedTimeline", "YES", "-InfluxSampleAhead", "60", "-InfluxShowScrollDiagnostics", "NO"]
+        app.launchArguments = ["-InfluxSeedTimeline", "YES", "-InfluxSampleAhead", "60", "-InfluxShowScrollDiagnostics", "NO",
+                               // Not the one feed an earlier test left selected.
+                               "-InfluxSelectedView", "all",
+                               // Not where an earlier test left the divider.
+                               "-InfluxReadingPaneWidth", "0", "-InfluxReadingOverlayWidth", "0"]
         app.launch()
         XCTAssertTrue(app.collectionViews["timeline"].waitForExistence(timeout: 15))
         return app
@@ -68,6 +72,46 @@ final class DeskTests: XCTestCase {
         XCTAssertEqual(row.frame.midX, timeline.frame.midX, accuracy: 1)
         snap("ipad-desk-portrait")
         XCUIDevice.shared.orientation = .landscapeLeft
+    }
+
+    /// The divider drags both ways, the posts take the column it leaves,
+    /// and the next page opens as wide as the last one was left.
+    @MainActor
+    func testTheDividerResizesBothColumns() throws {
+        let app = try launch()
+        let timeline = app.collectionViews["timeline"]
+        let row = timeline.staticTexts.firstMatch
+        let divider = app.descendants(matching: .any)["desk-divider"].firstMatch
+        XCTAssertFalse(divider.exists)
+        try openArticle(in: app)
+        XCTAssertTrue(divider.waitForExistence(timeout: 5))
+        XCTAssertEqual(timeline.frame.width, 600, accuracy: 1)
+
+        func drag(_ dx: CGFloat) {
+            let from = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+            from.press(forDuration: 0.1, thenDragTo: from.withOffset(CGVector(dx: dx, dy: 0)),
+                       withVelocity: .slow, thenHoldForDuration: 0.2)
+            Thread.sleep(forTimeInterval: 1)
+        }
+        // Two points or so go to telling a drag from a tap.
+        drag(-120)
+        XCTAssertEqual(timeline.frame.width, 480, accuracy: 6)
+        XCTAssertEqual(row.frame.width, timeline.frame.width, accuracy: 1)
+        snap("ipad-desk-divider-left")
+        drag(200)
+        XCTAssertEqual(timeline.frame.width, 680, accuracy: 12)
+        XCTAssertEqual(row.frame.width, timeline.frame.width, accuracy: 1)
+        snap("ipad-desk-divider-right")
+        drag(-600)
+        XCTAssertEqual(timeline.frame.width, 440, accuracy: 1)
+
+        // Closing keeps the posts' width; opening again keeps the pane's.
+        app.buttons["thread-done"].tap()
+        XCTAssertTrue(app.buttons["thread-done"].waitForNonExistence(timeout: 5))
+        XCTAssertEqual(timeline.frame.width, app.frame.width, accuracy: 2)
+        XCTAssertEqual(row.frame.width, 440, accuracy: 1)
+        try openArticle(in: app)
+        XCTAssertEqual(timeline.frame.width, 440, accuracy: 1)
     }
 
     /// Taps the first article row on screen, by its title line, and waits

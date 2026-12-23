@@ -5,27 +5,33 @@ import InfluxKit
 
 struct DeskColumns<Timeline: View>: View {
     let desk: Desk
-    @ViewBuilder let timeline: (DeskLayout.Arrangement) -> Timeline
+    /// The timeline, given what the window shows and, on iPad, how wide
+    /// its posts are.
+    @ViewBuilder let timeline: (DeskLayout.Arrangement, Double?) -> Timeline
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         GeometryReader { geometry in
-            let width = geometry.size.width
+            let width = Double(geometry.size.width)
             let open = desk.open != nil
             #if os(macOS)
             // The window has already made room, if its screen allowed it.
-            let beside = min(desk.extraWidth, max(0, width - DeskLayout.minimumColumn))
+            let standard = Double(desk.extraWidth)
+            let posts: Double? = nil
             #else
-            let beside = width - DeskLayout.postWidth(in: width)
+            let standard = width - DeskLayout.postWidth(in: width)
+            let posts: Double? = DeskLayout.postWidth(in: width, chosen: desk.paneWidth)
             #endif
-            let folded = beside < DeskLayout.narrowestPane
+            let beside = DeskLayout.paneWidth(in: width, chosen: desk.paneWidth, standard: standard)
+            let folded = beside == nil
+            let pane = beside ?? DeskLayout.slideOverWidth(in: width, chosen: desk.overlayWidth)
             let arrangement: DeskLayout.Arrangement = folded ? .folded : .desk
             let overlay = folded && open
             // Keep the timeline outside the variable set of overlay children.
             // Its controller, scroll position and cached rows must survive.
-            timeline(arrangement)
-                .frame(width: open && !folded ? width - beside : width)
-                .frame(width: width, alignment: .leading)
+            timeline(arrangement, posts)
+                .frame(width: CGFloat(open && !folded ? width - pane : width))
+                .frame(width: CGFloat(width), alignment: .leading)
                 .accessibilityHidden(overlay)
                 .overlay(alignment: .trailing) {
                     if overlay {
@@ -39,11 +45,16 @@ struct DeskColumns<Timeline: View>: View {
                     }
                     if open {
                         ReadingPane(desk: desk)
-                            .frame(width: folded ? DeskLayout.slideOverWidth(in: width) : beside)
+                            .frame(width: CGFloat(pane))
                             .overlay(alignment: .leading) {
-                                Rectangle().fill(Color.paint(Broadsheet.rule)).frame(width: 1)
+                                Rectangle().fill(Color.paint(desk.dividerMoves ? Broadsheet.ink : Broadsheet.rule))
+                                    .frame(width: desk.dividerMoves ? 3 : 1)
                             }
                             .shadow(color: .black.opacity(folded ? 0.28 : 0), radius: 24, x: -8)
+                            .overlay(alignment: .leading) {
+                                DeskDivider(paneWidth: pane, move: { desk.moveDivider(to: $0, in: width) },
+                                            settle: { desk.settleDivider() })
+                            }
                             .transition(.move(edge: .trailing))
                     }
                 }

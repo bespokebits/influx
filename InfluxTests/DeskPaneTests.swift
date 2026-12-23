@@ -121,7 +121,7 @@ import Testing
             controller.tearDown()
             original.contentViewController = nil
         }
-        let columns = DeskColumns(desk: desk) { _ in Color.clear }
+        let columns = DeskColumns(desk: desk) { _, _ in Color.clear }
         let hosting = NSHostingView(rootView: columns)
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 800),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: true)
@@ -161,6 +161,137 @@ import Testing
         try await Task.sleep(for: .milliseconds(400))
         hosting.layoutSubtreeIfNeeded()
         #expect(pane() == nil)
+    }
+
+    private func find<V: NSView>(_ type: V.Type, in root: NSView) -> V? {
+        var views = [root]
+        while let view = views.popLast() {
+            if let match = view as? V { return match }
+            views.append(contentsOf: view.subviews)
+        }
+        return nil
+    }
+
+    private func mouse(_ type: NSEvent.EventType, x: CGFloat, in window: NSWindow) throws -> NSEvent {
+        try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: 300), modifierFlags: [], timestamp: 0,
+                                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+
+    /// The divider shares the window between the timeline and the page. The
+    /// rows keep their width until it stops, the window keeps its size, and
+    /// the next page opens as wide as the last one was left.
+    @Test func draggingTheDividerResizesBothColumns() async throws {
+        let app = AppModel.sample(count: 40)
+        let desk = Desk(app: app)
+        let hosting = NSHostingController(rootView: RootView(app: app, desk: desk))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 700),
+                              styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = hosting
+        window.setContentSize(NSSize(width: 640, height: 700))
+        window.orderFront(nil)
+        defer { window.close() }
+        func settle() async throws {
+            try await Task.sleep(for: .milliseconds(700))
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+        var rows: [TimelineRow] = []
+        for _ in 0..<100 where rows.count < 40 {
+            rows = try await app.store.rows()
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try await settle()
+        let row = try #require(rows.last { $0.url != nil })
+        let page = try article(row)
+        let browsing = window.frame.width
+        desk.window = window
+        desk.show(page, rowKey: row.mergeKey)
+        try await settle()
+        #expect(desk.arrangement == .desk)
+
+        let content = try #require(window.contentView)
+        let feed = try #require(find(TimelineScrollView.self, in: content))
+        let layout = try #require((feed.documentView as? NSCollectionView)?.collectionViewLayout as? PrecomputedLayout)
+        func rowWidth() -> CGFloat? { layout.model.map { $0.frame(ofRow: 0).width } }
+        let handle = try #require(find(DividerHandleView.self, in: content))
+        let pane = try #require(find(NSHostingView<ReadingPaneContent>.self, in: content))
+        // The handle takes the mouse over the timeline's edge and the page's.
+        let middle = handle.convert(NSPoint(x: handle.bounds.midX, y: handle.bounds.midY), to: nil)
+        #expect(content.superview?.hitTest(middle) === handle)
+
+        let open = window.frame
+        let columns = (feed: feed.frame.width, pane: pane.frame.width)
+        let rowBefore = rowWidth()
+        handle.mouseDown(with: try mouse(.leftMouseDown, x: 700, in: window))
+        handle.mouseDragged(with: try mouse(.leftMouseDragged, x: 650, in: window))
+        handle.mouseDragged(with: try mouse(.leftMouseDragged, x: 600, in: window))
+        try await settle()
+        #expect(desk.dividerMoves)
+        #expect(pane.frame.width == columns.pane + 100)
+        #expect(feed.frame.width == columns.feed - 100)
+        #expect(rowWidth() == rowBefore, "rows wait for the divider to stop")
+        handle.mouseUp(with: try mouse(.leftMouseUp, x: 600, in: window))
+        try await settle()
+        #expect(!desk.dividerMoves)
+        #expect(rowWidth() == feed.contentSize.width)
+        #expect(window.frame == open)
+
+        // Far past either end, both columns keep their narrowest.
+        let widest = open.width - CGFloat(DeskLayout.minimumColumn), narrowest = CGFloat(DeskLayout.narrowestPane)
+        let ends: [(x: CGFloat, pane: CGFloat)] = [(-3000, widest), (3000, narrowest)]
+        for (x, expected) in ends {
+            handle.mouseDown(with: try mouse(.leftMouseDown, x: 600, in: window))
+            handle.mouseDragged(with: try mouse(.leftMouseDragged, x: x, in: window))
+            handle.mouseUp(with: try mouse(.leftMouseUp, x: x, in: window))
+            try await settle()
+            #expect(pane.frame.width == expected)
+        }
+
+        // Closing gives back the browsing width, rows included, and the
+        // next page opens as wide as this one was left.
+        desk.close()
+        try await settle()
+        #expect(window.frame.width == browsing)
+        #expect(rowWidth() == feed.contentSize.width)
+        #expect(feed.frame.width == columns.feed)
+        desk.show(page, rowKey: row.mergeKey)
+        try await settle()
+        let again = try #require(find(NSHostingView<ReadingPaneContent>.self, in: content))
+        #expect(again.frame.width == narrowest)
+        #expect(window.frame.width == browsing + narrowest)
+    }
+
+    /// With no room to grow, the page covers the timeline, and its edge
+    /// drags as well.
+    @Test func draggingTheEdgeOfAPageOverTheTimeline() async throws {
+        let (controller, original, desk, row) = try await timeline(spine: false)
+        defer {
+            controller.tearDown()
+            original.contentViewController = nil
+        }
+        let hosting = NSHostingView(rootView: DeskColumns(desk: desk) { _, _ in Color.clear })
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 800),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: true)
+        window.contentView = hosting
+        // Without its window the Desk can't make room, as in full screen.
+        desk.window = nil
+        desk.show(try article(row), rowKey: row.mergeKey)
+        func settle() async throws {
+            try await Task.sleep(for: .milliseconds(500))
+            hosting.layoutSubtreeIfNeeded()
+        }
+        try await settle()
+        #expect(desk.arrangement == .folded)
+        let pane = try #require(find(NSHostingView<ReadingPaneContent>.self, in: hosting))
+        let handle = try #require(find(DividerHandleView.self, in: hosting))
+        #expect(pane.frame.width == 640)
+        handle.mouseDown(with: try mouse(.leftMouseDown, x: 460, in: window))
+        handle.mouseDragged(with: try mouse(.leftMouseDragged, x: 260, in: window))
+        handle.mouseUp(with: try mouse(.leftMouseUp, x: 260, in: window))
+        try await settle()
+        #expect(pane.frame.width == 840)
+        #expect(desk.overlayWidth == 840)
+        #expect(desk.paneWidth == nil, "the width beside the timeline is its own")
     }
 
     @Test func theSpinesBarSitsLevelWithTheOpenRow() async throws {

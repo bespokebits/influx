@@ -20,6 +20,44 @@ final class Desk {
     /// What the window shows, from its width. The timeline opens pages in
     /// the pane only while it isn't `.phone`.
     var arrangement: DeskLayout.Arrangement = .phone
+
+    /// Where the reader left the divider: the pane's width beside the
+    /// timeline, and its width over it. Nil until they move it.
+    private(set) var paneWidth: Double?
+    private(set) var overlayWidth: Double?
+    /// The divider is being dragged. The timeline's rows keep their width
+    /// until it stops.
+    private(set) var dividerMoves = false
+    private static let paneWidthKey = "InfluxReadingPaneWidth"
+    private static let overlayWidthKey = "InfluxReadingOverlayWidth"
+    /// Unit tests keep nothing, so one test's drag can't reach another.
+    private static var defaults: UserDefaults? { AppSettings.isUnitTestHost ? nil : .standard }
+
+    private static func stored(_ key: String) -> Double? {
+        let width = defaults?.double(forKey: key) ?? 0
+        return width > 0 ? width : nil
+    }
+
+    /// Moves the divider so the pane is `proposed` wide in a Desk `width`
+    /// wide, or as near as both columns allow.
+    func moveDivider(to proposed: Double, in width: Double) {
+        dividerMoves = true
+        if arrangement == .folded {
+            overlayWidth = DeskLayout.slideOverWidth(in: width, chosen: proposed.rounded())
+        } else if let pane = DeskLayout.paneWidth(in: width, chosen: proposed.rounded(), standard: .infinity) {
+            paneWidth = pane
+        }
+    }
+
+    /// The divider stopped: the next page opens at the same width, after a
+    /// relaunch too.
+    func settleDivider() {
+        guard dividerMoves else { return }
+        dividerMoves = false
+        if let paneWidth { Self.defaults?.set(paneWidth, forKey: Self.paneWidthKey) }
+        if let overlayWidth { Self.defaults?.set(overlayWidth, forKey: Self.overlayWidthKey) }
+    }
+
     #if os(macOS)
     @ObservationIgnored weak var window: NSWindow?
     /// AppKit can deliver intermediate widths synchronously while SwiftUI
@@ -33,7 +71,8 @@ final class Desk {
     private func expandWindow() {
         guard originalFrame == nil, let window, !window.styleMask.contains(.fullScreen),
               let screen = window.screen,
-              let expanded = DeskLayout.expandedFrame(window.frame, visible: screen.visibleFrame) else { return }
+              let expanded = DeskLayout.expandedFrame(window.frame, visible: screen.visibleFrame,
+                                                       by: paneWidth ?? DeskLayout.standardExpansion) else { return }
         let original = window.frame
         originalFrame = original
         resizing = true
@@ -99,6 +138,8 @@ final class Desk {
     init(app: AppModel) {
         store = app.store
         interactions = RowInteractions(app: app)
+        paneWidth = Self.stored(Self.paneWidthKey)
+        overlayWidth = Self.stored(Self.overlayWidthKey)
     }
 
     /// Whether the timeline opens pages here rather than in a sheet.
@@ -124,6 +165,8 @@ final class Desk {
     func close() {
         open = nil
         openRowKey = nil
+        // The divider goes with the pane, even in the middle of a drag.
+        settleDivider()
         #if os(macOS)
         restoreWindow()
         #endif

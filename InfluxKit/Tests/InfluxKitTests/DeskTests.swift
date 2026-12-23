@@ -36,6 +36,44 @@ import Testing
         #expect(DeskLayout.slideOverWidth(in: 300) == 300)
     }
 
+    @Test func thePaneIsAsWideAsTheReaderLeftIt() {
+        // Until the divider is moved, the platform's own split.
+        #expect(DeskLayout.paneWidth(in: 1180, chosen: nil, standard: 580) == 580)
+        #expect(DeskLayout.paneWidth(in: 1180, chosen: 700, standard: 580) == 700)
+        // Neither column goes below its narrowest.
+        #expect(DeskLayout.paneWidth(in: 1180, chosen: 1000, standard: 580) == 740)
+        #expect(DeskLayout.paneWidth(in: 1180, chosen: 100, standard: 580) == 360)
+        // A smaller window takes from a wide pane before it folds.
+        #expect(DeskLayout.paneWidth(in: 820, chosen: 700, standard: 380) == 380)
+        // No room of its own: a width kept from before doesn't make any.
+        #expect(DeskLayout.paneWidth(in: 700, chosen: 700, standard: 100) == nil)
+        #expect(DeskLayout.paneWidth(in: 1440, chosen: 700, standard: 0) == nil)
+        #expect(DeskLayout.paneWidth(in: 799, chosen: nil, standard: 610) == nil)
+    }
+
+    @Test func postsTakeTheColumnTheDividerLeaves() {
+        for (width, chosen, column) in [(1376.0, 500.0, 876.0), (1180, 700, 480), (1180, 2000, 440), (820, 700, 440), (590, 700, 590)] {
+            #expect(DeskLayout.postWidth(in: width, chosen: chosen) == column)
+        }
+        #expect(DeskLayout.postWidth(in: 1180, chosen: nil) == 600)
+    }
+
+    @Test func thePaneOverTheTimelineLeavesAStripToTapBackTo() {
+        #expect(DeskLayout.slideOverWidth(in: 1440, chosen: 900) == 900)
+        #expect(DeskLayout.slideOverWidth(in: 1440, chosen: 2000) == 1376)
+        #expect(DeskLayout.slideOverWidth(in: 1440, chosen: 10) == 360)
+        #expect(DeskLayout.slideOverWidth(in: 590, chosen: 900) == 526)
+        #expect(DeskLayout.slideOverWidth(in: 1440) == 640)
+    }
+
+    @Test func theWindowMakesRoomForThePaneTheReaderLeft() {
+        let screen = CGRect(x: 0, y: 0, width: 1920, height: 1000)
+        let start = CGRect(x: 100, y: 100, width: 800, height: 800)
+        #expect(DeskLayout.expandedFrame(start, visible: screen, by: 800)?.width == 1600)
+        #expect(DeskLayout.expandedFrame(start, visible: screen, by: 400)?.width == 1200)
+        #expect(DeskLayout.expandedFrame(start, visible: screen, by: 1500) == CGRect(x: 0, y: 100, width: 1920, height: 800))
+    }
+
     @Test func expansionRespectsTheCurrentDisplay() {
         let screen = CGRect(x: -1920, y: 64, width: 1920, height: 1000)
         let start = CGRect(x: -1820, y: 100, width: 1010, height: 800)

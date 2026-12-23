@@ -41,7 +41,8 @@ and commit them before proposing changes.
   posts left and adds a reader on the right. Below 800 points it overlays
   the feed. On Mac the posts fill the available width. Opening the reader
   grows the window by up to 610 points when space permits. Closing the
-  reader restores the browsing width.
+  reader restores the browsing width. The edge between the posts and the
+  reader drags on both, and the reader opens at the width it was left at.
 - **Mac toolbar** shows the sidebar toggle, selected view, count ahead and Find.
   On iPad the timeline header holds the view, count, Find and a button to
   reveal the sidebar when hidden.

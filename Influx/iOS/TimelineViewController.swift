@@ -172,6 +172,24 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
         spine.frame = CGRect(x: bounds.maxX - 3, y: 0, width: 3, height: bounds.height)
     }
 
+    /// How wide the Desk lays out posts, and whether the divider is moving.
+    private var postWidth: Double?
+    private var rowsHeld = false
+
+    /// Lays out posts `postWidth` wide, or as wide as the timeline allows.
+    /// While the divider is dragged (`held`) they keep their width; they
+    /// are laid out once, when it stops.
+    func sizeRows(postWidth: Double?, held: Bool) {
+        guard self.postWidth != postWidth || rowsHeld != held else { return }
+        self.postWidth = postWidth
+        if rowsHeld != held {
+            rowsHeld = held
+            timeline.monitor?.isResizing = held
+            if !held { timeline.monitor?.exclude() }
+        }
+        updateEnvironment()
+    }
+
     /// Puts the wash over the open row and the spine's bar level with it.
     /// Called as the timeline scrolls: it moves two views, and writes no
     /// state.
@@ -236,9 +254,9 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
     private func updateEnvironment() {
         // Before the view is in a window its traits are placeholders, and
         // laying out for them would be thrown away a moment later.
-        guard collectionView != nil, let window = view.window else { return }
+        guard collectionView != nil, let window = view.window, !rowsHeld else { return }
         let environment = RowEnvironment(
-            width: DeskLayout.postWidth(in: collectionView.bounds.width),
+            width: postWidth ?? DeskLayout.postWidth(in: collectionView.bounds.width),
             scale: traitCollection.displayScale,
             dark: traitCollection.userInterfaceStyle == .dark,
             typography: Typography(traits: traitCollection)

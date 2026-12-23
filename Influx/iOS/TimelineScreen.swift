@@ -21,6 +21,10 @@ struct TimelineScreen: UIViewControllerRepresentable {
     /// pane's page came from.
     var showsSpine = false
     var openRowKey: String?
+    /// How wide the Desk lays out posts; nil goes by the timeline's width.
+    var postWidth: Double?
+    /// The divider is being dragged: the rows keep their width until it stops.
+    var holdsRows = false
 
     func makeUIViewController(context: Context) -> TimelineViewController {
         TimelineViewController(app: app, viewID: viewID, jumps: jumps, items: items, desk: desk)
@@ -34,6 +38,7 @@ struct TimelineScreen: UIViewControllerRepresentable {
     func apply(to controller: TimelineViewController) {
         controller.holdScrollingForSync(syncHoldsScrolling)
         controller.showDesk(spine: showsSpine, openRowKey: openRowKey)
+        controller.sizeRows(postWidth: postWidth, held: holdsRows)
         if controller.view.accessibilityElementsHidden != isCovered {
             controller.view.accessibilityElementsHidden = isCovered
         }

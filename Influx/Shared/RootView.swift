@@ -106,8 +106,8 @@ struct RootView: View {
         } detail: {
             VStack(spacing: 0) {
                 SignInAlert(accounts: app.accounts, states: app.feeds.states)
-                DeskColumns(desk: desk) { arrangement in
-                    deskTimeline(arrangement)
+                DeskColumns(desk: desk) { arrangement, postWidth in
+                    deskTimeline(arrangement, postWidth: postWidth)
                 }
             }
             .background(Color.paint(Broadsheet.paper))
@@ -156,22 +156,22 @@ struct RootView: View {
     /// The timeline's column in the Desk: on iPad with its own header,
     /// since the window has no toolbar; on the Mac under the window's.
     @ViewBuilder
-    private func deskTimeline(_ arrangement: DeskLayout.Arrangement) -> some View {
+    private func deskTimeline(_ arrangement: DeskLayout.Arrangement, postWidth: Double?) -> some View {
         #if os(iOS)
         VStack(spacing: 0) {
             DeskTimelineHeader(title: app.views.selectedName, subtitle: aheadLine,
                                showsSidebarButton: sidebar == .detailOnly,
                                showSidebar: { sidebar = .all }, find: { find.begin() })
-            timeline(arrangement)
+            timeline(arrangement, postWidth: postWidth)
         }
         #else
         timeline(arrangement)
         #endif
     }
 
-    private func timeline(_ arrangement: DeskLayout.Arrangement) -> some View {
+    private func timeline(_ arrangement: DeskLayout.Arrangement, postWidth: Double? = nil) -> some View {
         // Leaving a view saves its place; the next one opens at its own.
-        timelineScreen(arrangement)
+        timelineScreen(arrangement, postWidth: postWidth)
             .id(app.views.selectedID)
             .ignoresSafeArea(edges: .bottom)
             #if os(macOS)
@@ -364,7 +364,7 @@ struct RootView: View {
             }
     }
 
-    private func timelineScreen(_ arrangement: DeskLayout.Arrangement) -> TimelineScreen {
+    private func timelineScreen(_ arrangement: DeskLayout.Arrangement, postWidth: Double?) -> TimelineScreen {
         // The spine shows only beside the pane; the open row's wash
         // wherever the pane does.
         let spine = arrangement == .desk && desk.open != nil
@@ -375,10 +375,12 @@ struct RootView: View {
         let covered = find.isPresented || (arrangement == .folded && desk.open != nil)
         return TimelineScreen(app: app, viewID: app.views.selectedID, jumps: jumps, items: items,
                               isCovered: covered, syncHoldsScrolling: app.syncingGate?.coversTimeline == true,
-                              desk: desk, showsSpine: spine, openRowKey: openRow)
+                              desk: desk, showsSpine: spine, openRowKey: openRow,
+                              postWidth: postWidth, holdsRows: desk.dividerMoves)
         #else
         return TimelineScreen(app: app, viewID: app.views.selectedID, jumps: jumps, items: items,
-                              windowTimeline: windowTimeline, desk: desk, showsSpine: spine, openRowKey: openRow)
+                              windowTimeline: windowTimeline, desk: desk, showsSpine: spine, openRowKey: openRow,
+                              holdsRows: desk.dividerMoves)
         #endif
     }
 
