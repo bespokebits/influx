@@ -23,6 +23,22 @@ makes that rule fail instead of relying on review. It has two layers:
    inside a longer run of letters and digits. Nothing allows a personal
    term. With no list the check says so in one line and runs layer 1 only.
 
+Three more checks need no list of words:
+
+- Nothing is public until someone says so. The private source repository names
+  every published file in scripts/public-paths.txt and every private one in
+  .mirror-private-paths; a file that is on neither fails. (The public copy has
+  neither file, and skips this.)
+- A binary file that is not a PNG, WebP or JPEG fails as unreadable-file: this
+  check can't see inside it.
+- A picture fails as picture-metadata when it carries more than pixels, size
+  and colour: a comment, a place, a device, a maker, an attached record.
+  --read-pictures and --picture-text also read the words a picture shows.
+
+Before each scan the check plants a made-up sample of everything it looks for,
+and fails if it misses one: a check that finds nothing must be
+one that can.
+
 Output names the file, the line, the layer and the pattern; a personal term
 is named by its line number in the list, never by its text, so CI logs stay
 clean. Matched text is never printed.
@@ -43,6 +59,22 @@ What it scans:
                        (.github/workflows/publication.yml says why).
   --layer1-only=WHY    skip the personal list, saying why in one line (a
                        fork's pull request, which gets no secrets)
+  --source-main DIR    this is the private source repository, so both path
+                       lists must be there; DIR (main's checkout) adds main's
+                       lists to the scanned tree's own, for a branch that is
+                       older than a line on main
+  --read-pictures DIR  only read the words in the pictures of --pictures into
+                       DIR, with tesseract, and scan nothing: a step of its
+                       own, because it needs no personal list
+  --pictures RANGE     which pictures: those a git range (a...b) adds or
+                       changes, or "all"
+  --picture-text DIR   also scan the words --read-pictures left in DIR; a
+                       picture of --pictures with none there is an error
+  --since COMMIT       also every file version, path and subject line of each
+                       commit after COMMIT, with its pictures. The mirror
+                       publishes each commit, so what a later one deletes or
+                       rewords goes out all the same. Each commit is judged by
+                       its own lists as well as today's.
   --history            every blob, path, commit message, author and committer
                        of every commit reachable from any ref, instead of the
                        tree; reports each finding once per path. It reads
@@ -51,22 +83,31 @@ What it scans:
 A personal term in a file's path is cut out of the path wherever it is
 shown. A file is binary when its start, NUL bytes aside, is not UTF-8 (so
 UTF-16 text, and text with a stray NUL, are scanned as text); binary files
-are scanned for personal terms only. Exit status: 0 clean,
-1 findings, 2 usage or setup error. Standard library only.
+are scanned for personal terms, and as above. Exit status: 0 clean,
+1 findings or a check that can't vouch for its answer, 2 usage error, 3 (only
+--read-pictures) tesseract is needed and missing. Standard library only.
 """
 from __future__ import annotations
 
 import argparse
 import os
 import re
+import shutil
+import struct
 import subprocess
 import sys
+import tempfile
+import zlib
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ALLOWLIST = "scripts/publication-allowlist.txt"
+PUBLIC_LIST = "scripts/public-paths.txt"
+PRIVATE_LIST = ".mirror-private-paths"
+# A line may cover a whole folder of these; every other file is named itself.
+SOURCE_KINDS = (".swift", ".ts", ".json")
 DEFAULT_TERMS = Path.home() / ".config" / "influx" / "publication-terms"
 # History only: a larger blob is left out of the report. The tree and the
 # index are read whatever the size, so a large file cannot hide a term.
@@ -170,6 +211,12 @@ PATTERNS: list[tuple[str, re.Pattern[str]]] = [
     ),
 ]
 
+# Findings with no regex: the allowlist can name them too, with the file's kind
+# (unreadable-file) or what was found (picture-metadata) as the matched text.
+UNREADABLE = "unreadable-file"
+METADATA = "picture-metadata"
+UNLISTED = "not-on-either-list"  # never allowed: list the file instead
+
 
 @dataclass(frozen=True)
 class Finding:
@@ -242,11 +289,13 @@ class AllowEntry:
 
 
 def load_allowlist(file: Path) -> list[AllowEntry]:
-    if not file.is_file():
-        return []
-    names = {name for name, _ in PATTERNS}
+    return parse_allowlist(file.read_text(encoding="utf-8")) if file.is_file() else []
+
+
+def parse_allowlist(content: str) -> list[AllowEntry]:
+    names = {name for name, _ in PATTERNS} | {UNREADABLE, METADATA}
     entries = []
-    for number, raw in enumerate(file.read_text(encoding="utf-8").splitlines(), 1):
+    for number, raw in enumerate(content.splitlines(), 1):
         if not raw.strip() or raw.lstrip().startswith("#"):
             continue
         parts = raw.split(" | ", 2)
@@ -267,9 +316,10 @@ def load_allowlist(file: Path) -> list[AllowEntry]:
 
 
 class Scanner:
-    def __init__(self, terms: Terms, allow: list[AllowEntry]):
+    def __init__(self, terms: Terms, allow: list[AllowEntry], paths: "PathLists | None" = None):
         self.terms = terms
         self.allow = allow
+        self.paths = paths
         self.findings: list[Finding] = []
 
     def _allowed(self, path: str | None, pattern: str, matched: str) -> bool:
@@ -304,13 +354,331 @@ class Scanner:
         # path is shown with the term cut out, here and on each finding inside.
         where = self.terms.mask(where or path)
         self.line(path, f"{where} (path)", path)
-        text = decoded(data)
+        private = self.paths is not None and self.paths.private(path)
+        if self.paths is not None and not private and not self.paths.public(path):
+            self.findings.append(Finding(f"{where} (path)", 1, UNLISTED))
+        text = decoded(data) if picture_kind(data) is None else None
         if text is None:
             # Binary: personal terms only, as raw bytes.
             for label in self.terms.search(data.decode("latin-1")):
                 self.findings.append(Finding(f"{where} (binary)", 2, label))
+            # A private file is never published, so it may be of any kind.
+            if not private:
+                self.binary(data, path, where)
             return
         self.text(text, where, path)
+
+    def binary(self, data: bytes, path: str, where: str) -> None:
+        kind = picture_kind(data)
+        problems = None if kind is None else picture_extras(kind, data)
+        if problems is None:
+            extension = path.rsplit("/", 1)[-1].rpartition(".")[2].lower()
+            if not self._allowed(path, UNREADABLE, extension):
+                self.findings.append(Finding(f"{where} (binary)", 1, UNREADABLE))
+            return
+        if any([not self._allowed(path, METADATA, problem) for problem in problems]):
+            self.findings.append(Finding(f"{where} (binary)", 1, METADATA))
+
+    def picture_words(self, text: str, path: str) -> None:
+        """The words a picture shows."""
+        where = f"{self.terms.mask(path)} (words in the picture)"
+        before = len(self.findings)
+        for line in text.splitlines():
+            self.line(line, where, path)
+        # A reader may put the two halves of a name on two lines.
+        for label in self.terms.search(" ".join(text.split())):
+            self.findings.append(Finding(where, 2, label))
+        self.findings[before:] = dict.fromkeys(self.findings[before:])
+
+
+class PathLists:
+    """Which files are published, and which never are."""
+
+    def __init__(self, public: str, private: str):
+        self.files: set[str] = set()
+        self.folders: list[tuple[str, str]] = []  # (folder/, .extension)
+        self.private_paths: list[str] = []
+        for number, line in self._lines(public):
+            folder, star, extension = line.partition("/**")
+            if star:
+                if not folder or "*" in folder or extension not in SOURCE_KINDS:
+                    raise SystemExit(f"{PUBLIC_LIST}:{number}: expected a file, or 'folder/**' and one of {', '.join(SOURCE_KINDS)}")
+                self.folders.append((folder + "/", extension))
+            elif line.endswith("/") or any(ch in line for ch in "*?["):
+                raise SystemExit(f"{PUBLIC_LIST}:{number}: expected a file, or 'folder/**' and one of {', '.join(SOURCE_KINDS)}")
+            else:
+                self.files.add(line)
+        for number, line in self._lines(private):
+            if re.match(r"(?:glob|regex|literal):", line) or "==>" in line:
+                raise SystemExit(f"{PRIVATE_LIST}:{number}: expected a plain path")
+            self.private_paths.append(line.rstrip("/"))
+
+    def with_public(self, text: str) -> "PathLists":
+        """These lists, and the files another commit's public list names."""
+        both = PathLists("", "")
+        both.files = self.files | {line for _number, line in self._lines(text) if "*" not in line}
+        both.folders, both.private_paths = self.folders, self.private_paths
+        return both
+
+    @staticmethod
+    def _lines(text: str):
+        for number, raw in enumerate(text.splitlines(), 1):
+            if raw.strip() and not raw.startswith("#"):
+                yield number, raw.strip()
+
+    @classmethod
+    def load(cls, roots: list[Path], required: bool) -> "PathLists | None":
+        texts = {}
+        for name in (PUBLIC_LIST, PRIVATE_LIST):
+            found = [(root / name).read_text(encoding="utf-8") for root in roots if (root / name).is_file()]
+            if found:
+                texts[name] = "\n".join(found)
+        if not texts and not required:
+            return None
+        for name in (PUBLIC_LIST, PRIVATE_LIST):
+            if name not in texts:
+                raise SystemExit(f"check-publication: {name} is missing, so nothing says which files are published")
+        return cls(texts[PUBLIC_LIST], texts[PRIVATE_LIST])
+
+    def private(self, path: str) -> bool:
+        return any(path == entry or path.startswith(entry + "/") for entry in self.private_paths)
+
+    def public(self, path: str) -> bool:
+        return path in self.files or any(
+            path.startswith(folder) and path.endswith(extension) for folder, extension in self.folders)
+
+
+# --- pictures ------------------------------------------------------------------
+
+PNG = b"\x89PNG\r\n\x1a\n"
+# What a picture needs to be drawn. Any other part is a finding.
+PNG_PARTS = {b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"cHRM", b"gAMA", b"iCCP", b"sBIT", b"sRGB", b"cICP",
+             b"bKGD", b"hIST", b"pHYs", b"tIME", b"acTL", b"fcTL", b"fdAT"}
+WEBP_PARTS = {b"VP8 ", b"VP8L", b"VP8X", b"ALPH", b"ANIM", b"ANMF", b"ICCP"}
+# Exif: orientation, resolution, the sub-block's address, versions, colour space, size.
+EXIF_TAGS = {0x0100, 0x0101, 0x0103, 0x0106, 0x0112, 0x011A, 0x011B, 0x0128, 0x0213, 0x8769,
+             0x9000, 0x9101, 0xA000, 0xA001, 0xA002, 0xA003}
+
+
+def picture_kind(data: bytes) -> str | None:
+    if data.startswith(PNG):
+        return "png"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpeg"
+    return None
+
+
+def exif_is_plain(data: bytes) -> bool:
+    """Whether an Exif block says only how to draw the picture."""
+    try:
+        if data.startswith(b"Exif\0\0"):
+            data = data[6:]
+        order = {b"II": "<", b"MM": ">"}[data[:2]]
+        todo, seen = [struct.unpack_from(order + "I", data, 4)[0]], set()
+        while todo:
+            at = todo.pop()
+            if at == 0 or at in seen:
+                continue
+            seen.add(at)
+            count = struct.unpack_from(order + "H", data, at)[0]
+            for i in range(count):
+                tag, _type, _count, value = struct.unpack_from(order + "HHII", data, at + 2 + 12 * i)
+                if tag not in EXIF_TAGS:
+                    return False
+                if tag == 0x8769:
+                    todo.append(value)
+            todo.append(struct.unpack_from(order + "I", data, at + 2 + 12 * count)[0])
+        return True
+    except (KeyError, struct.error):
+        return False
+
+
+def picture_extras(kind: str, data: bytes) -> list[str] | None:
+    """What the picture carries besides the picture, by name; None when its parts can't be read."""
+    extras: list[str] = []
+    try:
+        if kind == "png":
+            at = len(PNG)
+            while True:
+                size, name = struct.unpack_from(">I4s", data, at)
+                body = data[at + 8:at + 8 + size]
+                if len(body) != size:
+                    return None
+                at += 12 + size
+                if name == b"eXIf":
+                    if not exif_is_plain(body):
+                        extras.append("exif")
+                elif name not in PNG_PARTS:
+                    extras.append(name.decode("latin-1"))
+                if name == b"IEND":
+                    break
+        elif kind == "webp":
+            at, end = 12, 8 + struct.unpack_from("<I", data, 4)[0]
+            if end > len(data):
+                return None
+            while at < end:
+                name, size = struct.unpack_from("<4sI", data, at)
+                body = data[at + 8:at + 8 + size]
+                if len(body) != size:
+                    return None
+                at += 8 + size + size % 2
+                if name == b"EXIF":
+                    if not exif_is_plain(body):
+                        extras.append("exif")
+                elif name not in WEBP_PARTS:
+                    extras.append(name.decode("latin-1").strip())
+        else:
+            at = 2
+            while True:
+                mark, code = data[at], data[at + 1]
+                if mark != 0xFF:
+                    return None
+                size = struct.unpack_from(">H", data, at + 2)[0]
+                body = data[at + 4:at + 2 + size]
+                at += 2 + size
+                if code == 0xDA:  # the picture itself, to the end mark
+                    at = data.index(b"\xff\xd9", at) + 2
+                    break
+                if code == 0xE1 and body.startswith(b"Exif\0\0"):
+                    if not exif_is_plain(body):
+                        extras.append("exif")
+                elif code == 0xFE:
+                    extras.append("comment")
+                elif 0xE1 <= code <= 0xEF and code != 0xEE and not (code == 0xE2 and body.startswith(b"ICC_PROFILE\0")):
+                    extras.append(f"app{code - 0xE0}")
+        if len(data) > at:
+            extras.append("trailing-data")
+    except (struct.error, IndexError, ValueError):
+        return None
+    return extras
+
+
+def commits_since(root: Path, since: str) -> list[tuple[str, list[tuple[str, str]]]]:
+    """Each commit after `since`, oldest first, with the (blob, path) of every file it adds or changes."""
+    commits = git(root, "rev-list", "--reverse", f"{since}..HEAD", "--").decode().split()
+    return [(sha, added(git(root, "diff", "--raw", "-z", "--no-abbrev", "--no-renames", "--diff-filter=AMT",
+                            f"{sha}^", sha, "--"))) for sha in commits]
+
+
+def added(raw: bytes) -> list[tuple[str, str]]:
+    parts = raw.decode().split("\0")
+    # A submodule has no blob.
+    return [(meta.split()[3], path) for meta, path in zip(parts[0::2], parts[1::2]) if meta.split()[1] != "160000"]
+
+
+def pictures(root: Path, which: str, paths: PathLists | None, since: str | None = None) -> list[tuple[str, str, bytes]]:
+    """(blob, path, bytes) of each published picture in a range, or of all of them."""
+    rows = []
+    if which == "all":
+        for row in git(root, "ls-tree", "-r", "-z", "--full-tree", "HEAD").decode().split("\0"):
+            if row:
+                meta, path = row.split("\t", 1)
+                rows.append((meta.split()[2], path))
+    else:
+        rows = added(git(root, "diff", "--raw", "-z", "--no-abbrev", "--no-renames", "--diff-filter=AMT", which, "--"))
+    if since:
+        rows += [row for _sha, files in commits_since(root, since) for row in files]
+    rows = list(dict.fromkeys(rows))
+    rows = [(sha, path) for sha, path in rows if not (paths and paths.private(path))]
+    return [(sha, path, data) for (sha, path), data in zip(rows, cat_blobs(root, [sha for sha, _ in rows]))
+            if data is not None and picture_kind(data)]
+
+
+# "PLANTED" in dots, five by seven, for a picture made at run time.
+LETTERS = {"P": "1e11111e101010", "L": "1010101010101f", "A": "0e11111f111111", "N": "11191915131311",
+           "T": "1f040404040404", "E": "1f10101e10101f", "D": "1e11111111111e"}
+
+
+def planted_picture(word: str = "PLANTED", scale: int = 12) -> bytes:
+    rows = [[0] * (6 * len(word) + 4) for _ in range(13)]
+    for n, letter in enumerate(word):
+        for y, bits in enumerate(bytes.fromhex(LETTERS[letter])):
+            for x in range(5):
+                rows[y + 3][n * 6 + x + 3] = bits >> (4 - x) & 1
+    wide = [b"\0" + b"".join((b"\0" if bit else b"\xff") * scale for bit in row) for row in rows]
+    raw = b"".join(line * scale for line in wide)
+
+    def part(name: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + name + body + struct.pack(">I", zlib.crc32(name + body))
+
+    head = struct.pack(">IIBBBBB", len(rows[0]) * scale, len(rows) * scale, 8, 0, 0, 0, 0)
+    return PNG + part(b"IHDR", head) + part(b"IDAT", zlib.compress(raw)) + part(b"IEND", b"")
+
+
+def read_picture(data: bytes) -> str:
+    with tempfile.NamedTemporaryFile(suffix="." + str(picture_kind(data))) as file:
+        file.write(data)
+        file.flush()
+        try:
+            # Sparse text: a screen is scattered words, not a page.
+            done = subprocess.run(["tesseract", file.name, "stdout", "--psm", "11", "-l", "eng"],
+                                  capture_output=True, timeout=120, env=dict(os.environ, OMP_THREAD_LIMIT="1"))
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise SystemExit(f"check-publication: can't read pictures ({type(error).__name__})")
+    if done.returncode != 0:
+        raise SystemExit("check-publication: tesseract could not open a picture")
+    return done.stdout.decode("utf-8", errors="replace")
+
+
+def read_pictures(root: Path, which: str, out: Path, paths: PathLists | None, since: str | None = None) -> int:
+    from concurrent.futures import ThreadPoolExecutor
+    out.mkdir(parents=True, exist_ok=True)
+    found = {sha: data for sha, _path, data in pictures(root, which, paths, since)}
+    if found and not shutil.which("tesseract"):
+        print(f"check-publication: {len(found)} picture(s) to read, and tesseract is not installed", file=sys.stderr)
+        return 3
+    if found and "PLANTED" not in read_picture(planted_picture()):
+        raise SystemExit("check-publication: the picture reader missed its planted test")
+    with ThreadPoolExecutor(os.cpu_count() or 1) as pool:
+        for sha, text in zip(found, pool.map(read_picture, found.values())):
+            (out / f"{sha}.txt").write_text(text, encoding="utf-8")
+    print(f"check-publication: read {len(found)} picture(s)")
+    return 0
+
+
+# --- the planted test ----------------------------------------------------------
+
+def samples() -> dict[str, str]:
+    """A made-up text for each pattern, joined here so that no scan finds one in this file."""
+    return {
+        "private-network-name": "planted-host." + "home" + ".arpa",
+        "home-directory-path": "/" + "Users/planted/notes",
+        "private-ipv4": "192" + ".168.77.77",
+        "ipv6-ula": "fd" + "00:77::1",
+        "secret-store-reference": "op" + "://Planted/item",
+        "email-address": "planted" + "@" + "planted-mail.com",
+        "sammy-host": "planted" + ".heysammy" + ".app",
+        "device-identifier": "0000" + "7777-0123456789ABCDEF",
+        "ask-code": "K" + "777",
+    }
+
+
+def prove(terms: Terms, paths: PathLists | None) -> None:
+    """Plant one of everything, in a file, a path, a message and a picture; stop if any is missed."""
+    def caught(pattern: str, act, lists: PathLists | None = None) -> None:
+        scanner = Scanner(terms, [], lists)
+        act(scanner)
+        if not any(finding.pattern == pattern for finding in scanner.findings):
+            # A personal term is named by its line in the list, as in any finding.
+            raise SystemExit(f"check-publication: missed its planted test for {pattern}, so its answer can't be trusted")
+
+    planted = samples()
+    if set(planted) != {name for name, _ in PATTERNS}:
+        raise SystemExit("check-publication: a pattern has no planted test")
+    for name, text in [*planted.items(), *terms.entries]:
+        caught(name, lambda s: s.blob(f"one\nsee {text} here\n".encode(), "planted.txt"))
+        caught(name, lambda s: s.blob(b"ok\n", f"planted/{text}"))
+        caught(name, lambda s: s.text(f"Subject\n\nsee {text}", "message", None))
+        caught(name, lambda s: s.picture_words(f"see {text}", "planted.png"))
+    picture = planted_picture()
+    note = b"tEXtComment\0planted"
+    marked = picture[:33] + struct.pack(">I", len(note) - 4) + note + struct.pack(">I", zlib.crc32(note)) + picture[33:]
+    caught(METADATA, lambda s: s.blob(marked, "planted.png"))
+    caught(UNREADABLE, lambda s: s.blob(b"PK\3\4\xff\xfe\0\0", "planted.zip"))
+    if paths is not None:
+        caught(UNLISTED, lambda s: s.blob(b"ok\n", "planted-folder/notes.md"), paths)
 
 
 def decoded(data: bytes) -> str | None:
@@ -416,6 +784,30 @@ def scan_messages(scanner: Scanner, root: Path, revs: list[str]) -> None:
             scanner.text(body, f"commit {sha[:10]} message line", None)
 
 
+def scan_since(scanner: Scanner, root: Path, since: str) -> None:
+    """Every commit after `since`, as the mirror would publish it."""
+    def at(sha: str, name: str) -> str:
+        if not git(root, "ls-tree", "-z", sha, "--", name):
+            return ""
+        return git(root, "cat-file", "blob", f"{sha}:{name}").decode("utf-8", errors="replace")
+
+    for sha, files in commits_since(root, since):
+        short = f"commit {sha[:10]}"
+        # A file or an exception that was fine then may be off the lists by now.
+        # What is private is today's list: that is the one the mirror leaves out.
+        allow = scanner.allow + parse_allowlist(at(sha, ALLOWLIST))
+        paths = scanner.paths and scanner.paths.with_public(at(sha, PUBLIC_LIST))
+        local = Scanner(scanner.terms, allow, paths)
+        # The mirror keeps a message's subject line and drops the rest.
+        local.line(git(root, "show", "-s", "--format=%s", sha).decode("utf-8", errors="replace"), f"{short} subject", None)
+        files = [(blob, path) for blob, path in files if not (paths and paths.private(path))]
+        for (_blob, path), data in zip(files, cat_blobs(root, [blob for blob, _ in files])):
+            if data is None:
+                raise SystemExit(f"check-publication: can't read a file of {short}")
+            local.blob(data, path, f"{short} {path}")
+        scanner.findings += local.findings
+
+
 def scan_history(scanner: Scanner, root: Path) -> None:
     # Every blob of every commit, once, with every path it appeared under.
     paths: dict[str, set[str]] = defaultdict(set)
@@ -490,9 +882,22 @@ def main(argv: list[str] | None = None) -> int:
                         help="skip the personal list, and say why in the one note line")
     parser.add_argument("--allowlist", type=Path, metavar="FILE",
                         help=f"the reviewed allowlist to apply, in place of ROOT's own {ALLOWLIST}")
+    parser.add_argument("--source-main", type=Path, metavar="DIR",
+                        help="the private source repository: both path lists must exist, here or in DIR")
+    parser.add_argument("--since", metavar="COMMIT", help="also scan every commit after this one, as published")
+    parser.add_argument("--pictures", metavar="RANGE", help='the pictures a range (a...b) adds or changes, or "all"')
+    parser.add_argument("--read-pictures", type=Path, metavar="DIR", help="read those pictures' words into DIR, and stop")
+    parser.add_argument("--picture-text", type=Path, metavar="DIR", help="also scan the words read into DIR")
     args = parser.parse_args(argv)
     if args.history and args.staged:
         parser.error("--history and --staged do not combine")
+    if bool(args.pictures) != bool(args.read_pictures or args.picture_text):
+        parser.error("--pictures goes with --read-pictures or --picture-text")
+
+    paths = PathLists.load([args.root] + ([args.source_main] if args.source_main else []),
+                           required=args.source_main is not None)
+    if args.read_pictures:
+        return read_pictures(args.root, args.pictures, args.read_pictures, paths, args.since)
 
     if args.layer1_only is not None:
         # The personal list is not read at all, even if one is around.
@@ -503,7 +908,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"check-publication: {note}", file=sys.stderr)
     # --allowlist: the pull-request scan applies main's list over the PR's tree.
     allow = load_allowlist(args.allowlist or args.root / ALLOWLIST)
-    scanner = Scanner(terms, allow)
+    prove(terms, paths)
+    # What is on the lists now says nothing about files that are long gone.
+    scanner = Scanner(terms, allow, None if args.history else paths)
 
     if args.history:
         scan_history(scanner, args.root)
@@ -511,6 +918,14 @@ def main(argv: list[str] | None = None) -> int:
         scan_tree(scanner, args.root, args.staged)
     if args.messages:
         scan_messages(scanner, args.root, [args.messages])
+    if args.since:
+        scan_since(scanner, args.root, args.since)
+    if args.picture_text:
+        for sha, path, _data in pictures(args.root, args.pictures, paths, args.since):
+            words = args.picture_text / f"{sha}.txt"
+            if not words.is_file():
+                raise SystemExit(f"check-publication: nobody read the words in {terms.mask(path)}")
+            scanner.picture_words(words.read_text(encoding="utf-8"), path)
     if args.pr_title is not None:
         scanner.text(args.pr_title, "pull request title line", None)
     if args.pr_body is not None:
@@ -535,6 +950,15 @@ def main(argv: list[str] | None = None) -> int:
             advice = "History is only reported: a history rewrite removes them, this check changes nothing."
         else:
             advice = f"Reword them (AGENTS.md, publication rule); a reviewed layer-1 exception goes in {ALLOWLIST}."
+            if any(f.pattern == UNLISTED for f in scanner.findings):
+                advice += (f"\n{UNLISTED}: decide whether each file is published. If it isn't, keep it in private/"
+                           f" or name it in {PRIVATE_LIST}. If it is, name it in {PUBLIC_LIST}.")
+            if any(f.where.startswith("commit ") for f in scanner.findings):
+                advice += ("\nA finding in a commit stays when a later one removes it, because the mirror publishes both."
+                           f" A file that was never published can still go in {PRIVATE_LIST}; for anything else,"
+                           " ask the maintainer how to take it out of main before the mirror runs again.")
+            if any(f.pattern == METADATA for f in scanner.findings):
+                advice += f"\n{METADATA}: export the picture again without metadata (cwebp -metadata none, or exiftool -all=)."
         print(f"check-publication: {len(problems)} finding(s). {advice}", file=sys.stderr)
         return 1
     layers = "layers 1 and 2" if terms.entries else "layer 1"

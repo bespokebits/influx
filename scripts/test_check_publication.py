@@ -9,10 +9,14 @@ from __future__ import annotations
 import importlib.util
 import os
 import re
+import shutil
+import struct
 import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
+import zlib
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -335,13 +339,177 @@ class RepoTests(unittest.TestCase):
         self.assertIn("escaped.json:1: layer 1 home-directory-path", result.stdout)
 
     def test_a_compressed_file_stays_binary(self) -> None:
-        import zlib
         # Compressed bytes have few NULs and are not UTF-8: layer 1 must not
-        # read patterns into them.
+        # read patterns into them, only say that it can't see inside.
         packed = zlib.compress(os.urandom(4096) + ("K" + "339 " + "/" + "Users/alex").encode() * 50)
         (self.root / "blob.z").write_bytes(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR" + packed)
         self.git("add", "-A")
+        self.assertEqual(self.run_check().stdout.splitlines(), ["blob.z (binary): layer 1 unreadable-file"])
+
+    def lists(self, public: str = "README.md\nscripts/public-paths.txt\n", private: str = "private/\n") -> None:
+        (self.root / "scripts").mkdir(exist_ok=True)
+        (self.root / "scripts" / "public-paths.txt").write_text(public)
+        (self.root / ".mirror-private-paths").write_text(".mirror-private-paths\n" + private)
+
+    def test_a_new_file_fails_until_a_list_names_it(self) -> None:
+        self.lists()
+        (self.root / "plan.md").write_text("fine words\n")
+        (self.root / "private").mkdir()
+        (self.root / "private" / "plan.md").write_text("fine words\n")
+        (self.root / "private" / "round.pdf").write_bytes(b"%PDF\xff\xfe\0\0")
+        self.git("add", "-A")
+        result = self.run_check()
+        self.assertEqual(result.stdout.splitlines(), ["plan.md (path): layer 1 not-on-either-list"])
+        self.assertIn("scripts/public-paths.txt", result.stderr)
+        self.lists(public="README.md\nscripts/public-paths.txt\nplan.md\n")
         self.assertEqual(self.run_check().returncode, 0)
+
+    def test_a_private_file_is_still_scanned_for_words(self) -> None:
+        self.lists()
+        (self.root / "private").mkdir()
+        (self.root / "private" / "plan.md").write_text(TERM + "\n")
+        self.git("add", "-A")
+        self.assertIn("private/plan.md:1: layer 2", self.run_check().stdout)
+
+    def test_a_folder_line_covers_one_kind_of_file(self) -> None:
+        self.lists(public="README.md\nscripts/public-paths.txt\nApp/**.swift\n")
+        (self.root / "App" / "Deep").mkdir(parents=True)
+        (self.root / "App" / "Deep" / "A.swift").write_text("a\n")
+        (self.root / "App" / "Deep" / "launch.md").write_text("a\n")
+        (self.root / "App.swift").write_text("a\n")
+        self.git("add", "-A")
+        self.assertEqual(self.run_check().stdout.splitlines(),
+                         ["App.swift (path): layer 1 not-on-either-list",
+                          "App/Deep/launch.md (path): layer 1 not-on-either-list"])
+
+    def test_wide_lines_are_refused(self) -> None:
+        for line in ("docs/", "docs/*", "**.md", "docs/**", "docs/**.webp", "docs/**.md", "*/**.swift"):
+            with self.subTest(line=line):
+                self.lists(public=line + "\n")
+                result = self.run_check()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("public-paths.txt:1: expected", result.stderr)
+
+    def test_the_source_repository_must_have_both_lists(self) -> None:
+        main = Path(self.tmp.name) / "main"
+        main.mkdir()
+        self.assertEqual(self.run_check().returncode, 0)  # the public copy has neither
+        missing = self.run_check("--source-main", str(main))
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn("public-paths.txt is missing", missing.stderr)
+        # A branch older than the lists is judged by main's.
+        (main / "scripts").mkdir()
+        (main / "scripts" / "public-paths.txt").write_text("README.md\n")
+        (main / ".mirror-private-paths").write_text("private/\n")
+        self.assertEqual(self.run_check("--source-main", str(main)).returncode, 0)
+
+    def test_pictures_carry_nothing_but_the_picture(self) -> None:
+        plain = cp.planted_picture()
+        def png(name: bytes, body: bytes) -> bytes:
+            part = struct.pack(">I", len(body)) + name + body + struct.pack(">I", zlib.crc32(name + body))
+            return plain[:33] + part + plain[33:]
+        def exif(*tags: int) -> bytes:
+            rows = b"".join(struct.pack("<HHII", tag, 4, 1, 1) for tag in tags)
+            return b"II*\0" + struct.pack("<IH", 8, len(tags)) + rows + b"\0\0\0\0"
+        def webp(*parts: tuple[bytes, bytes]) -> bytes:
+            body = b"WEBP" + b"".join(n + struct.pack("<I", len(b)) + b + b"\0" * (len(b) % 2) for n, b in parts)
+            return b"RIFF" + struct.pack("<I", len(body)) + body
+        def jpeg(code: int, body: bytes, tail: bytes = b"") -> bytes:
+            return (b"\xff\xd8\xff" + bytes([code]) + struct.pack(">H", len(body) + 2) + body
+                    + b"\xff\xda\0\x02\x01\x02\xff\0\x03\xff\xd9" + tail)
+        gps, maker, turned = exif(0x8825), exif(0x010F), exif(0x0112)
+        cases = {
+            "plain.png": (plain, []), "turned.png": (png(b"eXIf", turned), []),
+            "note.png": (png(b"iTXt", b"x"), ["iTXt"]), "place.png": (png(b"eXIf", gps), ["exif"]),
+            "maker.png": (png(b"eXIf", maker), ["exif"]), "record.png": (png(b"caBX", b"x"), ["caBX"]),
+            "tail.png": (plain + b"more", ["trailing-data"]), "cut.png": (plain[:-20], None),
+            "plain.webp": (webp((b"VP8 ", b"abc")), []),
+            "xmp.webp": (webp((b"VP8 ", b"abc"), (b"XMP ", b"<x/>")), ["XMP"]),
+            "place.webp": (webp((b"VP8 ", b"abc"), (b"EXIF", gps)), ["exif"]),
+            "plain.jpg": (jpeg(0xE0, b"JFIF\0"), []), "place.jpg": (jpeg(0xE1, b"Exif\0\0" + gps), ["exif"]),
+            "note.jpg": (jpeg(0xFE, b"hi"), ["comment"]), "xmp.jpg": (jpeg(0xE1, b"http"), ["app1"]),
+            "tail.jpg": (jpeg(0xE0, b"JFIF\0", b"more"), ["trailing-data"]),
+        }
+        for name, (data, extras) in cases.items():
+            with self.subTest(name=name):
+                self.assertEqual(cp.picture_extras(cp.picture_kind(data), data), extras)
+                (self.root / name).write_bytes(data)
+        self.git("add", "-A")
+        found = self.run_check().stdout.splitlines()
+        self.assertEqual(sorted(found), sorted(
+            f"{name} (binary): layer 1 " + ("unreadable-file" if extras is None else "picture-metadata")
+            for name, (_, extras) in cases.items() if extras != []))
+
+    def test_the_words_in_a_picture_are_scanned(self) -> None:
+        self.lists(public="README.md\nscripts/public-paths.txt\nshot.png\n")
+        first = self.git("rev-parse", "HEAD").strip()
+        (self.root / "shot.png").write_bytes(cp.planted_picture())
+        self.commit("shot")
+        words = Path(self.tmp.name) / "words"
+        words.mkdir()
+        wanted = ("--pictures", f"{first}...HEAD", "--picture-text", str(words))
+        unread = self.run_check(*wanted)
+        self.assertNotEqual(unread.returncode, 0)
+        self.assertIn("nobody read the words", unread.stderr)
+        blob = self.git("rev-parse", "HEAD:shot.png").strip()
+        two = "Ann " + "Zed" + "quist"
+        (words / f"{blob}.txt").write_text("Hello Ann\n\nZed" + "quist\n/" + "Users/alex\n")
+        result = self.run_check(*wanted, terms=two)
+        self.assertEqual(result.stdout.splitlines(), [
+            "shot.png (words in the picture): layer 1 home-directory-path",
+            "shot.png (words in the picture): layer 2 personal-term:env1"])
+        # A range that leaves the picture alone doesn't ask for it.
+        self.assertEqual(self.run_check("--pictures", "HEAD...HEAD", "--picture-text", str(words)).returncode, 0)
+
+    def test_a_commit_that_a_later_one_cleans_up_still_fails(self) -> None:
+        self.lists(public="README.md\nscripts/public-paths.txt\nshot.png\nnotes.md\n")
+        self.commit("lists")
+        start = self.git("rev-parse", "HEAD").strip()
+        (self.root / "shot.png").write_bytes(cp.planted_picture())
+        (self.root / "notes.md").write_text("from " + TERM + "\n")
+        (self.root / "extra.md").write_text("nobody named this\n")
+        self.commit("Thanks " + TERM)
+        shot = self.git("rev-parse", "HEAD:shot.png").strip()
+        for name in ("shot.png", "notes.md", "extra.md"):
+            (self.root / name).unlink()
+        self.lists()
+        self.commit("clean")
+        words = Path(self.tmp.name) / "words"
+        words.mkdir()
+        (words / f"{shot}.txt").write_text(TERM)
+        wanted = ("--pictures", "all", "--picture-text", str(words))
+        self.assertEqual(self.run_check(*wanted).returncode, 0)
+        result = self.run_check(*wanted, "--since", start)
+        found = [re.sub(r"commit [0-9a-f]{10}", "commit X", line) for line in result.stdout.splitlines()]
+        self.assertEqual(found, [
+            "commit X subject: layer 2 personal-term:env1",
+            "commit X extra.md (path): layer 1 not-on-either-list",
+            "commit X notes.md:1: layer 2 personal-term:env1",
+            "shot.png (words in the picture): layer 2 personal-term:env1"])
+        self.assertIn("ask the maintainer", result.stderr)
+        # Naming a never-published file private takes it out of every commit.
+        self.lists(private="private/\nshot.png\nnotes.md\nextra.md\n")
+        self.assertEqual(len(self.run_check(*wanted, "--since", start).stdout.splitlines()), 1)
+
+    @unittest.skipUnless(shutil.which("tesseract"), "no tesseract here")
+    def test_a_real_picture_is_read(self) -> None:
+        (self.root / "shot.png").write_bytes(cp.planted_picture())
+        self.commit("shot")
+        words = Path(self.tmp.name) / "words"
+        self.assertEqual(self.run_check("--pictures", "all", "--read-pictures", str(words)).returncode, 0)
+        result = self.run_check("--pictures", "all", "--picture-text", str(words), terms="planted")
+        self.assertIn("shot.png (words in the picture): layer 2", result.stdout)
+
+    def test_a_check_that_misses_its_planted_test_stops(self) -> None:
+        broken = [(name, re.compile("(?!)") if name == "private-ipv4" else regex) for name, regex in cp.PATTERNS]
+        original, cp.PATTERNS = cp.PATTERNS, broken
+        try:
+            with self.assertRaisesRegex(SystemExit, "missed its planted test for private-ipv4"):
+                cp.prove(cp.Terms([]), None)
+        finally:
+            cp.PATTERNS = original
+        with self.assertRaisesRegex(SystemExit, "missed its planted test for not-on-either-list"):
+            cp.prove(cp.Terms([]), cp.PathLists("planted-folder/notes.md", "private/"))
 
     def test_hook_installer(self) -> None:
         scripts = self.root / "scripts"
@@ -450,6 +618,27 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", line)
         self.assertLess(self.text.index(SCAN_STEP), self.text.index(line))
 
+    def test_pictures_are_read_before_the_scan_and_without_the_list(self) -> None:
+        step = self.text.split("- name: The words in those pictures", 1)[1].split("- name:", 1)[0]
+        self.assertIn("python3 -I base/scripts/check-publication.py", step)
+        self.assertNotIn("secrets.", step)
+
+    def test_only_a_pull_request_reads_fewer_than_all_pictures(self) -> None:
+        step = self.text.split("- name: Which pictures to read", 1)[1].split("- name:", 1)[0]
+        script = textwrap.dedent(step.split("run: |\n", 1)[1])
+        for event, wanted in (("pull_request_target", "abc...HEAD"), ("push", "all"), ("workflow_dispatch", "all")):
+            with self.subTest(event=event), tempfile.NamedTemporaryFile("r") as out:
+                subprocess.run(["bash", "-c", script], check=True,
+                               env={"PATH": os.environ["PATH"], "EVENT": event, "BASE_SHA": "abc", "GITHUB_ENV": out.name})
+                self.assertEqual(out.read(), f"PICTURES={wanted}\n")
+
+    @unittest.skipUnless((WORKFLOW.parent / "mirror.yml").is_file(), "the public copy has no mirror")
+    def test_the_mirror_waits_for_this_check(self) -> None:
+        mirror = (WORKFLOW.parent / "mirror.yml").read_text().split("\njobs:\n", 1)[1]
+        self.assertIn("    uses: ./.github/workflows/publication.yml\n", mirror)
+        self.assertIn("  mirror:\n    needs: publication\n    uses:", mirror)
+        self.assertIn("\n  workflow_call:\n", self.text)
+
     def test_nothing_from_the_pull_request_is_run(self) -> None:
         script = scan_step_script()
         self.assertIn("check=(python3 -I base/scripts/check-publication.py)", script)
@@ -471,6 +660,9 @@ class WorkflowScanTests(unittest.TestCase):
         base.mkdir(parents=True)
         for name in ("check-publication.py", "publication-allowlist.txt"):
             (base / name).write_bytes((HERE / name).read_bytes())
+        (base / "public-paths.txt").write_text("README.md\n")
+        (self.work / "base" / ".mirror-private-paths").write_text("scripts/\n")
+        (self.work / "words").mkdir()
         self.pr = self.work / "pr"
         self.pr.mkdir()
         self.git("init", "-q", "-b", "main")
@@ -503,7 +695,9 @@ class WorkflowScanTests(unittest.TestCase):
         full = {k: v for k, v in os.environ.items() if not k.startswith("INFLUX_PUBLICATION")}
         full.update(HOME=str(self.work), EVENT="pull_request_target", SAME_REPO="true", PRIVATE="true",
                     BASE_SHA=self.base_sha, PR_TITLE="A title", PR_BODY="- a body",
-                    BEFORE="", AFTER="", INFLUX_PUBLICATION_TERMS=TERM)
+                    BEFORE="", AFTER="", PICTURES=self.base_sha + "...HEAD", WORDS=str(self.work / "words"),
+                    CHECKED="HEAD",
+                    INFLUX_PUBLICATION_TERMS=TERM)
         full.update(env)
         return subprocess.run(["bash", "-c", scan_step_script()], cwd=self.work,
                               env=full, capture_output=True, text=True)
@@ -515,6 +709,10 @@ class WorkflowScanTests(unittest.TestCase):
         self.assertIn("leak.md:2: layer 1 private-ipv4", result.stdout)
         self.assertNotIn(TERM, result.stdout + result.stderr)
         self.assertNotIn(self.address, result.stdout + result.stderr)
+
+    def test_a_file_on_neither_list_fails_in_the_source_repository_only(self) -> None:
+        self.assertIn("leak.md (path): layer 1 not-on-either-list", self.run_step().stdout)
+        self.assertNotIn("not-on-either-list", self.run_step(PRIVATE="false").stdout)
 
     def test_messages_title_and_body_are_scanned(self) -> None:
         (self.pr / "leak.md").write_text("clean\n")
