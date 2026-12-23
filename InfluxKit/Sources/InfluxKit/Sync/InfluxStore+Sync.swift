@@ -687,9 +687,10 @@ enum SyncMerge {
     /// differently, and then each can think its own marker is ahead. That
     /// is settled by the dates the senders used: whichever marker is ahead
     /// in the sender's order is the one both keep, so exactly one device
-    /// resends and the other takes the arriving marker even though its own
-    /// order puts it behind. Their orders agree once positions sync, and
-    /// then a marker only ever moves forward again.
+    /// resends and the other takes the arriving marker as the shared one.
+    /// The marker here never goes back for it, as that would make the rows
+    /// between unread again: the arriving one is set aside, and placed when
+    /// its row's position is agreed (`moveRow`).
     private static func mergeMarker(_ record: SyncRecord, _ db: Database) throws -> Outcome {
         guard let payload = SyncCoding.decode(LastReadMarkerPayload.self, from: record.payload), payload.viewID == record.key else {
             return .unreadable
@@ -717,21 +718,13 @@ enum SyncMerge {
         if try InfluxStore.advance(db, to: arriving) {
             return .tookRemote(modifiedAt: remoteModified)
         }
-        guard let local = try LastReadMarker.fetchOne(db, key: payload.viewID), local.mergeKey != rowKey else {
+        guard try LastReadMarker.fetchOne(db, key: payload.viewID)?.mergeKey != rowKey else {
             return .tookRemote(modifiedAt: remoteModified)
         }
-        // Under another key the sender may never agree on where the row
-        // sits, so its order can't take this device's marker back.
-        guard rowKey == payload.mergeKey else { return try setAside() }
         // Behind in this device's order, but the orders differ: compare
         // them again in the sender's order, where only one of the two can
         // be ahead.
-        let localAsSent = try Date.fetchOne(db, sql: "SELECT sortDate FROM timelinePosition WHERE mergeKey = ?", arguments: [local.mergeKey]) ?? local.sortDate
-        if LastReadMarker(viewID: local.viewID, sortDate: localAsSent, mergeKey: local.mergeKey, updatedAt: local.updatedAt).isAhead(of: asSent) {
-            return .keptLocal
-        }
-        try arriving.upsert(db)
-        return .tookRemote(modifiedAt: remoteModified)
+        return try setAside()
     }
 
     /// The later change wins, and at the same instant "read" wins.
@@ -760,11 +753,9 @@ enum SyncMerge {
         return .tookRemote(modifiedAt: payload.updatedAt)
     }
 
-    /// The position iCloud has is the first one stored, and it wins: the
-    /// row moves to it, with any marker on the row.
     /// The position placed earliest wins: this device's own (when it first
     /// stored the row), the one it holds, or the one that arrived. The row
-    /// moves to it, with any marker on it. Earliest rather than first
+    /// moves to it (`moveRow`). Earliest rather than first
     /// uploaded, so a device that stored the row hours before it could
     /// reach iCloud still wins over one that fetched it later.
     static func mergePosition(_ record: SyncRecord, local: SyncRecordState?, _ db: Database, at now: Date) throws -> Outcome {
@@ -793,9 +784,7 @@ enum SyncMerge {
         let here = try PositionClaim.current(payload.mergeKey, state: local, db)
         let winner = here.map { remote.isEarlier(than: $0) || remote == $0 ? remote : $0 } ?? remote
         if winner.sortDate != held {
-            try db.execute(sql: "UPDATE timelinePosition SET sortDate = ? WHERE mergeKey = ?", arguments: [winner.sortDate, payload.mergeKey])
-            try db.execute(sql: "UPDATE lastReadMarker SET sortDate = ? WHERE mergeKey = ?", arguments: [winner.sortDate, payload.mergeKey])
-            try RowEvents.record(RowEvent(mergeKey: payload.mergeKey, at: now, kind: .moved, sortDate: winner.sortDate, previous: held), db)
+            try moveRow(payload.mergeKey, from: held, to: winner.sortDate, db, at: now)
         }
         return winner == remote ? .tookRemote(modifiedAt: payload.placedAt ?? now) : .keptLocalPosition(winner)
     }
@@ -809,26 +798,50 @@ enum SyncMerge {
         let state = try SyncRecordState.fetchOne(db, key: SyncRecord.name(type: .timelinePosition, key: mergeKey))
         if let here = try PositionClaim.current(mergeKey, state: state, db), !claim.isEarlier(than: here) { return }
         if claim.sortDate != held {
-            try db.execute(sql: "UPDATE timelinePosition SET sortDate = ? WHERE mergeKey = ?", arguments: [claim.sortDate, mergeKey])
-            // The reader stays where the row was: a marker on it goes to
-            // the row before that place, so nothing they have read since
-            // the row's own time is unread again.
-            let before = claim.sortDate < held ? try Row.fetchOne(db, sql: """
-                SELECT mergeKey, sortDate FROM timelinePosition WHERE (sortDate, mergeKey) < (?, ?)
-                ORDER BY sortDate DESC, mergeKey DESC LIMIT 1
-                """, arguments: [held, mergeKey]) : nil
-            for var marker in try LastReadMarker.filter(Column("mergeKey") == mergeKey).fetchAll(db) {
-                marker.sortDate = before?["sortDate"] ?? claim.sortDate
-                marker.mergeKey = before?["mergeKey"] ?? mergeKey
-                try marker.upsert(db)
-                if marker.mergeKey != mergeKey {
-                    try SyncLog.recordChange(db, .lastReadMarker, key: marker.viewID, at: now)
-                }
-            }
-            try RowEvents.record(RowEvent(mergeKey: mergeKey, at: now, kind: .moved, sortDate: claim.sortDate, previous: held), db)
+            try moveRow(mergeKey, from: held, to: claim.sortDate, db, at: now)
         }
         try SyncLog.adoptPosition(db, mergeKey: mergeKey, placedAt: claim.placedAt)
         try TimelineHistory.record([.init(key: mergeKey, position: claim.sortDate, first: claim.placedAt, passed: [])], db)
+    }
+
+    /// Moves the row `mergeKey` from `held` to `date`, its agreed position,
+    /// and settles the last-read markers that name it.
+    ///
+    /// A marker on a row that goes back stays where the reader was: it goes
+    /// to the row before the place left, so nothing they have read since the
+    /// row's new place is unread again. A marker from another device that
+    /// was set aside because the row sat earlier here than there counts
+    /// now, if the row is past what has been read here.
+    private static func moveRow(_ mergeKey: String, from held: Date, to date: Date, _ db: Database, at now: Date) throws {
+        try db.execute(sql: "UPDATE timelinePosition SET sortDate = ? WHERE mergeKey = ?", arguments: [date, mergeKey])
+        // The row itself when it passed no other.
+        let before = date < held ? try Row.fetchOne(db, sql: """
+            SELECT mergeKey, sortDate FROM timelinePosition WHERE (sortDate, mergeKey) < (?, ?)
+            ORDER BY sortDate DESC, mergeKey DESC LIMIT 1
+            """, arguments: [held, mergeKey]) : nil
+        for var marker in try LastReadMarker.filter(Column("mergeKey") == mergeKey).fetchAll(db) {
+            marker.sortDate = before?["sortDate"] ?? date
+            marker.mergeKey = before?["mergeKey"] ?? mergeKey
+            try marker.upsert(db)
+            if marker.mergeKey != mergeKey {
+                try SyncLog.recordChange(db, .lastReadMarker, key: marker.viewID, at: now)
+                try SyncJournal.note(db, .merge, """
+                    marker of \(marker.viewID) stays, now on \(SyncJournal.describe(marker)): \
+                    its row \(mergeKey) went back to \(SyncJournal.stamp(date))
+                    """, at: now)
+            }
+        }
+        for waiting in try PendingLastReadMarker.fetchAll(db, sql: """
+            SELECT * FROM pendingLastReadMarker WHERE mergeKey = ?1
+            OR mergeKey IN (SELECT postKey FROM item WHERE mergeKey = ?1 AND postKey IS NOT NULL AND kind = '\(Item.Kind.post.rawValue)')
+            """, arguments: [mergeKey]) {
+            let marker = LastReadMarker(viewID: waiting.viewID, sortDate: date, mergeKey: mergeKey, updatedAt: waiting.updatedAt)
+            if try InfluxStore.advance(db, to: marker) {
+                try waiting.delete(db)
+                try SyncJournal.note(db, .merge, "marker of \(marker.viewID) that waited is now on \(SyncJournal.describe(marker))", at: now)
+            }
+        }
+        try RowEvents.record(RowEvent(mergeKey: mergeKey, at: now, kind: .moved, sortDate: date, previous: held), db)
     }
 
     /// Gives the row `mergeKey` the position that waits here under `key`,
