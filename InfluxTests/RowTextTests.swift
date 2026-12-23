@@ -85,12 +85,12 @@ import InfluxKit
 
     @Test func oneFeedIsNamed() {
         let day = since.formatted(.dateTime.month(.abbreviated).day())
-        #expect(FailingFeedsNotice.text([feed("a", "Six Colors")], states: states("a")) == "“Six Colors” not updating since \(day)")
+        #expect(FailingFeedsNotice.text([feed("a", "Six Colors")], states: states("a")) == "Six Colors hasn’t updated since \(day)")
     }
 
     @Test func severalAreCounted() {
         let day = since.formatted(.dateTime.month(.abbreviated).day())
-        #expect(FailingFeedsNotice.text([feed("a", "A"), feed("b", "B")], states: states("a", "b")) == "2 feeds not updating since \(day)")
+        #expect(FailingFeedsNotice.text([feed("a", "A"), feed("b", "B")], states: states("a", "b")) == "2 feeds haven’t updated since \(day)")
     }
 }
 

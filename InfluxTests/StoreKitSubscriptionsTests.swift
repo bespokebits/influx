@@ -64,9 +64,11 @@ struct StoreKitSubscriptionsTests {
         let session = try Self.session()
         let store = StoreKitSubscriptions()
         let product = try #require(try await store.product(id: Self.productID))
-        #expect(product.displayName == "Influx Cloud Test")
-        #expect(product.displayPrice.contains("2.99"))
-        #expect(!product.period.isEmpty)
+        #expect(product.displayName == "Influx Premium Test")
+        // A whole price is written without its decimals.
+        #expect(product.displayPrice == "$3")
+        #expect(product.period == SubscriptionPeriod(1, .month))
+        #expect(product.freeTrial == SubscriptionPeriod(1, .month))
         #expect(try await store.product(id: "com.example.none") == nil)
         _ = session
     }
@@ -88,6 +90,9 @@ struct StoreKitSubscriptionsTests {
         }
         #expect(bought.appAccountToken == token)
         #expect(bought.expiresAt != nil && bought.revokedAt == nil)
+        // The first month is the free trial, and the account has had it.
+        #expect(bought.isFreeTrial)
+        #expect(await Self.eventually { (try? await store.product(id: Self.productID)).map { $0.freeTrial == nil } == true })
         let claims = try #require(Self.claims(bought.signedTransaction))
         #expect((claims["appAccountToken"] as? String)?.lowercased() == token.uuidString.lowercased())
         #expect(claims["productId"] as? String == Self.productID)
@@ -110,6 +115,7 @@ struct StoreKitSubscriptionsTests {
         #expect(await Self.eventually { delivered.all.contains { $0.originalID == bought.originalID && $0.id != bought.id } })
         let renewal = try #require(delivered.all.last { $0.id != bought.id })
         #expect(renewal.appAccountToken == token)
+        #expect(!renewal.isFreeTrial)
         #expect(await Self.eventually { await store.entitlement(id: Self.productID)?.transaction.id == renewal.id })
 
         // A refund too, and then nothing entitles the account.
@@ -167,7 +173,7 @@ struct StoreKitSubscriptionsTests {
         await service.signIn()
         try await SyncServiceTests.eventually { service.isSignedIn == true }
         await service.readSubscription()
-        try await SyncServiceTests.eventually { service.subscriptionPanel?.actions.contains(.subscribe) == true }
+        try await SyncServiceTests.eventually { service.subscriptionPanel?.actions.contains(.startTrial) == true }
         await service.subscribe()
         let signed = try #require(server.purchases.last)
         let claims = try #require(Self.claims(signed))

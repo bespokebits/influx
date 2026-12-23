@@ -1,51 +1,46 @@
 import SwiftUI
 import InfluxKit
 
-/// Influx Sync in Settings, named Influx Cloud to the reader (ADR 0045,
-/// influx-dev#518): what it improves, said first, with a comparison with
-/// iCloud behind the info button; reading progress, which it carries
-/// sealed (ADR 0053, 0057); whether this device is signed in, with Sign in
-/// with Apple and Sign Out; the subscription; and deleting the reader's
-/// data there. The switch that checks feeds through it lives with the
-/// feeds (`FeedUpdatesToggle`). It shows only in a build that names a
-/// server (`SyncService`).
+/// Influx Sync in Settings, named Influx Premium to the reader (ADR 0045,
+/// influx-dev#518, #548): its pitch, with a comparison with iCloud behind
+/// the info button; the price before signing in; what carries the reading
+/// place now, sealed when it is the server (ADR 0053, 0057); Sign in with
+/// Apple or Sign Out; the subscription; and deleting the reader's data
+/// there. The switch that checks feeds through it lives with the feeds
+/// (`FeedUpdatesToggle`). It shows only in a build that names a server
+/// (`SyncService`).
 struct SyncServiceSection: View {
     @Bindable var service: SyncService
     @State private var confirmsDelete = false
     @State private var showsComparison = false
 
-    static let title = "Influx Cloud"
-    static let lead = "Improve syncing and timeline accuracy by enabling Influx Cloud."
-    static let progressTitle = "Reading progress"
-    static let progressOn = "Switch devices without losing your place in Bluesky, Mastodon, or RSS feeds."
-    static let progressPrivate = "Your progress is encrypted. Social posts and sign-ins stay on your devices."
-    static let progressOff = "iCloud keeps your place on your other devices. Influx Cloud brings it there sooner."
-    static let everyDevice = "iCloud Keychain signs in your other devices automatically."
-    static let deleteTitle = "Delete your Influx Cloud data?"
-    static let deleteMessage = "Influx Cloud deletes your feed list, sealed places and encrypted timeline history, and signs out every device. Your feeds stay on your devices. You sign in with Apple once more to confirm that it’s you."
+    static let title = "Influx Premium"
+    static let lead = "Sync without the wait"
+    static let deleteTitle = "Delete your Influx Premium data?"
+    static let deleteMessage = "This deletes everything Influx Premium keeps for you and signs out every device. Your feeds stay on your devices. You’ll sign in with Apple once more to confirm it’s you."
     static let appleFailedTitle = "Sign in with Apple didn’t finish"
     static let appleFailedMessage = "You can still delete your data. Influx then stays in the Sign in with Apple list of your Apple Account until you remove it there, in your Apple Account settings."
 
     var body: some View {
         Section {
-            HStack(alignment: .firstTextBaseline) {
-                SyncServiceLabel(title: Self.title)
-                Spacer()
-                if service.isSignedIn == true {
-                    Text("Signed in")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("sync-service-signed-in")
-                }
-            }
-            .padding(.top, 14)
-            .padding(.bottom, 2)
-            .listRowSeparator(.visible, edges: .bottom)
-            .listRowSeparator(.hidden, edges: .top)
+            SyncServiceLabel(title: Self.title)
+                .padding(.top, 14)
+                .padding(.bottom, 2)
+                .listRowSeparator(.visible, edges: .bottom)
+                .listRowSeparator(.hidden, edges: .top)
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(Self.lead)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("sync-service-lead")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(Self.lead)
+                        .fontWeight(.semibold)
+                        .accessibilityIdentifier("sync-service-lead")
+                    if let price = service.priceBeforeSigningIn {
+                        Text(price)
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .accessibilityIdentifier("sync-service-price")
+                    }
+                }
+                .fixedSize(horizontal: false, vertical: true)
                 Button {
                     showsComparison = true
                 } label: {
@@ -53,17 +48,17 @@ struct SyncServiceSection: View {
                         .foregroundStyle(Color.paint(Broadsheet.ink2))
                 }
                 .buttonStyle(.borderless)
-                .accessibilityLabel("Compare iCloud and Influx Cloud")
+                .accessibilityLabel("Compare iCloud and Influx Premium")
                 .accessibilityIdentifier("sync-service-compare")
                 // On the button, as the delete dialog is: a list's section
                 // doesn't reliably present what is attached to it.
                 .sheet(isPresented: $showsComparison) {
-                    CloudComparisonSheet(sold: service.selling != nil)
+                    CloudComparisonSheet(sold: service.selling != nil, cost: SubscriptionPanel.cost(service.subscription))
                 }
             }
             .padding(.vertical, 4)
             .listRowSeparator(.hidden)
-            readingProgress
+            carrier
             signInRow
             if let panel = service.subscriptionPanel {
                 SyncSubscriptionRows(service: service, panel: panel)
@@ -78,7 +73,7 @@ struct SyncServiceSection: View {
             }
             if service.isSignedIn == true {
                 Button(role: .destructive) { confirmsDelete = true } label: {
-                    Text("Delete My Influx Cloud Data…")
+                    Text("Delete My Influx Premium Data…")
                         .font(.callout)
                 }
                 .buttonStyle(.borderless)
@@ -99,61 +94,47 @@ struct SyncServiceSection: View {
         .listRowBackground(Color.paint(Broadsheet.paper))
     }
 
-    /// Reading progress: automatic once this device is signed in, iCloud
-    /// alone until then.
-    private var readingProgress: some View {
-        let on = service.isSignedIn == true
-        return VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(Self.progressTitle)
-                    .fontWeight(.medium)
-                Spacer()
-                Text(on ? "Automatic" : "iCloud only")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .accessibilityIdentifier("sync-service-progress")
-            }
-            Text(on ? Self.progressOn : Self.progressOff)
-                .font(.footnote)
+    /// What carries the reading place between devices now.
+    private var carrier: some View {
+        HStack {
+            Text("Syncing through")
+            Spacer()
+            Text(service.servesReader ? Self.title : "iCloud")
                 .foregroundStyle(.secondary)
-            if on {
-                Text(Self.progressPrivate)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-            }
         }
-        .fixedSize(horizontal: false, vertical: true)
         .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("sync-service-carrier")
     }
 
-    /// Whether this device is signed in, and the button that changes it.
+    /// Sign in with Apple, or that this device is signed in and Sign Out.
     private var signInRow: some View {
         HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(statusLine)
-                    .accessibilityIdentifier("sync-service-status")
-                if let working = service.working {
-                    HStack(spacing: 6) {
-                        ProgressView().controlSize(.small)
-                        Text(Self.progress(working))
-                    }
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .accessibilityElement(children: .combine)
-                }
-            }
-            Spacer(minLength: 8)
             switch service.isSignedIn {
             case true?:
+                Text("This \(SyncService.device) is signed in.")
+                    .accessibilityIdentifier("sync-service-status")
+            case false?:
+                SignInWithAppleButton(isEnabled: service.working == nil) { Task { await service.signIn() } }
+            case nil:
+                Text(" ")
+                    .accessibilityHidden(true)
+            }
+            if let working = service.working {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text(Self.progress(working))
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .accessibilityElement(children: .combine)
+            }
+            Spacer(minLength: 8)
+            if service.isSignedIn == true {
                 Button("Sign Out") { Task { await service.signOut() } }
                     .buttonStyle(PillButtonStyle())
                     .disabled(service.working != nil)
                     .accessibilityIdentifier("sync-service-sign-out")
-            case false?:
-                SignInWithAppleButton(isEnabled: service.working == nil) { Task { await service.signIn() } }
-            case nil:
-                EmptyView()
             }
         }
         .padding(.vertical, 4)
@@ -167,14 +148,6 @@ struct SyncServiceSection: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text(Self.appleFailedMessage)
-        }
-    }
-
-    private var statusLine: String {
-        switch service.isSignedIn {
-        case true?: "This \(SyncService.device) is signed in. \(Self.everyDevice)"
-        case false?: "This \(SyncService.device) isn’t signed in to Influx Cloud."
-        case nil: " "
         }
     }
 
@@ -227,9 +200,6 @@ private struct SyncSubscriptionRows: View {
                     Text(offer.terms)
                         .font(.footnote)
                         .accessibilityIdentifier("sync-subscription-terms")
-                    Text(offer.buys)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
                 }
                 .fixedSize(horizontal: false, vertical: true)
                 if let terms = service.selling?.terms, let privacy = service.selling?.privacy {
@@ -263,7 +233,7 @@ private struct SyncSubscriptionRows: View {
 
     private func perform(_ action: SubscriptionPanel.Action) async {
         switch action {
-        case .subscribe, .subscribeAgain: await service.subscribe()
+        case .startTrial, .subscribe, .subscribeAgain: await service.subscribe()
         case .restore: await service.restorePurchases()
         case .manage: await service.manageSubscription()
         case .tryAgain: await service.readSubscription()
@@ -271,14 +241,14 @@ private struct SyncSubscriptionRows: View {
     }
 }
 
-/// "Check feeds with Influx Cloud", with the feeds in Settings: one check
+/// "Check feeds with Influx Premium", with the feeds in Settings: one check
 /// for every device, or each device checking its own. Reading progress
 /// syncs either way.
 struct FeedUpdatesToggle: View {
     @Bindable var service: SyncService
 
-    static let title = "Check feeds with Influx Cloud"
-    static let on = "One check updates all your devices. Influx Cloud can see which feeds you follow and when you check them."
+    static let title = "Check feeds with Influx Premium"
+    static let on = "Checked once for all your devices. Influx Premium can see which feeds you follow and when you check them."
     static let off = "Each device checks feeds directly. Your reading progress still syncs."
 
     var body: some View {
@@ -300,10 +270,12 @@ struct FeedUpdatesToggle: View {
     }
 }
 
-/// What Influx Cloud adds to iCloud, row by row, behind the info button.
+/// What Influx Premium adds to iCloud, row by row, behind the info button.
 struct CloudComparisonSheet: View {
-    /// Whether this build sells Influx Cloud, so it has a price to name.
+    /// Whether this build sells Influx Premium, so it has a price to name.
     let sold: Bool
+    /// "First month free, then" the price, when the App Store has answered.
+    var cost: String?
     @Environment(\.dismiss) private var dismiss
 
     struct Row: Identifiable {
@@ -313,28 +285,38 @@ struct CloudComparisonSheet: View {
         var id: String { topic }
     }
 
+    /// What the plan does, above the rows.
+    static let pitch = "Your place reaches your other devices in moments, and posts you’ve read don’t come back as new."
     static let rows = [
-        Row(topic: "Your place on other devices", iCloud: "Arrives in seconds to minutes", cloud: "Arrives in moments"),
-        Row(topic: "Posts you already passed", iCloud: "Can show up again as new", cloud: "Stay behind you for a week"),
-        Row(topic: "RSS feeds", iCloud: "Each device checks its own", cloud: "Checked once, in the same order everywhere (optional)"),
-        Row(topic: "Your reading progress", iCloud: "Kept in your iCloud", cloud: "Encrypted; Influx Cloud can’t read it"),
+        Row(topic: "Switching devices", iCloud: "Your place follows in seconds to minutes", cloud: "It follows in moments"),
+        Row(topic: "Posts you’ve read", iCloud: "Can come back as new", cloud: "Stay read for a week"),
+        Row(topic: "RSS feeds", iCloud: "Each device checks for itself", cloud: "Checked once for all of them, if you want"),
+        Row(topic: "Privacy", iCloud: "Kept in your iCloud", cloud: "Encrypted, so we can’t read your progress"),
     ]
-    static let price = Row(topic: "Price", iCloud: "Free", cloud: "Subscription")
-    static let footer = "Influx Cloud works alongside iCloud. Your views, bookmarks and settings still sync through iCloud."
+    static let footer = "Influx always syncs through iCloud, and that stays free. Influx Premium is optional."
+
+    /// The price, in a build that sells it: the App Store's words for it,
+    /// once they are in.
+    private var priceRows: [Row] {
+        sold ? [Row(topic: "Price", iCloud: "Free", cloud: cost ?? "Subscription")] : []
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
+                    Text(Self.pitch)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.bottom, 20)
                     Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 0) {
                         GridRow {
                             Text("")
                             Text("iCloud").fontWeight(.semibold)
-                            Text("Influx Cloud").fontWeight(.semibold)
+                            Text("Influx Premium").fontWeight(.semibold)
                         }
                         .font(.subheadline)
                         .padding(.bottom, 10)
-                        ForEach(sold ? Self.rows + [Self.price] : Self.rows) { row in
+                        ForEach(Self.rows + priceRows) { row in
                             Divider().gridCellColumns(3).overlay(Color.paint(Broadsheet.rule))
                             GridRow(alignment: .firstTextBaseline) {
                                 Text(row.topic).fontWeight(.medium)
@@ -359,7 +341,7 @@ struct CloudComparisonSheet: View {
             .accessibilityIdentifier("cloud-comparison")
             .foregroundStyle(Color.paint(Broadsheet.ink))
             .background(Color.paint(Broadsheet.paper))
-            .navigationTitle("iCloud and Influx Cloud")
+            .navigationTitle(SyncServiceSection.title)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif

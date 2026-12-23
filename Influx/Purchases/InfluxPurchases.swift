@@ -79,7 +79,7 @@ private func handle(_ request: PurchaseWire.Request) async -> PurchaseWire.Respo
         switch request.operation {
         case .product:
             guard let product = try await Product.products(for: [request.productID]).first else { return .init(.done) }
-            return .init(.done, product: PurchaseWire.Product(product))
+            return .init(.done, product: await PurchaseWire.Product(product))
         case .purchase:
             return try await purchase(request)
         case .entitlement:
@@ -215,9 +215,37 @@ private func activeWindow() -> NSWindow? {
 #endif
 
 extension PurchaseWire.Product {
-    init(_ product: Product) {
-        let period = product.subscription.map { $0.subscriptionPeriod.formatted(product.subscriptionPeriodFormatStyle) } ?? ""
-        self.init(id: product.id, displayName: product.displayName, displayPrice: product.displayPrice, period: period)
+    init(_ product: Product) async {
+        let subscription = product.subscription
+        var freeTrial: PurchaseWire.Period?
+        // Apple gives an account one introductory offer per subscription
+        // group, so the trial is shown only while it can still be had.
+        if let offer = subscription?.introductoryOffer, offer.paymentMode == .freeTrial, await subscription?.isEligibleForIntroOffer == true {
+            freeTrial = PurchaseWire.Period(offer.period)
+        }
+        self.init(id: product.id, displayName: product.displayName, displayPrice: Self.price(product),
+                  period: (subscription?.subscriptionPeriod).flatMap(PurchaseWire.Period.init), freeTrial: freeTrial)
+    }
+
+    /// StoreKit's price in the storefront's currency, without the decimals
+    /// when they are zeros: "$3", not "$3.00".
+    private static func price(_ product: Product) -> String {
+        var whole = Decimal(), exact = product.price
+        NSDecimalRound(&whole, &exact, 0, .plain)
+        guard whole == product.price else { return product.displayPrice }
+        return product.price.formatted(product.priceFormatStyle.precision(.fractionLength(0)))
+    }
+}
+
+extension PurchaseWire.Period {
+    init?(_ period: Product.SubscriptionPeriod) {
+        switch period.unit {
+        case .day: self.init(unit: "day", count: period.value)
+        case .week: self.init(unit: "week", count: period.value)
+        case .month: self.init(unit: "month", count: period.value)
+        case .year: self.init(unit: "year", count: period.value)
+        @unknown default: return nil
+        }
     }
 }
 
@@ -226,6 +254,6 @@ extension PurchaseWire.Transaction {
         self.init(id: transaction.id, originalID: transaction.originalID, productID: transaction.productID,
                   signedTransaction: signed, appAccountToken: transaction.appAccountToken,
                   purchasedAt: transaction.purchaseDate, expiresAt: transaction.expirationDate,
-                  revokedAt: transaction.revocationDate)
+                  revokedAt: transaction.revocationDate, isFreeTrial: transaction.offer?.paymentMode == .freeTrial)
     }
 }

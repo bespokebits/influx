@@ -79,7 +79,7 @@ public struct ArrivalExplanation: Sendable, Hashable {
             return late + "posted \(time(row.shownDate)), boosted by \(boosters(row)) at \(time(boosted)), \(reached)."
         }
         if let served = row.servedAt {
-            return late + "posted \(time(row.shownDate)), reached Influx Cloud at \(time(served)). That's the time all your devices show."
+            return late + "posted \(time(row.shownDate)), reached Influx Premium at \(time(served)). That's the time all your devices show."
         }
         return late + "posted \(time(row.shownDate)), \(reached)."
     }

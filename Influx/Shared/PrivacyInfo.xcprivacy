@@ -9,7 +9,7 @@
   App Attest key record, whose key ID is unique to the installation, so
   that only genuine copies of Influx get Bluesky sign-ins signed and send
   reports (ADR 0013, 0033).
-  Influx Sync, the optional server (Influx Cloud in the app), collects two
+  Influx Sync, the optional server (Influx Premium in the app), collects two
   more, each linked to the reader and only once they sign in to it (ADR
   0045, #450): a user ID (the Sign in with Apple identifier and the
   server's own reader ID) and other user content (the feed list). No build

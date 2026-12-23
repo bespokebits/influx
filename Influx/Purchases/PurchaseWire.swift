@@ -8,7 +8,7 @@ import Foundation
 
 enum PurchaseWire {
     enum Operation: String, Codable, Sendable {
-        /// The product: name, price, period.
+        /// The product: name, price, period and free trial.
         case product
         /// Buys the product with `accountToken` as its `appAccountToken`.
         case purchase
@@ -29,11 +29,20 @@ enum PurchaseWire {
         var transactionID: UInt64?
     }
 
+    struct Period: Codable, Sendable {
+        /// `day`, `week`, `month` or `year`.
+        var unit: String
+        var count: Int
+    }
+
     struct Product: Codable, Sendable {
         var id: String
         var displayName: String
         var displayPrice: String
-        var period: String
+        /// Nil for a product that isn't a subscription.
+        var period: Period?
+        /// The free trial, only while this Apple Account can start it.
+        var freeTrial: Period?
     }
 
     struct Transaction: Codable, Sendable {
@@ -45,6 +54,7 @@ enum PurchaseWire {
         var purchasedAt: Date
         var expiresAt: Date?
         var revokedAt: Date?
+        var isFreeTrial: Bool
     }
 
     struct Entitlement: Codable, Sendable {

@@ -4,7 +4,7 @@ import InfluxKit
 
 /// Settings (influx-dev#518): the reader's accounts, their feeds (add one
 /// by address, import an OPML file, see which are having trouble), Influx
-/// Cloud, and moving views and filters between devices. Problems show as a
+/// Premium, and moving views and filters between devices. Problems show as a
 /// quiet line under the source, never an alert.
 struct SettingsScreen: View {
     /// What the File menu can ask the screen to start.
@@ -55,7 +55,7 @@ struct SettingsScreen: View {
                             .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
                         }
                         if accounts.accounts.isEmpty {
-                            Text("Add a Bluesky, Mastodon or Sammy account to read it here.")
+                            Text("No accounts yet.")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                                 .listRowSeparator(.hidden)
@@ -67,7 +67,7 @@ struct SettingsScreen: View {
                         feedsHeader
                             .modifier(LabelRow(rule: rule))
                         if rssSources.isEmpty {
-                            Text("Add a feed by its address, or import an OPML file from another reader.")
+                            Text("No feeds yet. Add one, or import an OPML file from another reader.")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
                                 .listRowSeparator(.hidden)
@@ -214,7 +214,7 @@ struct SettingsScreen: View {
                 .font(.system(size: titleSize, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("settings-title")
-            Text("Sign in to your social accounts on each device. Feeds, views and your reading place sync through iCloud.")
+            Text("Sign in to Bluesky and Mastodon on each device. The rest syncs through iCloud.")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

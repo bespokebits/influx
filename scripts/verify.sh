@@ -75,6 +75,8 @@ rules() {
   python3 scripts/test_keep_symbols.py
   node --test scripts/test_xcode_cloud_lane.mjs scripts/test_build_number.mjs scripts/test_bluesky_scopes.mjs \
     scripts/test_bluesky_scope_proof.mjs scripts/test_app_capabilities.mjs scripts/test_diagnostics.mjs
+  # Private too, as the public copy sells nothing.
+  if [ -d private/app-store ]; then node --test private/app-store/test_app_store_subscription.mjs; fi
   python3 scripts/check-publication.py
   python3 scripts/check-swift-pins.py --offline --package InfluxKit --copy Package.resolved
   # The public copy has no sync server.

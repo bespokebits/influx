@@ -12,7 +12,10 @@ import Testing
 /// the entitlement it holds, and the transactions it reports.
 final class FakeAppStore: AppStoreSubscriptions, @unchecked Sendable {
     static let productID = "com.example.influx.sync.monthly"
-    static let product = SubscriptionProduct(id: productID, displayName: "Influx Cloud", displayPrice: "$2.99", period: "1 month")
+    static let product = SubscriptionProduct(id: productID, displayName: "Influx Premium", displayPrice: "$3", period: SubscriptionPeriod(1, .month))
+    /// The same product for an account that hasn't had the free trial.
+    static let trialProduct = SubscriptionProduct(id: productID, displayName: "Influx Premium", displayPrice: "$3",
+                                                  period: SubscriptionPeriod(1, .month), freeTrial: SubscriptionPeriod(1, .month))
 
     private let lock = NSLock()
     private var _product: SubscriptionProduct? = FakeAppStore.product
@@ -50,14 +53,15 @@ final class FakeAppStore: AppStoreSubscriptions, @unchecked Sendable {
 
     /// A transaction as StoreKit would sign it: the token is in the signed
     /// text, as the server reads it.
-    func transaction(token: UUID?, purchased: Date, expires: Date?, revoked: Date? = nil, original: UInt64? = nil) -> AppStoreTransaction {
+    func transaction(token: UUID?, purchased: Date, expires: Date?, revoked: Date? = nil, original: UInt64? = nil,
+                     isFreeTrial: Bool = false) -> AppStoreTransaction {
         let id = lock.withLock { () -> UInt64 in
             defer { next += 1 }
             return next
         }
         return AppStoreTransaction(id: id, originalID: original ?? id, productID: Self.productID,
                                    signedTransaction: "h.\(token?.uuidString.lowercased() ?? "none").\(id)\(revoked == nil ? "" : "r")",
-                                   appAccountToken: token, purchasedAt: purchased, expiresAt: expires, revokedAt: revoked)
+                                   appAccountToken: token, purchasedAt: purchased, expiresAt: expires, revokedAt: revoked, isFreeTrial: isFreeTrial)
     }
 
     /// StoreKit reports `transaction` (`Transaction.updates`).
@@ -73,14 +77,16 @@ final class FakeAppStore: AppStoreSubscriptions, @unchecked Sendable {
     }
 
     func purchase(id: String, accountToken: UUID) async throws(AppStoreFailure) -> AppStorePurchaseResult {
-        let given = lock.withLock { () -> Result<AppStorePurchaseResult, AppStoreFailure>? in
+        let (given, isFreeTrial) = lock.withLock { () -> (Result<AppStorePurchaseResult, AppStoreFailure>?, Bool) in
             _calls += 1
             _tokens.append(accountToken)
-            return _purchase
+            return (_purchase, _product?.freeTrial != nil)
         }
         if let given { return try given.get() }
         let bought = transaction(token: accountToken, purchased: SyncServicePurchasesTests.t0,
-                                 expires: SyncServicePurchasesTests.t0.addingTimeInterval(30 * 86_400))
+                                 expires: SyncServicePurchasesTests.t0.addingTimeInterval(30 * 86_400), isFreeTrial: isFreeTrial)
+        // The trial is used now, so the App Store stops offering it.
+        lock.withLock { _product?.freeTrial = nil }
         entitlement = AppStoreEntitlement(transaction: bought, willAutoRenew: true)
         return .purchased(bought)
     }
@@ -125,6 +131,17 @@ final class FakeSubscriptionServer: @unchecked Sendable {
     private var _status: Int?
     private var _posts: [String] = []
     private var _gets = 0
+    private var _served = SyncServicePurchasesTests.t0.addingTimeInterval(30 * 86_400)
+
+    /// The server knows the reader has paid until `end`, and answers the
+    /// next purchase with that end.
+    func served(until end: Date) {
+        lock.withLock {
+            _served = end
+            _active = true
+            _expiresAt = end
+        }
+    }
 
     var required: Bool {
         get { lock.withLock { _required } }
@@ -185,7 +202,7 @@ final class FakeSubscriptionServer: @unchecked Sendable {
                     _active = false
                 } else {
                     _active = true
-                    _expiresAt = SyncServicePurchasesTests.t0.addingTimeInterval(30 * 86_400)
+                    _expiresAt = _served
                 }
                 return try body()
             default:
@@ -279,6 +296,22 @@ final class HeldSleeps: @unchecked Sendable {
         #expect(await rig.panel() == nil)
     }
 
+    /// Before signing in, Settings names the price; a sign-out forgets the
+    /// rest but not that.
+    @Test func thePriceIsReadBeforeSigningIn() async {
+        let rig = Rig()
+        rig.store.product = FakeAppStore.trialProduct
+        rig.sessions.set(nil)
+        await rig.purchases.refresh()
+        #expect(SubscriptionPanel.cost(await rig.purchases.status) == nil)
+        await rig.purchases.readOffer()
+        #expect(SubscriptionPanel.cost(await rig.purchases.status) == "First month free, then $3 a month")
+        #expect(await rig.panel() == nil)
+        await rig.purchases.refresh()
+        #expect(SubscriptionPanel.cost(await rig.purchases.status) == "First month free, then $3 a month")
+        #expect(rig.server.gets == 0)
+    }
+
     @Test func aServerThatServesEveryReaderShowsNoPriceAndAsksTheAppStoreNothing() async {
         let rig = Rig()
         rig.server.required = false
@@ -291,10 +324,8 @@ final class HeldSleeps: @unchecked Sendable {
         let rig = Rig()
         await rig.purchases.refresh()
         let panel = try #require(await rig.panel())
-        #expect(panel.lines == [SubscriptionPanel.required])
-        #expect(panel.offer == SubscriptionPanel.Offer(title: "Influx Cloud",
-                                                       terms: "$2.99 for 1 month. It renews automatically until you cancel it.",
-                                                       buys: SubscriptionPanel.buys))
+        #expect(panel.lines.isEmpty)
+        #expect(panel.offer == SubscriptionPanel.Offer(title: "Influx Premium", terms: "$3 a month. Renews monthly until you cancel."))
         #expect(panel.actions == [.subscribe, .restore])
         // Without both links there is no Subscribe.
         #expect(await rig.panel(links: false)?.actions == [.restore])
@@ -306,6 +337,7 @@ final class HeldSleeps: @unchecked Sendable {
         await rig.purchases.refresh()
         let panel = try #require(await rig.panel())
         #expect(panel.lines == [SubscriptionPanel.ended(on: "the day")])
+        #expect(panel.lines == ["Your subscription ended the day. Influx still syncs through iCloud."])
         #expect(panel.offer != nil)
         #expect(panel.actions == [.subscribeAgain, .restore])
     }
@@ -317,10 +349,16 @@ final class HeldSleeps: @unchecked Sendable {
         let held = rig.store.transaction(token: FakeSubscriptionServer.token, purchased: Self.t0.addingTimeInterval(-86_400), expires: Self.t0)
         rig.store.entitlement = AppStoreEntitlement(transaction: held, willAutoRenew: false)
         await rig.purchases.refresh()
-        #expect(await rig.panel() == SubscriptionPanel(lines: ["You subscribe to Influx Cloud until the day. It doesn’t renew."], actions: [.manage]))
+        #expect(await rig.panel() == SubscriptionPanel(lines: ["Your subscription ends the day. It won’t renew."], actions: [.manage]))
         // The server already knows this period: nothing is handed over.
         #expect(rig.server.posts.isEmpty)
-        #expect(SubscriptionPanel.active(until: "the day", renews: true) == "You subscribe to Influx Cloud until the day. It renews automatically.")
+        rig.store.entitlement?.willAutoRenew = true
+        await rig.purchases.refresh()
+        #expect(await rig.panel()?.lines == ["$3 a month. Renews the day."])
+        // The App Store not reached: no price, but still the date.
+        rig.store.product = nil
+        await rig.purchases.refresh()
+        #expect(await rig.panel() == SubscriptionPanel(lines: ["Renews the day."], actions: [.manage]))
     }
 
     @Test func aServerNotReachedSaysSoAndOffersToTryAgain() async {
@@ -346,6 +384,93 @@ final class HeldSleeps: @unchecked Sendable {
         #expect(rig.store.tokens.isEmpty)
     }
 
+    // MARK: The free trial
+
+    @Test func anAccountThatHasntHadTheTrialIsOfferedIt() async throws {
+        let rig = Rig()
+        rig.store.product = FakeAppStore.trialProduct
+        await rig.purchases.refresh()
+        let panel = try #require(await rig.panel())
+        #expect(panel.offer?.terms == "First month free, then $3 a month. Renews monthly until you cancel.")
+        #expect(panel.actions == [.startTrial, .restore])
+        #expect(await rig.panel(links: false)?.actions == [.restore])
+    }
+
+    /// Trial, first paid month, cancel, expiry, and restore after paying
+    /// again on another device: what the reader reads at each step.
+    @Test func theTrialTurnsIntoAPaidMonthThenEnds() async throws {
+        let rig = Rig()
+        let month: TimeInterval = 30 * 86_400
+        let trialEnds = Self.t0.addingTimeInterval(month), paidEnds = Self.t0.addingTimeInterval(2 * month)
+        func text(_ date: Date) -> String { "\(Int(date.timeIntervalSince1970))" }
+        rig.store.product = FakeAppStore.trialProduct
+        await rig.purchases.start()
+
+        #expect(await rig.purchases.subscribe() == .served)
+        await rig.purchases.refresh()
+        #expect(await rig.panel() == SubscriptionPanel(lines: ["Free until \(text(trialEnds)). Then $3 a month."], actions: [.manage]))
+
+        // Cancelled during the trial: it runs to its end, and costs nothing.
+        rig.store.entitlement?.willAutoRenew = false
+        await rig.purchases.refresh()
+        #expect(await rig.panel()?.lines == ["Free until \(text(trialEnds)). It won’t renew."])
+        rig.store.entitlement?.willAutoRenew = true
+
+        // The first paid month. The server hears of it before this device's
+        // entitlement moves on, and the trial's words stop at once.
+        let paid = rig.store.transaction(token: FakeSubscriptionServer.token, purchased: trialEnds, expires: paidEnds, original: 1)
+        rig.server.served(until: paidEnds)
+        await rig.purchases.refresh()
+        #expect(await rig.panel()?.lines == ["$3 a month. Renews \(text(paidEnds))."])
+        rig.store.entitlement = AppStoreEntitlement(transaction: paid, willAutoRenew: true)
+        rig.store.report(paid)
+        await Self.eventually { rig.store.finished.contains(paid.id) }
+        await rig.purchases.refresh()
+        #expect(await rig.panel()?.lines == ["$3 a month. Renews \(text(paidEnds))."])
+
+        // Cancelled, then over: the offer is the price alone.
+        rig.store.entitlement?.willAutoRenew = false
+        await rig.purchases.refresh()
+        #expect(await rig.panel()?.lines == ["Your subscription ends \(text(paidEnds)). It won’t renew."])
+        rig.store.entitlement = nil
+        rig.server.active = false
+        await rig.purchases.refresh()
+        let ended = try #require(await rig.panel())
+        #expect(ended.lines == ["Your subscription ended \(text(paidEnds)). Influx still syncs through iCloud."])
+        #expect(ended.offer?.terms == "$3 a month. Renews monthly until you cancel.")
+        #expect(ended.actions == [.subscribeAgain, .restore])
+
+        // Paid again elsewhere, and restored here.
+        let again = rig.store.transaction(token: FakeSubscriptionServer.token, purchased: paidEnds, expires: paidEnds.addingTimeInterval(month), original: 1)
+        rig.store.restore(failing: nil, gives: AppStoreEntitlement(transaction: again, willAutoRenew: true))
+        rig.server.served(until: paidEnds.addingTimeInterval(month))
+        rig.server.active = false
+        await rig.purchases.restore()
+        #expect(rig.server.posts.last == again.signedTransaction)
+        #expect(await rig.panel() == SubscriptionPanel(lines: ["$3 a month. Renews \(text(paidEnds.addingTimeInterval(month)))."], actions: [.manage]))
+        await rig.purchases.stop()
+    }
+
+    /// The offer is read again each time, so a trial used on another
+    /// device isn't offered here.
+    @Test func aTrialUsedElsewhereIsNoLongerOffered() async throws {
+        let rig = Rig()
+        rig.store.product = FakeAppStore.trialProduct
+        await rig.purchases.refresh()
+        #expect(await rig.panel()?.actions == [.startTrial, .restore])
+        rig.store.product = FakeAppStore.product
+        await rig.purchases.refresh()
+        #expect(await rig.panel()?.actions == [.subscribe, .restore])
+    }
+
+    @Test func otherPeriodsReadAsSentences() {
+        func terms(_ period: SubscriptionPeriod, trial: SubscriptionPeriod?) -> String {
+            SubscriptionPanel.terms(SubscriptionProduct(id: "x", displayName: "x", displayPrice: "$10", period: period, freeTrial: trial))
+        }
+        #expect(terms(SubscriptionPeriod(1, .year), trial: SubscriptionPeriod(2, .week)) == "First 2 weeks free, then $10 a year. Renews yearly until you cancel.")
+        #expect(terms(SubscriptionPeriod(3, .month), trial: nil) == "$10 every 3 months. Renews automatically until you cancel.")
+    }
+
     // MARK: Subscribing
 
     @Test func aPurchaseCarriesTheReadersTokenAndGoesToTheServer() async throws {
@@ -361,7 +486,7 @@ final class HeldSleeps: @unchecked Sendable {
         let panel = try #require(await rig.panel())
         #expect(panel.actions == [.manage])
         // What was just bought renews, before StoreKit's entitlements say so.
-        #expect(panel.lines.first?.hasSuffix(" It renews automatically.") == true)
+        #expect(panel.lines.first?.hasPrefix("$3 a month. Renews ") == true)
         // Subscribe turns the feeds on itself; only an approval counts here.
         #expect(await rig.purchases.status.approvedAndServed == 0)
     }
@@ -564,7 +689,7 @@ final class HeldSleeps: @unchecked Sendable {
         await rig.purchases.refresh()
         rig.store.restore(failing: nil)
         await rig.purchases.restore()
-        #expect(await rig.panel()?.lines.last == "The App Store has no Influx Cloud subscription for this Apple Account.")
+        #expect(await rig.panel()?.lines.last == "No Influx Premium subscription found for this Apple Account.")
 
         let held = rig.store.transaction(token: FakeSubscriptionServer.token, purchased: Self.t0, expires: Self.t0.addingTimeInterval(86_400))
         rig.store.restore(failing: nil, gives: AppStoreEntitlement(transaction: held, willAutoRenew: true))

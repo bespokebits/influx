@@ -151,7 +151,7 @@ enum SignInNotices {
             #endif
             for message in messages {
                 let content = UNMutableNotificationContent()
-                content.title = "Influx needs you to sign in again"
+                content.title = "Sign in again to keep your posts coming"
                 content.body = message.body + " Open Influx and choose Sign in again."
                 content.sound = .default
                 try? await center.add(UNNotificationRequest(identifier: "sign-in:\(message.id)", content: content, trigger: nil))

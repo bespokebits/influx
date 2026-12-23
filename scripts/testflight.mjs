@@ -86,12 +86,14 @@ const PUBLIC_GROUP = "Public Beta";
 const FEEDBACK_EMAIL = "influx-feedback@bespokebits.dev";
 const PRIVACY_URL = "https://influx.bespokebits.dev/privacy";
 const DESCRIPTION =
-  "Influx reads your RSS feeds and your Bluesky and Mastodon timelines together, oldest first, " +
-  "so you catch up from where you left off. Your sources and your place sync through iCloud, " +
-  "and the timeline is built to scroll smoothly through thousands of posts.";
+  "The feed you can finish. Bluesky, Mastodon and RSS in one timeline, oldest first. " +
+  "Read to the end and you’re caught up.\n\n" +
+  "Add a Bluesky or Mastodon account or an RSS feed, and read down from the top. Your place syncs through iCloud. " +
+  "Please tell us about anything that shows up twice, goes missing or moves your place.";
 // For Beta App Review only.
 const REVIEW_NOTES =
-  "No sign-in is needed. On iPhone, open Sources and choose Add Feed…; on the Mac, choose File > Add Feed…. " +
+  "No sign-in is needed. On the first screen, choose Add an RSS feed; later, on iPhone open Settings and choose Add Feed, " +
+  "and on the Mac choose File > Add Feed…. " +
   "Any RSS feed address works, " +
   "for example https://www.apple.com/newsroom/rss-feed.rss. Bluesky and Mastodon timelines need an " +
   "account of the reviewer's own on those services; Influx has no account of its own.";

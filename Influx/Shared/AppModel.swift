@@ -20,6 +20,9 @@ enum AppSettings {
     /// before the newest (`-InfluxSampleAhead 40`), so the Desk's sidebar and
     /// header have counts ahead to show. 0, the default, leaves no place.
     static var sampleAhead: Int { UserDefaults.standard.integer(forKey: "InfluxSampleAhead") }
+    /// With the sample timeline, start with nothing followed
+    /// (`-InfluxSampleEmpty YES`), as a new reader does.
+    static var sampleEmpty: Bool { UserDefaults.standard.bool(forKey: "InfluxSampleEmpty") }
     /// Show the hitch counter over the timeline.
     static var showScrollDiagnostics: Bool { UserDefaults.standard.bool(forKey: "InfluxShowScrollDiagnostics") }
     /// Run on a separate on-disk store filled with the sample timeline, so
@@ -339,6 +342,7 @@ final class AppModel {
             guard let last = try? await store.rows().last else { return }
             _ = try? await store.insert(SeedFeed.newer(count: 20, after: last.sortDate, batch: thisBatch))
         }
+        if AppSettings.sampleEmpty { return model }
         Task {
             try? await SeedFeed.load(into: store, count: count)
             guard ahead > 0, let rows = try? await store.rows(), rows.count > ahead else { return }

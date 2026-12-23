@@ -20,7 +20,7 @@
       "localizations" : [
 
       ],
-      "name" : "Influx Cloud",
+      "name" : "Influx Premium",
       "subscriptions" : [
         {
           "adHocOffers" : [
@@ -29,21 +29,25 @@
           "codeOffers" : [
 
           ],
-          "displayPrice" : "2.99",
+          "displayPrice" : "3.00",
           "familyShareable" : false,
           "groupNumber" : 1,
           "internalID" : "6400000001",
-          "introductoryOffer" : null,
+          "introductoryOffer" : {
+            "internalID" : "6400000002",
+            "paymentMode" : "free",
+            "subscriptionPeriod" : "P1M"
+          },
           "localizations" : [
             {
-              "description" : "Your feeds, fetched once for all your devices.",
-              "displayName" : "Influx Cloud Test",
+              "description" : "Faster sync between your devices",
+              "displayName" : "Influx Premium Test",
               "locale" : "en_US"
             }
           ],
           "productID" : "com.example.influx.sync.monthly",
           "recurringSubscriptionPeriod" : "P1M",
-          "referenceName" : "Influx Cloud Test Monthly",
+          "referenceName" : "Influx Premium Test Monthly",
           "subscriptionGroupID" : "21000001",
           "type" : "RecurringSubscription",
           "winbackOffers" : [

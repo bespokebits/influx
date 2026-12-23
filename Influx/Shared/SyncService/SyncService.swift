@@ -474,14 +474,34 @@ final class SyncService {
     /// What the section says of the subscription, or nil for nothing.
     var subscriptionPanel: SubscriptionPanel? {
         guard selling != nil, isSignedIn == true else { return nil }
-        return SubscriptionPanel.make(subscription, links: hasSubscriptionLinks, device: Self.device) {
-            $0.formatted(date: .long, time: .omitted)
-        }
+        return SubscriptionPanel.make(subscription, links: hasSubscriptionLinks, device: Self.device) { Self.day($0) }
     }
 
-    /// The section came on screen: reads the subscription again.
+    /// A subscription's date: "January 22", with the year when it is more
+    /// than six months away.
+    static func day(_ date: Date, from now: Date = Date()) -> String {
+        let style = Date.FormatStyle.dateTime.month(.wide).day()
+        return date.formatted(abs(date.timeIntervalSince(now)) > 183 * 86_400 ? style.year() : style)
+    }
+
+    /// The free trial and price, for someone not signed in yet, once the
+    /// App Store has answered.
+    var priceBeforeSigningIn: String? {
+        selling != nil && isSignedIn == false ? SubscriptionPanel.cost(subscription) : nil
+    }
+
+    /// Whether the server carries this reader's place now: signed in, and
+    /// subscribed where that is required. Not heard yet counts as carried,
+    /// so the words don't change back and forth while the section opens.
+    var servesReader: Bool {
+        isSignedIn == true && subscription.subscription?.serves != false
+    }
+
+    /// The section came on screen: reads the subscription again, or the
+    /// price for someone not signed in.
     func readSubscription() async {
         await purchases?.refresh()
+        if isSignedIn == false { await purchases?.readOffer() }
     }
 
     /// Subscribe: buys the subscription with the reader's token and hands
@@ -532,9 +552,9 @@ final class SyncService {
     static let device = SammyInbox.device
     static let signInFirst = "Sign in on this \(device) first."
     static let couldNotSwitch = "Influx couldn’t change the setting. Try again."
-    static let signedOutOffline = "Signed out on this \(device). Influx Cloud couldn’t be reached, so it ends the session itself after 180 days unused."
-    static let deleted = "Your Influx Cloud data is deleted, and every device is signed out."
-    static let deletedWithoutApple = "Your Influx Cloud data is deleted, and every device is signed out. Influx stays in the Sign in with Apple list of your Apple Account until you remove it there."
+    static let signedOutOffline = "Signed out on this \(device). Influx Premium couldn’t be reached, so it ends the session itself after 180 days unused."
+    static let deleted = "Your Influx Premium data is deleted, and every device is signed out."
+    static let deletedWithoutApple = "Your Influx Premium data is deleted, and every device is signed out. Influx stays in the Sign in with Apple list of your Apple Account until you remove it there."
 
     static func signInMessage(for error: SyncServiceSignInError) -> String? {
         switch error {
@@ -550,8 +570,8 @@ final class SyncService {
         case .cancelled: "Nothing was deleted."
         case .appleFailed, .notKept: "Nothing was deleted. Try again."
         case .server(.refused(status: 401, _)):
-            "Influx Cloud didn’t accept that Apple Account, so nothing was deleted. Use the Apple Account you signed in with."
-        case .server(.signedOut): "This \(device) isn’t signed in to Influx Cloud any more. Sign in, then delete."
+            "Influx Premium didn’t accept that Apple Account, so nothing was deleted. Use the Apple Account you signed in with."
+        case .server(.signedOut): "This \(device) isn’t signed in to Influx Premium any more. Sign in, then delete."
         case .server(let error): (serverMessage(for: error, doing: "delete your data") ?? "") + " Nothing was deleted."
         }
     }
@@ -559,15 +579,15 @@ final class SyncService {
     private static func serverMessage(for error: SyncServiceError, doing action: String) -> String? {
         switch error {
         case .offline:
-            return "Couldn’t reach Influx Cloud. Check your connection and try again."
+            return "Couldn’t reach Influx Premium. Check your connection and try again."
         case .retryLater(let date?):
-            return "Influx Cloud can’t \(action) right now. Try again after \(date.formatted(date: .omitted, time: .shortened))."
+            return "Influx Premium can’t \(action) right now. Try again after \(date.formatted(date: .omitted, time: .shortened))."
         case .retryLater(nil):
-            return "Influx Cloud can’t \(action) right now. Try again in a few minutes."
+            return "Influx Premium can’t \(action) right now. Try again in a few minutes."
         case .signedOut:
-            return "Influx Cloud didn’t accept that sign-in. Try again."
+            return "Influx Premium didn’t accept that sign-in. Try again."
         case .refused, .serverError, .badResponse:
-            return "Influx Cloud couldn’t \(action). Try again later."
+            return "Influx Premium couldn’t \(action). Try again later."
         }
     }
 }

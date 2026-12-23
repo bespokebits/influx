@@ -42,18 +42,40 @@ import InfluxKit
         #expect(!rig.server.requests.contains { $0.hasSuffix(SyncServiceContract.Path.subscription) })
     }
 
+    /// The price shows before signing in; what carries the place changes
+    /// only once the server serves the reader.
+    @Test func thePriceShowsBeforeSigningInAndTheCarrierFollowsTheSubscription() async throws {
+        let (service, _) = try await Self.service(.required)
+        #expect(!service.servesReader)
+        #expect(service.priceBeforeSigningIn == nil)
+        await service.subscribe()
+        try await SyncServiceTests.eventually { service.servesReader }
+        await service.signOut()
+        await service.readSubscription()
+        try await SyncServiceTests.eventually { service.priceBeforeSigningIn == "$3 a month" }
+        #expect(!service.servesReader)
+    }
+
     @Test func subscribingTurnsTheFeedsOnAndReadsThem() async throws {
         let (service, server) = try await Self.service(.required)
         final class Count { var value = 0 }
         let servedAgain = Count()
         service.servedAgain = { servedAgain.value += 1 }
-        #expect(service.subscriptionPanel?.actions == [.subscribe, .restore])
-        #expect(service.subscriptionPanel?.offer?.terms == "$2.99 for 1 month. It renews automatically until you cancel it.")
+        #expect(service.subscriptionPanel?.actions == [.startTrial, .restore])
+        #expect(service.subscriptionPanel?.offer?.terms == "First month free, then $3 a month. Renews monthly until you cancel.")
         await service.subscribe()
         #expect(server.purchases.count == 1)
         #expect(service.isOn)
         try await SyncServiceTests.eventually { service.subscriptionPanel?.actions == [.manage] }
         try await SyncServiceTests.eventually { servedAgain.value == 1 }
+        #expect(service.subscriptionPanel?.lines.first?.hasPrefix("Free until ") == true)
+        #expect(service.subscriptionPanel?.lines.first?.hasSuffix(" Then $3 a month.") == true)
+    }
+
+    @Test func aSubscriptionsDateNamesTheYearOnlyWhenItIsFarOff() {
+        let now = Date(timeIntervalSince1970: 1_798_050_000)
+        #expect(!SyncService.day(now.addingTimeInterval(30 * 86_400), from: now).contains("20"))
+        #expect(SyncService.day(now.addingTimeInterval(-300 * 86_400), from: now).contains("2026"))
     }
 
     /// A place saved while the server refused the reader goes up once the
@@ -94,9 +116,9 @@ import InfluxKit
     }
 
     @Test func aLapsedReaderRestores() async throws {
-        let (service, server) = try await Self.service(.lapsed, store: StubAppStore(purchase: nil, restorable: true))
+        let (service, server) = try await Self.service(.lapsed, store: StubAppStore(purchase: nil, restorable: true, trialUsed: true))
         #expect(service.subscriptionPanel?.actions == [.subscribeAgain, .restore])
-        #expect(service.subscriptionPanel?.lines.first?.hasPrefix("Your Influx Cloud subscription ended on ") == true)
+        #expect(service.subscriptionPanel?.lines.first?.hasPrefix("Your subscription ended ") == true)
         await service.restorePurchases()
         #expect(server.purchases.count == 1)
         try await SyncServiceTests.eventually { service.subscriptionPanel?.actions == [.manage] }

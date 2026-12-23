@@ -11,7 +11,10 @@ struct StoreKitSubscriptions: AppStoreSubscriptions {
     func product(id: String) async throws(AppStoreFailure) -> SubscriptionProduct? {
         let response = await PurchasesFramework.call(.init(operation: .product, productID: id))
         try Self.check(response)
-        return response.product.map { SubscriptionProduct(id: $0.id, displayName: $0.displayName, displayPrice: $0.displayPrice, period: $0.period) }
+        // A product that isn't a subscription is not one Influx can sell.
+        guard let product = response.product, let period = product.period.flatMap(Self.period) else { return nil }
+        return SubscriptionProduct(id: product.id, displayName: product.displayName, displayPrice: product.displayPrice,
+                                   period: period, freeTrial: product.freeTrial.flatMap(Self.period))
     }
 
     func purchase(id: String, accountToken: UUID) async throws(AppStoreFailure) -> AppStorePurchaseResult {
@@ -72,10 +75,15 @@ struct StoreKitSubscriptions: AppStoreSubscriptions {
         }
     }
 
+    private static func period(_ wire: PurchaseWire.Period) -> SubscriptionPeriod? {
+        SubscriptionPeriod.Unit(rawValue: wire.unit).map { SubscriptionPeriod(wire.count, $0) }
+    }
+
     static func transaction(_ wire: PurchaseWire.Transaction) -> AppStoreTransaction {
         AppStoreTransaction(id: wire.id, originalID: wire.originalID, productID: wire.productID,
                             signedTransaction: wire.signedTransaction, appAccountToken: wire.appAccountToken,
-                            purchasedAt: wire.purchasedAt, expiresAt: wire.expiresAt, revokedAt: wire.revokedAt)
+                            purchasedAt: wire.purchasedAt, expiresAt: wire.expiresAt, revokedAt: wire.revokedAt,
+                            isFreeTrial: wire.isFreeTrial)
     }
 }
 

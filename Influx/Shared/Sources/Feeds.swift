@@ -238,9 +238,9 @@ extension SourceProblem {
         switch self {
         case .offline: "Can't reach it right now"
         case .signedOut: "Needs signing in again"
-        case .rateLimited: "Paused for a while by the service"
+        case .rateLimited: "The service asked Influx to slow down. It will try again soon."
         case .notFound: "This feed has gone"
-        case .badResponse: "Sent something Influx can't read"
+        case .badResponse: "This feed sent something Influx can’t read"
         }
     }
 }

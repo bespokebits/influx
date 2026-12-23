@@ -58,7 +58,8 @@ enum SyncServiceStub {
     static var selling: SyncService.Selling {
         let defaults = UserDefaults.standard
         let store = StubAppStore(purchase: defaults.string(forKey: "InfluxSyncServiceStubPurchase"),
-                                 restorable: defaults.bool(forKey: "InfluxSyncServiceStubRestorable"))
+                                 restorable: defaults.bool(forKey: "InfluxSyncServiceStubRestorable"),
+                                 trialUsed: subscription == .lapsed)
         return SyncService.Selling(productID: StubAppStore.productID, store: store,
                                    terms: URL(string: "https://example.com/terms"), privacy: URL(string: "https://example.com/privacy"),
                                    manage: { _ in })
@@ -75,27 +76,34 @@ final class StubAppStore: AppStoreSubscriptions, @unchecked Sendable {
     private let lock = NSLock()
     private let purchaseEnds: String?
     private var restorable: Bool
+    /// Whether this account has had the free trial: then it pays at once.
+    private var trialUsed: Bool
     private var held: AppStoreEntitlement?
     private var next: UInt64 = 1
 
-    init(purchase: String?, restorable: Bool) {
+    init(purchase: String?, restorable: Bool, trialUsed: Bool = false) {
         purchaseEnds = purchase
         self.restorable = restorable
+        self.trialUsed = trialUsed
     }
 
     private func transaction(token: UUID) -> AppStoreTransaction {
-        let id = lock.withLock { () -> UInt64 in
-            defer { next += 1 }
-            return next
+        let (id, isTrial) = lock.withLock { () -> (UInt64, Bool) in
+            defer {
+                next += 1
+                trialUsed = true
+            }
+            return (next, !trialUsed)
         }
         let now = Date()
         return AppStoreTransaction(id: id, originalID: 1, productID: Self.productID,
                                    signedTransaction: "stub.\(token.uuidString.lowercased()).\(id)", appAccountToken: token,
-                                   purchasedAt: now, expiresAt: now.addingTimeInterval(30 * 86_400))
+                                   purchasedAt: now, expiresAt: now.addingTimeInterval(30 * 86_400), isFreeTrial: isTrial)
     }
 
     func product(id: String) async throws(AppStoreFailure) -> SubscriptionProduct? {
-        SubscriptionProduct(id: Self.productID, displayName: "Influx Cloud", displayPrice: "$2.99", period: "1 month")
+        SubscriptionProduct(id: Self.productID, displayName: "Influx Premium", displayPrice: "$3", period: SubscriptionPeriod(1, .month),
+                            freeTrial: lock.withLock { trialUsed } ? nil : SubscriptionPeriod(1, .month))
     }
 
     func purchase(id: String, accountToken: UUID) async throws(AppStoreFailure) -> AppStorePurchaseResult {
@@ -204,7 +212,7 @@ final class StubSyncServer: HTTPClient, @unchecked Sendable {
         let at = now.addingTimeInterval(-60)
         let item = Item(sourceID: SyncServiceStub.feed, remoteID: "https://example.com/served", kind: .article,
                         mergeKey: "https://example.com/served", authorName: "Example", authorHandle: "example.com",
-                        title: "Served by Influx Cloud", body: "An article Influx Cloud served.", url: "https://example.com/served",
+                        title: "Served by Influx Premium", body: "An article Influx Premium served.", url: "https://example.com/served",
                         publishedAt: at, fetchedAt: at)
         return Served(item: item, feed: SyncServiceStub.feed, arrivedAt: at)
     }

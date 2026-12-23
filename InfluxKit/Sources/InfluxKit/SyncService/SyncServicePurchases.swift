@@ -10,23 +10,59 @@ import Synchronization
 
 // MARK: - The App Store, as Influx Sync needs it
 
+/// A stretch of time as the App Store counts it: how long a subscription
+/// runs before it renews, or how long its free trial lasts.
+public struct SubscriptionPeriod: Codable, Sendable, Hashable {
+    public enum Unit: String, Codable, Sendable, Hashable {
+        case day, week, month, year
+    }
+
+    public var count: Int
+    public var unit: Unit
+
+    public init(_ count: Int, _ unit: Unit) {
+        self.count = count
+        self.unit = unit
+    }
+
+    /// "a month", "every 3 months": after a price.
+    var each: String { count == 1 ? "a \(unit.rawValue)" : "every \(count) \(unit.rawValue)s" }
+    /// "First month", "First 2 weeks": before "free".
+    var first: String { count == 1 ? "First \(unit.rawValue)" : "First \(count) \(unit.rawValue)s" }
+    /// "monthly", or "automatically" when one word doesn't say it.
+    var renews: String {
+        guard count == 1 else { return "automatically" }
+        return switch unit {
+        case .day: "daily"
+        case .week: "weekly"
+        case .month: "monthly"
+        case .year: "yearly"
+        }
+    }
+}
+
 /// The subscription product, as the App Store describes it. Nothing here is
-/// written into the app: the name, the price and the period are StoreKit's.
+/// written into the app: the name, the price, the period and the free trial
+/// are StoreKit's.
 public struct SubscriptionProduct: Codable, Sendable, Hashable {
     public var id: String
     /// StoreKit's `displayName`.
     public var displayName: String
-    /// StoreKit's `displayPrice`, in the reader's storefront's currency.
+    /// The price in the reader's storefront's currency, without the
+    /// decimals when it is a whole number: "$3", "$2.99".
     public var displayPrice: String
-    /// The subscription period, as StoreKit formats it for the storefront
-    /// (`subscriptionPeriodFormatStyle`): "1 month", "one year".
-    public var period: String
+    /// How long each paid period runs.
+    public var period: SubscriptionPeriod
+    /// The free trial this Apple Account can still start, or nil: the
+    /// product has none, or the account has used it.
+    public var freeTrial: SubscriptionPeriod?
 
-    public init(id: String, displayName: String, displayPrice: String, period: String) {
+    public init(id: String, displayName: String, displayPrice: String, period: SubscriptionPeriod, freeTrial: SubscriptionPeriod? = nil) {
         self.id = id
         self.displayName = displayName
         self.displayPrice = displayPrice
         self.period = period
+        self.freeTrial = freeTrial
     }
 }
 
@@ -44,9 +80,11 @@ public struct AppStoreTransaction: Codable, Sendable, Hashable {
     public var expiresAt: Date?
     /// When the App Store refunded or revoked it.
     public var revokedAt: Date?
+    /// Whether this period is the free trial.
+    public var isFreeTrial: Bool
 
     public init(id: UInt64, originalID: UInt64, productID: String, signedTransaction: String, appAccountToken: UUID?,
-                purchasedAt: Date, expiresAt: Date?, revokedAt: Date? = nil) {
+                purchasedAt: Date, expiresAt: Date?, revokedAt: Date? = nil, isFreeTrial: Bool = false) {
         self.id = id
         self.originalID = originalID
         self.productID = productID
@@ -55,6 +93,7 @@ public struct AppStoreTransaction: Codable, Sendable, Hashable {
         self.purchasedAt = purchasedAt
         self.expiresAt = expiresAt
         self.revokedAt = revokedAt
+        self.isFreeTrial = isFreeTrial
     }
 
     /// Whether this transaction is newer than `other`: a later purchase (a
@@ -350,9 +389,10 @@ public actor SyncServicePurchases {
     /// to be handed over goes first. With no session it forgets everything.
     public func refresh() async {
         guard await sessions.session() != nil else {
-            let waitingNow = status.handOverWaiting
+            let waitingNow = status.handOverWaiting, product = status.product
             status = SyncSubscriptionStatus()
             status.handOverWaiting = waitingNow
+            status.product = product
             publish()
             return
         }
@@ -374,9 +414,9 @@ public actor SyncServicePurchases {
         noteApproval(answer)
         publish()
         guard answer.required else { return }
-        if case .loaded = status.product {} else if !answer.active {
-            await loadProduct()
-        }
+        // Read again each time: the account's right to the free trial ends
+        // once it is used, here or on another device, and a price can change.
+        await loadProduct()
         let entitlement = await store.entitlement(id: productID)
         status.entitlement = entitlement
         // A request sent for approval, here or before the app last quit,
@@ -389,6 +429,13 @@ public actor SyncServicePurchases {
         if let entitlement, shouldHandOver(entitlement.transaction, given: answer) {
             await handOver(entitlement.transaction)
         }
+    }
+
+    /// Reads the product for someone who isn't signed in, so Settings can
+    /// name the price before they are. Asked only when that is on screen.
+    public func readOffer() async {
+        guard await sessions.session() == nil else { return }
+        await loadProduct()
     }
 
     private func loadProduct() async {
@@ -606,17 +653,16 @@ public actor SyncServicePurchases {
 /// so every state's words are tested on Linux.
 public struct SubscriptionPanel: Sendable, Hashable {
     public enum Action: String, Sendable, Hashable, CaseIterable {
-        case subscribe, subscribeAgain, restore, manage, tryAgain
+        case startTrial, subscribe, subscribeAgain, restore, manage, tryAgain
     }
 
-    /// What a subscription buys and costs, shown before Subscribe.
+    /// What a subscription costs, shown before Subscribe. What it buys is
+    /// said above it, at the top of the section.
     public struct Offer: Sendable, Hashable {
         /// The product's name, as the App Store gives it.
         public var title: String
-        /// The price and period, as the App Store gives them.
+        /// The free trial, the price and how often it renews.
         public var terms: String
-        /// What it buys, in two plain sentences.
-        public var buys: String
     }
 
     public var lines: [String]
@@ -628,8 +674,6 @@ public struct SubscriptionPanel: Sendable, Hashable {
         self.offer = offer
         self.actions = actions
     }
-
-    public static let buys = "Influx Cloud fetches your feeds on its server and gives all your devices the same list, in the same order. Without it, each device fetches its feeds itself."
 
     /// The panel for `status`, or nil when there is nothing to show: this
     /// device isn't signed in or hasn't heard yet, or the server serves
@@ -648,14 +692,28 @@ public struct SubscriptionPanel: Sendable, Hashable {
         case .answered(let answer):
             guard answer.required else { return nil }
             if answer.active {
-                panel = SubscriptionPanel(lines: [active(until: answer.expiresAt.map(date),
-                                                         renews: status.entitlement?.willAutoRenew)], actions: [.manage])
+                panel = SubscriptionPanel(lines: [active(answer, status, date: date)], actions: [.manage])
             } else {
                 panel = inactive(answer, status, links: links, device: device, date: date)
             }
         }
         if let notice = status.notice { panel.lines.append(text(for: notice, device: device)) }
         return panel
+    }
+
+    /// What an active reader reads: until when, what comes after, and the
+    /// price when the App Store gave it.
+    private static func active(_ answer: SyncSubscription, _ status: SyncSubscriptionStatus, date: (Date) -> String) -> String {
+        let price = if case .loaded(let product) = status.product { Self.price(product) } else { String?.none }
+        let renews = status.entitlement?.willAutoRenew
+        if let transaction = status.entitlement?.transaction, transaction.isFreeTrial, let ends = transaction.expiresAt,
+           // Once the server knows a later end, the trial has turned into a
+           // paid period this device hasn't seen yet. A minute allows for
+           // the two clocks' rounding.
+           answer.expiresAt.map({ $0 <= ends.addingTimeInterval(60) }) ?? true {
+            return trial(until: date(ends), renews: renews, price: price)
+        }
+        return paid(until: answer.expiresAt.map(date), renews: renews, price: price)
     }
 
     private static func inactive(_ answer: SyncSubscription, _ status: SyncSubscriptionStatus, links: Bool,
@@ -684,40 +742,60 @@ public struct SubscriptionPanel: Sendable, Hashable {
         case .unavailable:
             return SubscriptionPanel(lines: [ended, unavailable], actions: [.restore])
         case .loaded(let product):
-            let offer = Offer(title: product.displayName,
-                              terms: "\(product.displayPrice) for \(product.period). It renews automatically until you cancel it.",
-                              buys: buys)
-            let buy: [Action] = links ? [answer.expiresAt == nil ? .subscribe : .subscribeAgain] : []
-            return SubscriptionPanel(lines: [ended], offer: offer, actions: buy + [.restore])
+            let subscribe: Action = answer.expiresAt == nil ? .subscribe : .subscribeAgain
+            let buy: [Action] = links ? [product.freeTrial == nil ? subscribe : .startTrial] : []
+            // Someone who never subscribed reads the offer alone.
+            return SubscriptionPanel(lines: answer.expiresAt == nil ? [] : [ended],
+                                     offer: Offer(title: product.displayName, terms: terms(product)), actions: buy + [.restore])
         }
     }
 
     // MARK: The words
 
-    public static let required = "Influx Cloud is a subscription. Until you subscribe, your devices fetch your feeds themselves."
+    /// "$3 a month"
+    static func price(_ product: SubscriptionProduct) -> String { "\(product.displayPrice) \(product.period.each)" }
+    /// "First month free, then $3 a month"
+    static func cost(_ product: SubscriptionProduct) -> String {
+        product.freeTrial.map { "\($0.first) free, then \(price(product))" } ?? price(product)
+    }
+    /// The same for what the App Store last answered, or nil without a product.
+    public static func cost(_ status: SyncSubscriptionStatus) -> String? {
+        if case .loaded(let product) = status.product { cost(product) } else { nil }
+    }
+    /// "First month free, then $3 a month. Renews monthly until you cancel."
+    static func terms(_ product: SubscriptionProduct) -> String {
+        "\(cost(product)). Renews \(product.period.renews) until you cancel."
+    }
+    public static let required = "Influx Premium is a subscription. Influx syncs through iCloud without it."
     public static func ended(on date: String) -> String {
-        "Your Influx Cloud subscription ended on \(date). Your devices fetch your feeds themselves until you subscribe again."
+        "Your subscription ended \(date). Influx still syncs through iCloud."
     }
-    public static func active(until date: String?, renews: Bool?) -> String {
-        var line = date.map { "You subscribe to Influx Cloud until \($0)." } ?? "You subscribe to Influx Cloud."
+    static func trial(until date: String, renews: Bool?, price: String?) -> String {
         switch renews {
-        case true?: line += " It renews automatically."
-        case false?: line += " It doesn’t renew."
-        case nil: break
+        case true?: price.map { "Free until \(date). Then \($0)." } ?? "Free until \(date). Then it renews."
+        case false?: "Free until \(date). It won’t renew."
+        case nil: "Free until \(date)."
         }
-        return line
     }
-    public static let refused = "Influx Cloud didn’t accept this purchase. A subscription serves the Influx Cloud account it was bought for, so sign in with the Apple Account you subscribed with."
-    public static let paidWaiting = "You’re subscribed, but Influx Cloud hasn’t heard yet. Influx tells it as soon as it can be reached."
-    public static let waitingForApproval = "The purchase is waiting for approval. Influx Cloud starts once it is approved."
-    public static let checking = "The App Store has a subscription for this Apple Account. Influx is telling Influx Cloud."
-    public static let unreachable = "Couldn’t reach Influx Cloud to check your subscription."
-    public static let unavailable = "The App Store doesn’t offer Influx Cloud right now."
-    public static let noToken = "Influx Cloud didn’t give an account Influx can buy for. Try again later."
+    static func paid(until date: String?, renews: Bool?, price: String?) -> String {
+        guard let date else { return "You’re subscribed to Influx Premium." }
+        return switch renews {
+        case true?: (price.map { "\($0). " } ?? "") + "Renews \(date)."
+        case false?: "Your subscription ends \(date). It won’t renew."
+        case nil: "You’re subscribed until \(date)."
+        }
+    }
+    public static let refused = "Influx Premium didn’t accept this purchase. Sign in with the Apple Account you subscribed with."
+    public static let paidWaiting = "You’re subscribed. Influx Premium will start as soon as it can be reached."
+    public static let waitingForApproval = "The purchase is waiting for approval. Influx Premium starts once it is approved."
+    public static let checking = "The App Store has a subscription for this Apple Account. Influx is telling Influx Premium."
+    public static let unreachable = "Couldn’t reach Influx Premium to check your subscription."
+    public static let unavailable = "The App Store doesn’t offer Influx Premium right now."
+    public static let noToken = "Influx Premium didn’t give an account Influx can buy for. Try again later."
 
     public static func text(for notice: SyncSubscriptionStatus.Notice, device: String) -> String {
         switch notice {
-        case .nothingToRestore: "The App Store has no Influx Cloud subscription for this Apple Account."
+        case .nothingToRestore: "No Influx Premium subscription found for this Apple Account."
         case .unverified: "The App Store couldn’t confirm the purchase. Use Restore Purchases to try again."
         case .notAllowed: "This \(device) doesn’t allow purchases. Check Screen Time in Settings."
         case .appStoreOffline: "Couldn’t reach the App Store. Check your connection and try again."
@@ -728,6 +806,7 @@ public struct SubscriptionPanel: Sendable, Hashable {
     /// A button's title.
     public static func title(_ action: Action) -> String {
         switch action {
+        case .startTrial: "Start Free Trial"
         case .subscribe: "Subscribe"
         case .subscribeAgain: "Subscribe Again"
         case .restore: "Restore Purchases"

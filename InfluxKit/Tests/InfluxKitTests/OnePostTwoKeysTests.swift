@@ -179,7 +179,7 @@ private struct Pair {
         #expect(try await pair.unreadOnPhone() == [nativeKey])
     }
 
-    /// Without Influx Cloud, the same through iCloud's position record.
+    /// Without Influx Premium, the same through iCloud's position record.
     @Test func aPositionFromICloudReachesTheRowUnderItsOtherKey() async throws {
         let phone = try InfluxStore.inMemory()
         try await phone.save(sources: [mastodon, rich])

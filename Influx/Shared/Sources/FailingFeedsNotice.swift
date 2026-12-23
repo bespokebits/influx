@@ -21,14 +21,14 @@ struct FailingFeedsNotice: View {
         }
     }
 
-    /// "“Six Colors” not updating since Oct 27", or for several, how many
+    /// "Six Colors hasn’t updated since Oct 27", or for several, how many
     /// and since when the first stopped.
     nonisolated static func text(_ failing: [Source], states: [String: SourceFetchState]) -> String {
         let since = failing.first.flatMap { states[$0.id]?.problemSince }
             .map { " since \($0.formatted(.dateTime.month(.abbreviated).day()))" } ?? ""
         if failing.count == 1, let feed = failing.first {
-            return "“\(feed.title)” not updating\(since)"
+            return "\(feed.title) hasn’t updated\(since)"
         }
-        return "\(failing.count) feeds not updating\(since)"
+        return "\(failing.count) feeds haven’t updated\(since)"
     }
 }

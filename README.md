@@ -2,9 +2,9 @@
 
 <img src="Influx/iOS/Assets.xcassets/AppIcon.appiconset/AppIcon.png" alt="Influx app icon: three coloured slips dropping into an ink tray" width="128" align="right">
 
-**One universal timeline for everything you follow.** Influx is a reader for
-iPhone, iPad and Mac that merges RSS feeds, Bluesky and Mastodon into a single
-timeline.
+**The feed you can finish.** Influx puts Bluesky, Mastodon and RSS in one
+timeline, oldest first. Read to the end and you're caught up. It runs on
+iPhone, iPad and Mac.
 
 - **Built for completionists.** Influx reads top to bottom, oldest first, and
   remembers exactly where you stopped, on every device, through iCloud. A post
@@ -26,7 +26,7 @@ Influx is in early development.
   left.
 - **Synced through iCloud.** Subscriptions, saved views and filters sync along
   with your place. Sign in to Bluesky and Mastodon on each device.
-  Influx Cloud can also sync your encrypted recent post positions and
+  Influx Premium can also sync your encrypted recent post positions and
   reading history. Your social posts stay on your devices.
 - **Saved views and filters.** Build views over any mix of sources, and hide
   posts by keyword or regular expression, everywhere or in one view.

@@ -174,6 +174,13 @@ struct RootView: View {
         timelineScreen(arrangement, postWidth: postWidth)
             .id(app.views.selectedID)
             .ignoresSafeArea(edges: .bottom)
+            .accessibilityHidden(isFirstRun)
+            // Nothing to read yet: what Influx is, and what to add.
+            .overlay {
+                if isFirstRun {
+                    FirstRunScreen(open: { library = $0 }, importOPML: { app.sourcesRequests.pending = .importOPML })
+                }
+            }
             #if os(macOS)
             // Typing in Find stands a list of matches in for the timeline,
             // which stays underneath, where it was.
@@ -233,6 +240,11 @@ struct RootView: View {
                     .padding(.top, 8)
             }
             #endif
+    }
+
+    /// Whether nothing is followed yet, once the list has been read.
+    private var isFirstRun: Bool {
+        app.feeds.hasLoadedSources && app.feeds.sources.isEmpty && app.accounts.accounts.isEmpty
     }
 
     /// What every window does, whichever layout it shows: its links, its
@@ -488,9 +500,9 @@ private struct StoreErrorView: View {
 
     var body: some View {
         ContentUnavailableView {
-            Label("Influx can't open its library", systemImage: "exclamationmark.triangle")
+            Label("Influx can’t open your timeline", systemImage: "exclamationmark.triangle")
         } description: {
-            Text("Nothing can be saved until it opens. If this keeps happening, check that your disk has free space.\n\n\(error.localizedDescription)")
+            Text("Check that your disk has free space, then try again.\n\n\(error.localizedDescription)")
         } actions: {
             Button("Try Again", action: retry)
                 .accessibilityIdentifier("store-retry")
