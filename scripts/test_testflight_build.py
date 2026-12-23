@@ -79,31 +79,42 @@ class TestFlightBuildTest(unittest.TestCase):
     def test_preview_names_what_it_always_did(self) -> None:
         lines = self.commands("preview-testflight.sh", INFLUX_PREVIEW_OUT="/out")
         project = str(self.repo / "Influx.xcodeproj")
-        build = lines[2][lines[2].index("-allowProvisioningUpdates") + 2].removeprefix("CURRENT_PROJECT_VERSION=")
+        build = next(word for word in lines[4] if word.startswith("CURRENT_PROJECT_VERSION=")).removeprefix("CURRENT_PROJECT_VERSION=")
         self.assertRegex(build, r"^\d{10}$")
         commit = self.git("rev-parse", "--short=7", "HEAD")
         archive = lambda scheme, platform: [
             "xcodebuild", "-project", project, "-scheme", scheme, "-destination", f"generic/platform={platform}",
             "-archivePath", f"/out/{scheme}.xcarchive", "-allowProvisioningUpdates",
-            f"MARKETING_VERSION={VERSION}", f"CURRENT_PROJECT_VERSION={build}", f"INFLUX_COMMIT={commit}", "archive"]
+            "-disableAutomaticPackageResolution", f"MARKETING_VERSION={VERSION}", f"CURRENT_PROJECT_VERSION={build}", f"INFLUX_COMMIT={commit}", "archive"]
         export = lambda scheme: [
             "xcodebuild", "-exportArchive", "-archivePath", f"/out/{scheme}.xcarchive", "-exportPath", f"/out/{scheme}",
             "-exportOptionsPlist", str(self.repo / "Configs/PreviewUpload.plist"), "-allowProvisioningUpdates"]
         mjs = str(self.repo / "scripts/testflight.mjs")
         self.assertEqual(lines[0], [mjs, "preview-setup"])
         self.assertEqual(lines[1], ["xcodegen", "generate", "--spec", str(self.repo / "project.yml")])
-        self.assertEqual(lines[2], archive("InfluxPreview-iOS", "iOS"))
-        self.assertEqual(lines[3], archive("InfluxPreview-macOS", "macOS"))
+        # The same pins as Influx PROD's, so what is tried is what ships.
+        swiftpm = str(self.repo / "Influx.xcodeproj/project.xcworkspace/xcshareddata/swiftpm")
+        self.assertEqual(lines[2], ["mkdir", "-p", swiftpm])
+        self.assertEqual(lines[3], ["cp", str(self.repo / "Package.resolved"), f"{swiftpm}/Package.resolved"])
+        self.assertEqual(lines[4], archive("InfluxPreview-iOS", "iOS"))
+        self.assertEqual(lines[5], archive("InfluxPreview-macOS", "macOS"))
         # The symbols are kept before anything is uploaded.
-        self.assertEqual(lines[4], [str(self.repo / "scripts/keep-symbols.sh"), build,
+        self.assertEqual(lines[6], [str(self.repo / "scripts/keep-symbols.sh"), build,
                                     "/out/InfluxPreview-iOS.xcarchive", "/out/InfluxPreview-macOS.xcarchive"])
         # The exports run with the system's tools first on the PATH.
-        for line, scheme in ((lines[5], "InfluxPreview-iOS"), (lines[6], "InfluxPreview-macOS")):
+        for line, scheme in ((lines[7], "InfluxPreview-iOS"), (lines[8], "InfluxPreview-macOS")):
             self.assertEqual(line[0], "env")
             self.assertTrue(line[1].startswith("PATH=/usr/bin:/bin:/usr/sbin:/sbin:"), line[1])
             self.assertEqual(line[2:], export(scheme))
-        self.assertEqual(lines[7], [mjs, "preview-wait", build])
-        self.assertEqual(len(lines), 8)
+        self.assertEqual(lines[9], [mjs, "preview-wait", build])
+        self.assertEqual(len(lines), 10)
+
+    def test_preview_takes_a_build_number_already_chosen(self) -> None:
+        lines = self.commands("preview-testflight.sh", INFLUX_PREVIEW_BUILD="2612231200")
+        self.assertIn("CURRENT_PROJECT_VERSION=2612231200", lines[4])
+        self.assertEqual(lines[-1][-2:], ["preview-wait", "2612231200"])
+        result = self.run_script("preview-testflight.sh", "--print", INFLUX_PREVIEW_BUILD="12; echo")
+        self.assertEqual((result.returncode, result.stdout), (2, ""))
 
     def test_influx_exports_here_and_uploads_nothing_unless_told(self) -> None:
         lines = self.commands("influx-testflight.sh", INFLUX_TESTFLIGHT_OUT="/out")

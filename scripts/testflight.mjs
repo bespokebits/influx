@@ -17,7 +17,9 @@
 //
 //   scripts/testflight.mjs preview-setup                make its internal group, with Influx's internal testers
 //   scripts/testflight.mjs preview-status               its newest builds
+//   scripts/testflight.mjs preview-newest               the number of its newest build that testers can have
 //   scripts/testflight.mjs preview-wait <build>         until both platforms' builds of that number reach testers
+//   scripts/testflight.mjs preview-notes <build> <file> set that build's "What to Test" (scripts/ship.sh)
 //
 // When Xcode Cloud can't build, scripts/influx-testflight.sh builds Influx
 // itself on the build machine and uploads it (docs/device-builds.md). Such a
@@ -60,7 +62,7 @@ import { createSign } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { nextBuild, parseBuild } from "./build-number.mjs";
+import { highestBuild, nextBuild, parseBuild } from "./build-number.mjs";
 import { unfinished } from "./xcode-cloud-lane.mjs";
 
 const BUNDLE_ID = "dev.bespokebits.influx";
@@ -360,6 +362,13 @@ async function uploadedStatus(app) {
   for (const b of builds) console.log(buildLine(b));
 }
 
+/** Prints the number of the newest build an app's testers can have, and
+ *  nothing when there is none. */
+async function newestUploaded(app) {
+  const newest = highestBuild((await uploadedBuilds(app)).filter((b) => b.processing === "VALID").map((b) => b.build));
+  if (newest) console.log(newest);
+}
+
 /** Every build number TestFlight has for an app, on either platform and in any version, expired ones too. */
 async function buildNumbers(app) {
   const numbers = [];
@@ -525,6 +534,43 @@ async function prepare() {
   if (!contact) process.exit(1);
 }
 
+/** Gives one build the "What to Test" text its testers see. */
+async function setWhatToTest(buildID, whatsNew) {
+  const localizations = (await api(`/v1/builds/${buildID}/betaBuildLocalizations`)).data;
+  const localization = localizations.find((l) => l.attributes.locale === LOCALE);
+  if (localization) {
+    await api(`/v1/betaBuildLocalizations/${localization.id}`, {
+      method: "PATCH",
+      body: JSON.stringify({ data: { type: "betaBuildLocalizations", id: localization.id, attributes: { whatsNew } } }),
+    });
+    return;
+  }
+  await api("/v1/betaBuildLocalizations", {
+    method: "POST",
+    body: JSON.stringify({
+      data: {
+        type: "betaBuildLocalizations",
+        attributes: { locale: LOCALE, whatsNew },
+        relationships: { build: { data: { type: "builds", id: buildID } } },
+      },
+    }),
+  });
+}
+
+/** Sets "What to Test" on both platforms' builds `number` of Influx Preview,
+ *  from `file`, cut at a line to what TestFlight takes. */
+async function previewNotes(number, file) {
+  if (!existsSync(file)) fail(`no file ${file}`);
+  let whatsNew = readFileSync(file, "utf8").trim();
+  if (!whatsNew) fail(`${file} is empty`);
+  if (whatsNew.length > 4000) whatsNew = `${whatsNew.slice(0, 3990).replace(/\n[^\n]*$/, "")}\n…`;
+  const app = await previewApp();
+  const builds = (await api(`/v1/builds?filter[app]=${app.id}&filter[version]=${number}&limit=10`)).data;
+  if (builds.length === 0) fail(`no build ${number}`);
+  for (const b of builds) await setWhatToTest(b.id, whatsNew);
+  console.log(`What to Test: set on ${builds.length} builds numbered ${number}`);
+}
+
 /** Gives every platform's build `number` the "What to Test" text in `file`,
  *  adds it to the public group and submits it for Beta App Review. Builds
  *  already submitted or approved are left as they are. */
@@ -552,25 +598,7 @@ async function submit(number, file) {
   for (const b of builds.data) {
     const platform = platformOf(b);
     const state = stateOf(b);
-    const localizations = (await api(`/v1/builds/${b.id}/betaBuildLocalizations`)).data;
-    const localization = localizations.find((l) => l.attributes.locale === LOCALE);
-    if (localization) {
-      await api(`/v1/betaBuildLocalizations/${localization.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ data: { type: "betaBuildLocalizations", id: localization.id, attributes: { whatsNew } } }),
-      });
-    } else {
-      await api("/v1/betaBuildLocalizations", {
-        method: "POST",
-        body: JSON.stringify({
-          data: {
-            type: "betaBuildLocalizations",
-            attributes: { locale: LOCALE, whatsNew },
-            relationships: { build: { data: { type: "builds", id: b.id } } },
-          },
-        }),
-      });
-    }
+    await setWhatToTest(b.id, whatsNew);
     await api(`/v1/betaGroups/${group.id}/relationships/builds`, {
       method: "POST",
       body: JSON.stringify({ data: [{ type: "builds", id: b.id }] }),
@@ -654,15 +682,15 @@ async function wait(number) {
   }
 }
 
-const USAGE = "usage: scripts/testflight.mjs start [branch] [--dry-run] [--anyway] | status | lane | external | prepare | submit <build> <what-to-test file> | public-link <limit> | wait <run number> | preview-setup | preview-status | preview-wait <build> | next-build | builds | upload-wait <build>";
+const USAGE = "usage: scripts/testflight.mjs start [branch] [--dry-run] [--anyway] | status | lane | external | prepare | submit <build> <what-to-test file> | public-link <limit> | wait <run number> | preview-setup | preview-status | preview-newest | preview-wait <build> | preview-notes <build> <file> | next-build | builds | upload-wait <build>";
 const [command, ...rest] = process.argv.slice(2);
 const flags = rest.filter((r) => r.startsWith("-"));
 const args = rest.filter((r) => !r.startsWith("-"));
 // Anything unexpected is refused before any request: a mistyped --dry-run
 // must not start a real build.
 const allowedFlags = command === "start" ? ["--dry-run", "--anyway"] : [];
-const maxArgs = { start: 1, status: 0, lane: 0, external: 0, prepare: 0, submit: 2, "public-link": 1, wait: 1, "preview-setup": 0, "preview-status": 0, "preview-wait": 1, "next-build": 0, builds: 0, "upload-wait": 1 }[command];
-const minArgs = { submit: 2, "public-link": 1, wait: 1, "preview-wait": 1, "upload-wait": 1 }[command] ?? 0;
+const maxArgs = { start: 1, status: 0, lane: 0, external: 0, prepare: 0, submit: 2, "public-link": 1, wait: 1, "preview-setup": 0, "preview-status": 0, "preview-newest": 0, "preview-wait": 1, "preview-notes": 2, "next-build": 0, builds: 0, "upload-wait": 1 }[command];
+const minArgs = { submit: 2, "public-link": 1, wait: 1, "preview-wait": 1, "preview-notes": 2, "upload-wait": 1 }[command] ?? 0;
 if (maxArgs === undefined || args.length > maxArgs || args.length < minArgs || flags.some((f) => !allowedFlags.includes(f))) fail(USAGE);
 switch (command) {
   case "start":
@@ -698,9 +726,16 @@ switch (command) {
   case "preview-status":
     await uploadedStatus(await previewApp());
     break;
+  case "preview-newest":
+    await newestUploaded(await previewApp());
+    break;
   case "preview-wait":
     if (!/^\d+$/.test(args[0])) fail(USAGE);
     await uploadWait(await previewApp(), args[0]);
+    break;
+  case "preview-notes":
+    if (!/^\d+$/.test(args[0])) fail(USAGE);
+    await previewNotes(args[0], args[1]);
     break;
   case "next-build":
     await nextBuildNumber();

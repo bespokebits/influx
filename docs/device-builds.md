@@ -17,8 +17,8 @@ they come after what a session can do itself (AGENTS.md, "Who does the
 work").
 
 When TestFlight takes builds and only Xcode Cloud can't make them, none of
-that applies: Influx goes to TestFlight from the build machine (see "When
-only Xcode Cloud can't build").
+that applies: both apps go to TestFlight from the build machine
+(`scripts/ship.sh`, and "When only Xcode Cloud can't build" below).
 
 ## Steps: a build on the devices while TestFlight is down
 
@@ -240,8 +240,10 @@ the same minute.
 
 On 2026-12-17 the developer account reached its Xcode Cloud usage limit
 (#494). TestFlight still took builds; only the workflow that builds Influx
-could not run. Influx then goes to TestFlight from the build machine, made
-by the script that already does this for Influx Preview:
+could not run. Influx PROD then goes to TestFlight from the build machine, made
+by the script that already does this for Influx Preview. To ship it, run
+`scripts/ship.sh prod` (AGENTS.md), which runs the second of these from a
+worktree of a Preview build's commit:
 
 ```sh
 scripts/influx-testflight.sh            # archive and export here; nothing is uploaded
@@ -250,8 +252,8 @@ scripts/influx-testflight.sh --upload   # archive, upload and wait for both plat
 
 Run it in a session on the build machine, not over SSH, from a clean
 checkout. `--upload` is refused unless the commit is on `origin/main`: what
-the testers of Influx run is what `main` has, and a commit that is not there
-yet goes out as Influx Preview. `--print` with either form lists the
+the testers of Influx run is something `main` has had, and a commit that is
+not there yet goes out as Influx Preview. `--print` with either form lists the
 commands without running them, for a session that may only start a build as
 a command of its own.
 
@@ -276,7 +278,7 @@ What it needs:
   with it unset has no Influx Cloud section.
 - XcodeGen on the PATH.
 
-Every build gets its own version (ADR 0061), such as 0.2.0, worked out from
+Every PROD build gets its own version (ADR 0061), such as 0.2.0, worked out from
 the last tag and the change notes since. The last command of an upload tags
 the commit with it. If only that one fails, both builds are in TestFlight and
 the tag is still owed: run the same `app-version.py tag` line again.
@@ -341,8 +343,8 @@ changed: its next build number is above every number made here.
 
 ## When TestFlight is back
 
-Build Preview through `scripts/preview-testflight.sh` again, and Influx
-through Xcode Cloud (`scripts/testflight.mjs start`). Each first upload
+Build Preview through `scripts/ship.sh preview` again, and Influx PROD, when
+the maintainer asks for it, through `scripts/ship.sh prod`. Each first upload
 installs over the local build on both devices: Xcode Cloud's next Influx
 build is numbered 20 or more, above every local `19.<minute>` build. Once it has
 reached the devices, set `INFLUX_RELEASE_BUILD_BASE` in `devices.conf` to

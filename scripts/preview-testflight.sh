@@ -2,17 +2,18 @@
 # Builds Influx Preview (ADR 0042), or Influx itself, on this Mac from the
 # checked-out commit, for TestFlight.
 #
-# Influx Preview is how a change gets checked on devices before it merges,
-# for internal testers:
+# Influx Preview is the staging build, for internal testers. scripts/ship.sh
+# runs this for each merge, from a clean worktree of main's newest commit; run
+# it by hand only to try a branch on a device before it merges:
 #
 #   scripts/preview-testflight.sh           build, upload and wait for both
 #                                           platforms
 #   scripts/preview-testflight.sh --print   the commands, one per line,
 #                                           without running them
 #
-# Influx itself is built by Xcode Cloud (scripts/testflight.mjs, AGENTS.md).
-# `--app influx`, which scripts/influx-testflight.sh passes, makes the same
-# build here, for when Xcode Cloud can't (docs/device-builds.md):
+# `--app influx`, which scripts/influx-testflight.sh passes, makes Influx PROD
+# the same way. scripts/ship.sh prod runs that one too, and only when the
+# maintainer asks for a PROD build:
 #
 #   scripts/influx-testflight.sh            archive both platforms and export
 #                                           them here, signed for App Store
@@ -30,6 +31,8 @@
 #
 # Influx Preview's build number is the UTC minute (YYMMDDHHMM), the same for
 # both platforms: unique and rising without asking App Store Connect.
+# INFLUX_PREVIEW_BUILD names one already taken, so that scripts/ship.sh can
+# record the build under it.
 # Influx's is the first integer of its highest build in TestFlight and the
 # UTC minute, such as 55.2612180317: above Xcode Cloud's build 55 and below
 # its build 56 (scripts/build-number.mjs). It is read from TestFlight before
@@ -41,10 +44,11 @@
 # with it; an export, or Influx Preview, tags nothing. The public copy has no
 # such script, and builds with the version in project.yml.
 #
-# Before an archive of Influx, this does what Xcode Cloud's post-clone hook
-# does (ci_scripts/ci_post_clone.sh): it copies Package.resolved into the
+# Before the archives of either app, this does what Xcode Cloud's post-clone
+# hook does (ci_scripts/ci_post_clone.sh): it copies Package.resolved into the
 # generated project, and the archives then build from those pins alone
-# (-disableAutomaticPackageResolution). Influx's archives are exported for
+# (-disableAutomaticPackageResolution), so what is tried in Influx Preview is
+# what Influx PROD is built from. Influx's archives are exported for
 # App Store Connect, as Xcode Cloud's are, so a build can go on to public
 # testers (scripts/testflight.mjs submit); Influx Preview's are for internal
 # testing only.
@@ -138,7 +142,6 @@ if [[ -f scripts/app-version.py ]]; then
   fi
   version_setting=("MARKETING_VERSION=$version")
 fi
-pins=()
 if [[ "$app" == influx ]]; then
   # Asked here, not among the commands below, so that nothing is built when
   # there is no number above the highest one.
@@ -147,10 +150,13 @@ if [[ "$app" == influx ]]; then
     exit 1
   fi
   out="${INFLUX_TESTFLIGHT_OUT:-${tmp%/}/influx-testflight-$build}"
-  pins=(-disableAutomaticPackageResolution)
   if [[ "$upload" == 1 ]]; then options=InfluxUpload.plist; else options=InfluxExport.plist; fi
 else
-  build="$(date -u +%y%m%d%H%M)"
+  build="${INFLUX_PREVIEW_BUILD:-$(date -u +%y%m%d%H%M)}"
+  if [[ ! "$build" =~ ^[0-9]{10}$ ]]; then
+    echo "$me: INFLUX_PREVIEW_BUILD must be a UTC minute, YYMMDDHHMM" >&2
+    exit 2
+  fi
   out="${INFLUX_PREVIEW_OUT:-${tmp%/}/influx-preview-$build}"
   options=PreviewUpload.plist
 fi
@@ -159,7 +165,7 @@ out="${out%/}"
 archive() { # scheme, platform
   printf '%q ' "${xcodebuild_cmd[@]}" -project "$PWD/Influx.xcodeproj" -scheme "$1" \
     -destination "generic/platform=$2" -archivePath "$out/$1.xcarchive" -allowProvisioningUpdates \
-    ${pins[@]+"${pins[@]}"} \
+    -disableAutomaticPackageResolution \
     ${version_setting[@]+"${version_setting[@]}"} "CURRENT_PROJECT_VERSION=$build" "INFLUX_COMMIT=$commit" ${sync_setting[@]+"${sync_setting[@]}"} archive
   echo
 }
@@ -183,13 +189,11 @@ commands() {
     printf '%q ' "$PWD/scripts/testflight.mjs" preview-setup; echo
   fi
   printf '%q ' xcodegen generate --spec "$PWD/project.yml"; echo
-  if [[ "$app" == influx ]]; then
-    # The pins, where Xcode reads them: inside the generated project, which
-    # git can't carry.
-    local swiftpm="$PWD/Influx.xcodeproj/project.xcworkspace/xcshareddata/swiftpm"
-    printf '%q ' mkdir -p "$swiftpm"; echo
-    printf '%q ' cp "$PWD/Package.resolved" "$swiftpm/Package.resolved"; echo
-  fi
+  # The pins, where Xcode reads them: inside the generated project, which
+  # git can't carry.
+  local swiftpm="$PWD/Influx.xcodeproj/project.xcworkspace/xcshareddata/swiftpm"
+  printf '%q ' mkdir -p "$swiftpm"; echo
+  printf '%q ' cp "$PWD/Package.resolved" "$swiftpm/Package.resolved"; echo
   archive "$scheme-iOS" iOS
   archive "$scheme-macOS" macOS
   if [[ "$upload" == 1 ]]; then
