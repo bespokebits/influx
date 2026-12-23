@@ -236,6 +236,13 @@ enum SyncLog {
         return true
     }
 
+    /// Queues the position a row took from a claim under another of its
+    /// post's keys (`SyncMerge.settle`), as placed when that claim was.
+    static func adoptPosition(_ db: Database, mergeKey: String, placedAt: Date) throws {
+        let existing = try SyncRecordState.fetchOne(db, key: SyncRecord.name(type: .timelinePosition, key: mergeKey))
+        try queue(db, .timelinePosition, key: mergeKey, changedAt: placedAt, systemFields: existing?.systemFields)
+    }
+
     /// Queues every source, marker, reading place, article state, setting,
     /// saved view and filter, for a first sync, as changed at `now`.
     /// Positions aren't, as each is offered when a row is stored.
@@ -689,25 +696,33 @@ enum SyncMerge {
         }
         let remoteModified = payload.updatedAt
         let asSent = LastReadMarker(viewID: payload.viewID, sortDate: payload.sortDate, mergeKey: payload.mergeKey, updatedAt: payload.updatedAt)
-        guard let localDate = try Date.fetchOne(db, sql: "SELECT sortDate FROM timelinePosition WHERE mergeKey = ?", arguments: [payload.mergeKey]) else {
-            // Its row isn't here yet, and may never be (aged out, or never
-            // fetched), so compare by the sender's date for it: a marker
-            // here that is further along goes up, as the sending device
-            // compares them the same way. Otherwise `insert` places the
-            // arriving one when its row arrives.
+        func setAside() throws -> Outcome {
             if let local = try LastReadMarker.fetchOne(db, key: payload.viewID), local.mergeKey != payload.mergeKey, local.isAhead(of: asSent) {
                 return .keptLocal
             }
             try PendingLastReadMarker(viewID: payload.viewID, mergeKey: payload.mergeKey, updatedAt: payload.updatedAt, sortDate: payload.sortDate).upsert(db)
             return .tookRemote(modifiedAt: remoteModified)
         }
-        let arriving = LastReadMarker(viewID: payload.viewID, sortDate: localDate, mergeKey: payload.mergeKey, updatedAt: payload.updatedAt)
+        // The row it names, which this device can hold under another key.
+        guard let rowKey = try InfluxStore.rowKey(for: payload.mergeKey, db),
+              let localDate = try Date.fetchOne(db, sql: "SELECT sortDate FROM timelinePosition WHERE mergeKey = ?", arguments: [rowKey]) else {
+            // Its row isn't here yet, and may never be (aged out, or never
+            // fetched), so compare by the sender's date for it: a marker
+            // here that is further along goes up, as the sending device
+            // compares them the same way. Otherwise `insert` places the
+            // arriving one when its row arrives.
+            return try setAside()
+        }
+        let arriving = LastReadMarker(viewID: payload.viewID, sortDate: localDate, mergeKey: rowKey, updatedAt: payload.updatedAt)
         if try InfluxStore.advance(db, to: arriving) {
             return .tookRemote(modifiedAt: remoteModified)
         }
-        guard let local = try LastReadMarker.fetchOne(db, key: payload.viewID), local.mergeKey != payload.mergeKey else {
+        guard let local = try LastReadMarker.fetchOne(db, key: payload.viewID), local.mergeKey != rowKey else {
             return .tookRemote(modifiedAt: remoteModified)
         }
+        // Under another key the sender may never agree on where the row
+        // sits, so its order can't take this device's marker back.
+        guard rowKey == payload.mergeKey else { return try setAside() }
         // Behind in this device's order, but the orders differ: compare
         // them again in the sender's order, where only one of the two can
         // be ahead.
@@ -758,6 +773,13 @@ enum SyncMerge {
         }
         let remote = PositionClaim(sortDate: payload.sortDate, placedAt: payload.placedAt ?? .distantFuture)
         guard let held = try Date.fetchOne(db, sql: "SELECT sortDate FROM timelinePosition WHERE mergeKey = ?", arguments: [payload.mergeKey]) else {
+            // The row can be here under another key. It takes the position
+            // when that was placed earlier than its own. This record is
+            // the other device's either way: nothing goes up under its key.
+            if let rowKey = try InfluxStore.rowKey(for: payload.mergeKey, db) {
+                try settle(remote, on: rowKey, db, at: now)
+                return .tookRemote(modifiedAt: payload.placedAt ?? now)
+            }
             // No row here yet. A position already waiting for it, taken
             // from an earlier-placed claim (the state's time), stays: the
             // direct fetch and the engine can deliver versions out of order.
@@ -776,6 +798,48 @@ enum SyncMerge {
             try RowEvents.record(RowEvent(mergeKey: payload.mergeKey, at: now, kind: .moved, sortDate: winner.sortDate, previous: held), db)
         }
         return winner == remote ? .tookRemote(modifiedAt: payload.placedAt ?? now) : .keptLocalPosition(winner)
+    }
+
+    /// Weighs `claim`, which another device made on the row `mergeKey` under
+    /// another of its post's keys, by the rule for a claim under its own:
+    /// the earliest wins. When it does, the row moves to it, and it goes up as this row's claim too, so a device that
+    /// knows the post only by this key has it.
+    private static func settle(_ claim: PositionClaim, on mergeKey: String, _ db: Database, at now: Date) throws {
+        guard let held = try Date.fetchOne(db, sql: "SELECT sortDate FROM timelinePosition WHERE mergeKey = ?", arguments: [mergeKey]) else { return }
+        let state = try SyncRecordState.fetchOne(db, key: SyncRecord.name(type: .timelinePosition, key: mergeKey))
+        if let here = try PositionClaim.current(mergeKey, state: state, db), !claim.isEarlier(than: here) { return }
+        if claim.sortDate != held {
+            try db.execute(sql: "UPDATE timelinePosition SET sortDate = ? WHERE mergeKey = ?", arguments: [claim.sortDate, mergeKey])
+            // The reader stays where the row was: a marker on it goes to
+            // the row before that place, so nothing they have read since
+            // the row's own time is unread again.
+            let before = claim.sortDate < held ? try Row.fetchOne(db, sql: """
+                SELECT mergeKey, sortDate FROM timelinePosition WHERE (sortDate, mergeKey) < (?, ?)
+                ORDER BY sortDate DESC, mergeKey DESC LIMIT 1
+                """, arguments: [held, mergeKey]) : nil
+            for var marker in try LastReadMarker.filter(Column("mergeKey") == mergeKey).fetchAll(db) {
+                marker.sortDate = before?["sortDate"] ?? claim.sortDate
+                marker.mergeKey = before?["mergeKey"] ?? mergeKey
+                try marker.upsert(db)
+                if marker.mergeKey != mergeKey {
+                    try SyncLog.recordChange(db, .lastReadMarker, key: marker.viewID, at: now)
+                }
+            }
+            try RowEvents.record(RowEvent(mergeKey: mergeKey, at: now, kind: .moved, sortDate: claim.sortDate, previous: held), db)
+        }
+        try SyncLog.adoptPosition(db, mergeKey: mergeKey, placedAt: claim.placedAt)
+        try TimelineHistory.record([.init(key: mergeKey, position: claim.sortDate, first: claim.placedAt, passed: [])], db)
+    }
+
+    /// Gives the row `mergeKey` the position that waits here under `key`,
+    /// the own key of a copy that joins it, when that was placed earlier
+    /// than the row's.
+    static func takeWaitingPosition(under key: String, for mergeKey: String, _ db: Database, at now: Date) throws {
+        guard let waiting = try PendingTimelinePosition.fetchOne(db, key: key),
+              try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM timelinePosition WHERE mergeKey = ?)", arguments: [mergeKey]) == true else { return }
+        let state = try SyncRecordState.fetchOne(db, key: SyncRecord.name(type: .timelinePosition, key: key))
+        try settle(PositionClaim(sortDate: waiting.sortDate, placedAt: state?.modifiedAt ?? .distantFuture), on: mergeKey, db, at: now)
+        try waiting.delete(db)
     }
 
     /// The reading place (ADR 0028). No clock is compared.

@@ -138,7 +138,7 @@ enum TimelineHistory {
         let best = try Row.fetchOne(db, sql: """
             SELECT p.mergeKey, p.sortDate
             FROM syncServiceHistory h, json_each(CAST(h.payload AS TEXT)) e
-            JOIN timelinePosition p ON p.mergeKey = json_extract(e.value, '$.key')
+            JOIN timelinePosition p ON p.mergeKey = \(InfluxStore.rowKeySQL("json_extract(e.value, '$.key')"))
             WHERE (p.sortDate, p.mergeKey) <= (?, ?)
               AND EXISTS (SELECT 1 FROM json_each(e.value, '$.passed') WHERE value = ?)
             ORDER BY p.sortDate DESC, p.mergeKey DESC LIMIT 1
@@ -153,12 +153,13 @@ enum TimelineHistory {
     /// is here supplies a lower bound. Keep the real marker pending.
     static func restorePassed(_ entry: Entry, _ db: Database) throws {
         guard !entry.passed.isEmpty,
-              let date = try Date.fetchOne(db, sql: "SELECT sortDate FROM timelinePosition WHERE mergeKey = ?", arguments: [entry.key]) else { return }
+              let rowKey = try InfluxStore.rowKey(for: entry.key, db),
+              let date = try Date.fetchOne(db, sql: "SELECT sortDate FROM timelinePosition WHERE mergeKey = ?", arguments: [rowKey]) else { return }
         for view in entry.passed {
             guard let marker = try PendingLastReadMarker.filter(Column("viewID") == view)
                 .order(Column("sortDate").desc).fetchOne(db),
-                  let anchor = marker.sortDate, (date, entry.key) <= (anchor, marker.mergeKey) else { continue }
-            _ = try InfluxStore.advance(db, to: LastReadMarker(viewID: view, sortDate: date, mergeKey: entry.key, updatedAt: marker.updatedAt))
+                  let anchor = marker.sortDate, (date, rowKey) <= (anchor, marker.mergeKey) else { continue }
+            _ = try InfluxStore.advance(db, to: LastReadMarker(viewID: view, sortDate: date, mergeKey: rowKey, updatedAt: marker.updatedAt))
         }
     }
 }

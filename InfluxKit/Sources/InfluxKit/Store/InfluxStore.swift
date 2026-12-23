@@ -297,6 +297,11 @@ public final class InfluxStore: Sendable {
             if let kind = sourceKinds[item.sourceID] {
                 try PostIdentity.record(item, id: id, sourceKind: kind, identities: identities, db)
             }
+            // Another copy joining a row brings what waits under its own
+            // key: another device can have filed the post there (#535).
+            if let own = item.postKey, own != item.mergeKey {
+                try SyncMerge.takeWaitingPosition(under: own, for: item.mergeKey, db, at: now)
+            }
             let synced = try PendingTimelinePosition.fetchOne(db, key: item.mergeKey)
             // When Influx Sync first stored this article, for one it served.
             let arrivedAt = served?.arrivedAt(of: item)
@@ -364,17 +369,7 @@ public final class InfluxStore: Sendable {
                         try TimelineHistory.restorePassed(entry, db)
                     }
                 }
-                // Markers synced before their row arrived can now be placed.
-                let pending = try PendingLastReadMarker.filter(Column("mergeKey") == item.mergeKey).fetchAll(db)
-                for marker in pending {
-                    let advanced = try advance(db, to: LastReadMarker(viewID: marker.viewID, sortDate: placedAt, mergeKey: item.mergeKey, updatedAt: marker.updatedAt))
-                    // Behind this device's marker, which then wins: iCloud
-                    // has the other one, so this one goes up again.
-                    if !advanced, let local = try LastReadMarker.fetchOne(db, key: marker.viewID), local.mergeKey != item.mergeKey {
-                        try SyncLog.recordChange(db, .lastReadMarker, key: marker.viewID, at: now)
-                    }
-                    try marker.delete(db)
-                }
+                try placeWaitingMarkers(on: item.mergeKey, at: placedAt, db, now: now)
             } else {
                 let heldRow = try Row.fetchOne(db, sql: """
                     SELECT p.sortDate, CASE WHEN pi.boostedBy IS NULL THEN NULL ELSE COALESCE(pi.boostedByID, pi.boostedBy) END AS booster
@@ -396,9 +391,54 @@ public final class InfluxStore: Sendable {
                 }
                 try RowEvents.record(event, db)
             }
+            // What other devices say of the row under this copy's own key.
+            if let own = item.postKey, own != item.mergeKey {
+                if share, item.kind == .post,
+                   let entry = try TimelineHistory.load(TimelineHistory.bucket(own), db).first(where: { $0.key == own }) {
+                    try TimelineHistory.restorePassed(entry, db)
+                }
+                if let held = try Date.fetchOne(db, sql: "SELECT sortDate FROM timelinePosition WHERE mergeKey = ?", arguments: [item.mergeKey]) {
+                    try placeWaitingMarkers(waitingFor: own, on: item.mergeKey, at: held, db, now: now)
+                }
+            }
         }
         try TimelineHistory.record(history, db)
         return inserted
+    }
+
+    /// Places the markers that synced before their row did, now that it is
+    /// here at `date`: those naming its merge key, or `key`, the own key of
+    /// a copy in it.
+    private static func placeWaitingMarkers(waitingFor key: String? = nil, on mergeKey: String, at date: Date, _ db: Database, now: Date) throws {
+        for marker in try PendingLastReadMarker.filter(Column("mergeKey") == (key ?? mergeKey)).fetchAll(db) {
+            let advanced = try advance(db, to: LastReadMarker(viewID: marker.viewID, sortDate: date, mergeKey: mergeKey, updatedAt: marker.updatedAt))
+            // Behind this device's marker, which then wins: iCloud
+            // has the other one, so this one goes up again.
+            if !advanced, let local = try LastReadMarker.fetchOne(db, key: marker.viewID), local.mergeKey != mergeKey {
+                try SyncLog.recordChange(db, .lastReadMarker, key: marker.viewID, at: now)
+            }
+            try marker.delete(db)
+        }
+    }
+
+    /// The merge key of the row here that shows the post another device
+    /// calls `key`; nil when there is none. Mostly `key` itself. Two
+    /// devices that stored a post's copies in a different order file it
+    /// under different keys (ADR 0014), and then it is the row holding the
+    /// copy whose own key is `key`.
+    static func rowKey(for key: String, _ db: Database) throws -> String? {
+        try String.fetchOne(db, sql: "SELECT \(rowKeySQL("?1"))", arguments: [key])
+    }
+
+    /// `rowKey(for:)` as an SQL expression over the expression `key`.
+    static func rowKeySQL(_ key: String) -> String {
+        """
+        COALESCE(
+            (SELECT mergeKey FROM timelinePosition WHERE mergeKey = \(key)),
+            (SELECT copy.mergeKey FROM item copy JOIN timelinePosition held ON held.mergeKey = copy.mergeKey
+             WHERE copy.postKey = \(key) AND copy.kind = '\(Item.Kind.post.rawValue)' ORDER BY copy.id LIMIT 1)
+        )
+        """
     }
 
     /// Of a catch-up read's `items` (`FetchedPage.catchUpFrom`), already
