@@ -1,7 +1,7 @@
 // Tests for scripts/build-number.mjs. Run: node --test scripts/test_build_number.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { compareBuilds, highestBuild, nextBuild, parseBuild, utcMinute } from "./build-number.mjs";
+import { buildCommits, compareBuilds, highestBuild, nextBuild, parseBuild, utcMinute } from "./build-number.mjs";
 
 const NOW = new Date("2026-12-18T03:17:42Z");
 
@@ -78,4 +78,25 @@ test("nothing to start from, or a number too long to send, is refused", () => {
   // A minute-long first integer leaves no room for a second one.
   assert.throws(() => nextBuild(["2612180317"], NOW), /is not one App Store Connect takes/);
   assert.throws(() => nextBuild(["55", "main"], NOW), /not a build number/);
+});
+
+test("each Preview build is listed once, with the commit its What to Test names", () => {
+  const build = (version, ...ids) => ({ attributes: { version }, relationships: { betaBuildLocalizations: { data: ids.map((id) => ({ id })) } } });
+  const text = (id, whatsNew) => ({ type: "betaBuildLocalizations", id, attributes: { whatsNew } });
+  const page = {
+    data: [build("2612010001", "a"), build("2612010002", "b"), build("2612010002", "c"), build("2612010000"), build("2612010003", "d")],
+    included: [
+      text("a", "Influx Preview 0.4.0, from main at 1a2b3c4.\n\nNew in this build:\n- One."),
+      text("b", null),
+      text("c", "Influx Preview 0.4.0, from main at 2b3c4d5."),
+      text("d", "Try the new icon, from main at 1a2b3c4 or so."),
+    ],
+  };
+  assert.deepEqual(buildCommits(page), [
+    { build: "2612010003", commit: undefined },
+    { build: "2612010002", commit: "2b3c4d5" },
+    { build: "2612010001", commit: "1a2b3c4" },
+    { build: "2612010000", commit: undefined },
+  ]);
+  assert.deepEqual(buildCommits({ data: [] }), []);
 });

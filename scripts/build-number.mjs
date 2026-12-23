@@ -64,3 +64,20 @@ export function nextBuild(existing, now = new Date()) {
   if (compareBuilds(next, highest) <= 0) throw new Error(`the next build number, ${next}, would not be above the highest in TestFlight, ${highest}; try again in a minute`);
   return next;
 }
+
+/** The build numbers in an App Store Connect page of builds that includes
+ *  their betaBuildLocalizations, highest first, each with the commit of main
+ *  that its What to Test names ("Influx Preview 0.4.0, from main at 1a2b3c4.",
+ *  written by scripts/ship.sh), or without one. Both platforms' builds of a
+ *  number are one entry. */
+export function buildCommits(page) {
+  const notes = new Map((page.included ?? []).filter((i) => i.type === "betaBuildLocalizations").map((i) => [i.id, i.attributes.whatsNew ?? ""]));
+  const commits = new Map();
+  for (const b of page.data) {
+    const text = (b.relationships?.betaBuildLocalizations?.data ?? []).map((l) => notes.get(l.id) ?? "");
+    const commit = text.map((t) => /^Influx Preview [0-9.]+, from main at ([0-9a-f]{7,40})\.$/m.exec(t)?.[1]).find(Boolean);
+    const number = b.attributes.version;
+    commits.set(number, commits.get(number) ?? commit);
+  }
+  return [...commits].map(([build, commit]) => ({ build, commit })).sort((a, b) => compareBuilds(b.build, a.build));
+}

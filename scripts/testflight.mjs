@@ -17,7 +17,8 @@
 //
 //   scripts/testflight.mjs preview-setup                make its internal group, with Influx's internal testers
 //   scripts/testflight.mjs preview-status               its newest builds
-//   scripts/testflight.mjs preview-newest               the number of its newest build that testers can have
+//   scripts/testflight.mjs preview-builds               the builds testers can have, newest first, each with the
+//                                                       commit of main it was made from, or "-" (scripts/ship.sh)
 //   scripts/testflight.mjs preview-wait <build>         until both platforms' builds of that number reach testers
 //   scripts/testflight.mjs preview-notes <build> <file> set that build's "What to Test" (scripts/ship.sh)
 //
@@ -62,7 +63,7 @@ import { createSign } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { highestBuild, nextBuild, parseBuild } from "./build-number.mjs";
+import { buildCommits, nextBuild, parseBuild } from "./build-number.mjs";
 import { unfinished } from "./xcode-cloud-lane.mjs";
 
 const BUNDLE_ID = "dev.bespokebits.influx";
@@ -362,11 +363,11 @@ async function uploadedStatus(app) {
   for (const b of builds) console.log(buildLine(b));
 }
 
-/** Prints the number of the newest build an app's testers can have, and
- *  nothing when there is none. */
-async function newestUploaded(app) {
-  const newest = highestBuild((await uploadedBuilds(app)).filter((b) => b.processing === "VALID").map((b) => b.build));
-  if (newest) console.log(newest);
+/** Prints the newest builds an app's testers can have, one number a line,
+ *  each with the commit its What to Test names. */
+async function previewBuilds(app) {
+  const page = await api(`/v1/builds?filter[app]=${app.id}&filter[processingState]=VALID&sort=-uploadedDate&limit=40&include=betaBuildLocalizations`);
+  for (const { build, commit } of buildCommits(page)) console.log(`${build} ${commit ?? "-"}`);
 }
 
 /** Every build number TestFlight has for an app, on either platform and in any version, expired ones too. */
@@ -682,14 +683,14 @@ async function wait(number) {
   }
 }
 
-const USAGE = "usage: scripts/testflight.mjs start [branch] [--dry-run] [--anyway] | status | lane | external | prepare | submit <build> <what-to-test file> | public-link <limit> | wait <run number> | preview-setup | preview-status | preview-newest | preview-wait <build> | preview-notes <build> <file> | next-build | builds | upload-wait <build>";
+const USAGE = "usage: scripts/testflight.mjs start [branch] [--dry-run] [--anyway] | status | lane | external | prepare | submit <build> <what-to-test file> | public-link <limit> | wait <run number> | preview-setup | preview-status | preview-builds | preview-wait <build> | preview-notes <build> <file> | next-build | builds | upload-wait <build>";
 const [command, ...rest] = process.argv.slice(2);
 const flags = rest.filter((r) => r.startsWith("-"));
 const args = rest.filter((r) => !r.startsWith("-"));
 // Anything unexpected is refused before any request: a mistyped --dry-run
 // must not start a real build.
 const allowedFlags = command === "start" ? ["--dry-run", "--anyway"] : [];
-const maxArgs = { start: 1, status: 0, lane: 0, external: 0, prepare: 0, submit: 2, "public-link": 1, wait: 1, "preview-setup": 0, "preview-status": 0, "preview-newest": 0, "preview-wait": 1, "preview-notes": 2, "next-build": 0, builds: 0, "upload-wait": 1 }[command];
+const maxArgs = { start: 1, status: 0, lane: 0, external: 0, prepare: 0, submit: 2, "public-link": 1, wait: 1, "preview-setup": 0, "preview-status": 0, "preview-builds": 0, "preview-wait": 1, "preview-notes": 2, "next-build": 0, builds: 0, "upload-wait": 1 }[command];
 const minArgs = { submit: 2, "public-link": 1, wait: 1, "preview-wait": 1, "preview-notes": 2, "upload-wait": 1 }[command] ?? 0;
 if (maxArgs === undefined || args.length > maxArgs || args.length < minArgs || flags.some((f) => !allowedFlags.includes(f))) fail(USAGE);
 switch (command) {
@@ -726,8 +727,8 @@ switch (command) {
   case "preview-status":
     await uploadedStatus(await previewApp());
     break;
-  case "preview-newest":
-    await newestUploaded(await previewApp());
+  case "preview-builds":
+    await previewBuilds(await previewApp());
     break;
   case "preview-wait":
     if (!/^\d+$/.test(args[0])) fail(USAGE);
