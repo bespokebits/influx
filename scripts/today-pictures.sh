@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Freshness check and on-demand Mac capture refresh for Influx's real-app Today
-# renders (`docs/design/today/`).
+# renders (`private/design/today/`).
 #
 # Capture rules:
 #   - Mac renders run strictly in-process (never CGWindowList/ScreenCaptureKit/screencapture):
@@ -45,7 +45,7 @@ case "$cmd" in
     configured_simulator_name="${env_simulator:-${INFLUX_SIMULATOR:-${FLUX_SIMULATOR:-}}}"
     configured_ipad_udid="${INFLUX_IPAD_SIMULATOR_UDID:-}"
 
-    IOS_SRC="docs/design/today/capture/TodayTourTests.swift"
+    IOS_SRC="private/design/today/capture/TodayTourTests.swift"
     IOS_DST="InfluxUITests/TodayTourTests.swift"
     TMP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/influx-today-capture.XXXXXXXX")"
 

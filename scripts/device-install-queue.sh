@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Keeps a local iPhone build until it is on the phone (docs/device-builds.md).
+# Keeps a local iPhone build until it is on the phone (private/device-builds.md).
 # scripts/local-device-build.sh uses it; it can also be run on its own.
 #
 #   scripts/device-install-queue.sh stage <device> <bundle id> <app> <label>

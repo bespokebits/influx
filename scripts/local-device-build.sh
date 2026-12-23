@@ -2,7 +2,7 @@
 # Builds Influx Preview (ADR 0042), or Influx itself, on this Mac from the
 # checked-out commit, signed for development, and puts it on the test devices
 # without TestFlight. It is for when TestFlight can't take builds
-# (docs/device-builds.md); when it can, scripts/preview-testflight.sh is the
+# (private/device-builds.md); when it can, scripts/preview-testflight.sh is the
 # way builds reach devices.
 #
 #   scripts/local-device-build.sh ios [--app influx] [--device <udid>] [--no-install]
@@ -17,7 +17,7 @@
 #
 #   --app preview|influx  which app (default preview). Influx is the
 #                      production app, Release configuration: only while its
-#                      testers are internal (AGENTS.md, docs/device-builds.md).
+#                      testers are internal (AGENTS.md, private/device-builds.md).
 #   --update-profiles  let Xcode create or renew profiles (needs a working
 #                      account in Xcode → Settings → Accounts). Without it the
 #                      build uses only the profiles Xcode already has, and
@@ -144,7 +144,7 @@ if [[ "$update_profiles" == 0 ]]; then
   if ! has_profile "$team.$bundle_id" "$profile_platform"; then
     echo "local-device-build: Xcode has no development profile for $bundle_id on $platform, so $name can't be signed for it" >&2
     [[ "$app" == influx ]] && echo "  build Influx Preview instead (leave out --app influx), or" >&2
-    echo "  pass --update-profiles to let Xcode make one (needs Apple's services working; docs/device-builds.md)" >&2
+    echo "  pass --update-profiles to let Xcode make one (needs Apple's services working; private/device-builds.md)" >&2
     exit 1
   fi
 fi
@@ -248,6 +248,6 @@ else
   if [[ -n "$heartbeat" ]]; then
     echo "the test Mac installs it on its own within a minute; result: $out/influx-mac-install-status.log (installer last ran $heartbeat)"
   else
-    echo "the test Mac's installer has never run: on the test Mac, run test-mac/setup.sh from this folder once (docs/device-builds.md)"
+    echo "the test Mac's installer has never run: on the test Mac, run test-mac/setup.sh from this folder once (private/device-builds.md)"
   fi
 fi

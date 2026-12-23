@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Manages Influx's committed real-app Today renders (`docs/design/today/`):
+// Manages Influx's committed real-app Today renders (`private/design/today/`):
 //   check           - verify tokens + UI tree hash + every listed render exist (Linux/Mac)
 //   export-tokens   - regenerate tokens.json + tokens.css from Broadsheet.swift / RowLayout.swift
 //   ui-hash         - print the composite git tree hash of Influx's UI paths (survives squash merges)
@@ -11,7 +11,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const TODAY_DIR = join(ROOT, 'docs', 'design', 'today');
+const TODAY_DIR = join(ROOT, 'private', 'design', 'today');
 const IMAGES_DIR = join(TODAY_DIR, 'images');
 const MANIFEST_PATH = join(TODAY_DIR, 'manifest.json');
 
@@ -80,7 +80,7 @@ function cmdCheck() {
   }
 
   if (!existsSync(MANIFEST_PATH)) {
-    console.error('STALE: docs/design/today/manifest.json does not exist.');
+    console.error('STALE: private/design/today/manifest.json does not exist.');
     console.error('Run on a Mac: scripts/today-pictures.sh refresh');
     process.exit(1);
   }
@@ -89,13 +89,13 @@ function cmdCheck() {
   const currentHash = computeUiTreeHash('HEAD');
 
   if (!Array.isArray(manifest.images) || manifest.images.length === 0) {
-    console.error('STALE: docs/design/today/manifest.json lists zero images.');
+    console.error('STALE: private/design/today/manifest.json lists zero images.');
     ok = false;
   } else {
     const byScreen = new Map();
     for (const img of manifest.images) {
       if (!existsSync(join(IMAGES_DIR, img.file))) {
-        console.error(`MISSING: docs/design/today/images/${img.file}`);
+        console.error(`MISSING: private/design/today/images/${img.file}`);
         ok = false;
       }
       const key = `${img.platform}:${img.screen}`;
@@ -104,14 +104,14 @@ function cmdCheck() {
     }
     for (const expectedKey of EXPECTED_SCREENS) {
       if (!byScreen.has(expectedKey)) {
-        console.error(`INCOMPLETE: docs/design/today/manifest.json is missing expected screen ${expectedKey}.`);
+        console.error(`INCOMPLETE: private/design/today/manifest.json is missing expected screen ${expectedKey}.`);
         ok = false;
       }
     }
     for (const [key, appearances] of [...byScreen.entries()].sort(([a], [b]) => a.localeCompare(b))) {
       for (const appearance of ['light', 'dark']) {
         if (!appearances.has(appearance)) {
-          console.error(`INCOMPLETE: docs/design/today/manifest.json is missing ${appearance} capture for ${key}.`);
+          console.error(`INCOMPLETE: private/design/today/manifest.json is missing ${appearance} capture for ${key}.`);
           ok = false;
         }
       }

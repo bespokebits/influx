@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds Influx PROD on this Mac from the checked-out commit, signed for App
-# Store Connect, without Xcode Cloud (docs/device-builds.md). To ship it, run
+# Store Connect, without Xcode Cloud (private/device-builds.md). To ship it, run
 # scripts/ship.sh prod, which builds from an Influx Preview build's commit:
 #
 #   scripts/influx-testflight.sh            archive and export both platforms

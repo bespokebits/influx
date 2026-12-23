@@ -9,7 +9,7 @@
 # function names and lines, no later build's can stand in for them, and App
 # Store Connect has no dSYMs to download. Apple's own reports in Xcode use
 # the symbols sent with the upload; the reports a test install keeps on its
-# device (ADR 0056) need these. docs/device-builds.md says how to read one.
+# device (ADR 0056) need these. private/device-builds.md says how to read one.
 #
 # Each archive's dSYMs folder becomes <folder>/<build>/<scheme>.dSYMs.tar.gz.
 # <folder> is INFLUX_SYMBOLS, or by default

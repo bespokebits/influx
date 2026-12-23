@@ -68,7 +68,7 @@ struct SyncStatusView: View {
             // finding out why a device opened where it did. Most readers
             // never need it, so it is a quiet line under a rule and Sync
             // Now stays the panel's one button
-            // (docs/design/2026-11-sync-diagnostics).
+            // (private/design/2026-11-sync-diagnostics).
             Divider()
             Button {
                 Task {

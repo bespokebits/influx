@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Exports Influx's authoritative Broadsheet Swift tokens (`Broadsheet.swift` and
-// `RowLayout.swift`) into `docs/design/today/tokens.json` and `tokens.css` so
+// `RowLayout.swift`) into `private/design/today/tokens.json` and `tokens.css` so
 // design agents in Doop use exact production values.
 //
 // Usage:
@@ -11,7 +11,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
-const OUT_DIR = join(ROOT, 'docs', 'design', 'today');
+const OUT_DIR = join(ROOT, 'private', 'design', 'today');
 const BROADSHEET_SWIFT = join(ROOT, 'Influx', 'Shared', 'Timeline', 'Broadsheet.swift');
 const ROW_LAYOUT_SWIFT = join(ROOT, 'Influx', 'Shared', 'Timeline', 'RowLayout.swift');
 
@@ -156,10 +156,10 @@ const cssPath = join(OUT_DIR, 'tokens.css');
 if (checkOnly) {
   const problems = [];
   if (!existsSync(jsonPath) || readFileSync(jsonPath, 'utf8') !== jsonText) {
-    problems.push('docs/design/today/tokens.json is missing or out of date');
+    problems.push('private/design/today/tokens.json is missing or out of date');
   }
   if (!existsSync(cssPath) || readFileSync(cssPath, 'utf8') !== cssText) {
-    problems.push('docs/design/today/tokens.css is missing or out of date');
+    problems.push('private/design/today/tokens.css is missing or out of date');
   }
   if (problems.length > 0) {
     for (const p of problems) console.error(`STALE: ${p}`);
@@ -171,5 +171,5 @@ if (checkOnly) {
   mkdirSync(OUT_DIR, { recursive: true });
   writeFileSync(jsonPath, jsonText);
   writeFileSync(cssPath, cssText);
-  console.log(`Wrote docs/design/today/tokens.json and tokens.css (${counts.colors} colors, ${counts.layout} layout metrics)`);
+  console.log(`Wrote private/design/today/tokens.json and tokens.css (${counts.colors} colors, ${counts.layout} layout metrics)`);
 }

@@ -3,7 +3,7 @@
 # (setup.sh makes it): installs the newest local build of Influx and of
 # Influx Preview that scripts/local-device-build.sh left in the build
 # machine's shared folder, so a local build reaches the test Mac with nobody
-# at it (docs/device-builds.md).
+# at it (private/device-builds.md).
 #
 # For each app it takes the newest zip by time, and installs it once:
 #   - only if it is signed by the team with an Apple-issued certificate under

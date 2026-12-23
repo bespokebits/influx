@@ -22,7 +22,7 @@
 //   scripts/testflight.mjs preview-notes <build> <file> set that build's "What to Test" (scripts/ship.sh)
 //
 // When Xcode Cloud can't build, scripts/influx-testflight.sh builds Influx
-// itself on the build machine and uploads it (docs/device-builds.md). Such a
+// itself on the build machine and uploads it (private/device-builds.md). Such a
 // build belongs to no Xcode Cloud run, so `status` and `wait` don't see it.
 // Here:
 //
