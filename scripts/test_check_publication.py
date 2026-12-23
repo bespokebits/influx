@@ -458,6 +458,11 @@ class RepoTests(unittest.TestCase):
         self.assertEqual(result.stdout.splitlines(), [
             "shot.png (words in the picture): layer 1 home-directory-path",
             "shot.png (words in the picture): layer 2 personal-term:env1"])
+        # The reader's stray spaces don't hide a host, and a new sentence isn't one.
+        (words / f"{blob}.txt").write_text("nas . home" + ". arpa\n")
+        self.assertIn("private-network-name", self.run_check(*wanted).stdout)
+        (words / f"{blob}.txt").write_text("Saved on your network. Local copies stay.\n")
+        self.assertEqual(self.run_check(*wanted).returncode, 0)
         # A range that leaves the picture alone doesn't ask for it.
         self.assertEqual(self.run_check("--pictures", "HEAD...HEAD", "--picture-text", str(words)).returncode, 0)
 

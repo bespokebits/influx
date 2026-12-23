@@ -385,6 +385,11 @@ class Scanner:
         before = len(self.findings)
         for line in text.splitlines():
             self.line(line, where, path)
+            # The reader often puts a space beside a mark: "nas. home. arpa".
+            # A capital after it starts a sentence, so that one stays.
+            joined = re.sub(r"\s*([./:_-])\s*(?=[a-z0-9])", r"\1", line)
+            if joined != line:
+                self.line(joined, where, path)
         # A reader may put the two halves of a name on two lines.
         for label in self.terms.search(" ".join(text.split())):
             self.findings.append(Finding(where, 2, label))
@@ -953,7 +958,7 @@ def main(argv: list[str] | None = None) -> int:
             if any(f.pattern == UNLISTED for f in scanner.findings):
                 advice += (f"\n{UNLISTED}: decide whether each file is published. If it isn't, keep it in private/"
                            f" or name it in {PRIVATE_LIST}. If it is, name it in {PUBLIC_LIST}.")
-            if any(f.where.startswith("commit ") for f in scanner.findings):
+            if args.since and any(f.where.startswith("commit ") for f in scanner.findings):
                 advice += ("\nA finding in a commit stays when a later one removes it, because the mirror publishes both."
                            f" A file that was never published can still go in {PRIVATE_LIST}; for anything else,"
                            " ask the maintainer how to take it out of main before the mirror runs again.")
