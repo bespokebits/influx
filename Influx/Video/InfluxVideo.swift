@@ -65,7 +65,7 @@ public func influx_video_play(_ presenter: NSObject?, _ url: NSString, _ gif: Bo
         presenter.present(player, animated: true) { video.player.play() }
         #else
         let window = VideoWindow.shared.window
-        (window.contentView as? AVPlayerView)?.player = video.player
+        VideoWindow.shared.show(video.player)
         // Fits a 960 by 720 box, so a tall video isn't taller than the screen.
         let aspect = CGFloat(aspect)
         window.setContentSize(aspect >= 960.0 / 720 ? NSSize(width: 960, height: (960 / aspect).rounded())
@@ -99,6 +99,10 @@ private final class VideoWindow: NSObject {
     static let shared = VideoWindow()
     private var made: NSWindow?
     private var idle: ControlsIdle?
+    /// The video alone, for while the controls are hidden.
+    private let picture = PictureView()
+    /// The video again with the system's controls, in front of `picture`.
+    private let playerView = AVPlayerView()
 
     var window: NSWindow {
         if let made { return made }
@@ -106,16 +110,31 @@ private final class VideoWindow: NSObject {
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Video"
         window.isReleasedWhenClosed = false
-        let playerView = AVPlayerView()
         playerView.controlsStyle = .floating
         playerView.allowsPictureInPicturePlayback = false
-        window.contentView = playerView
+        let content = NSView(frame: NSRect(x: 0, y: 0, width: 960, height: 540))
+        for view in [picture, playerView] {
+            view.frame = content.bounds
+            view.autoresizingMask = [.width, .height]
+            content.addSubview(view)
+        }
+        window.contentView = content
+        window.initialFirstResponder = playerView
         window.center()
         NotificationCenter.default.addObserver(self, selector: #selector(closed),
                                                name: NSWindow.willCloseNotification, object: window)
-        idle = ControlsIdle(playerView)
+        idle = ControlsIdle(playerView, over: picture)
         made = window
         return window
+    }
+
+    /// Puts a video in the window, or takes it out.
+    func show(_ player: AVPlayer?) {
+        // Only the player view has a new video: a stream that starts with
+        // two layers on its player sometimes never shows in either.
+        // ControlsIdle gives `picture` the video once it plays.
+        picture.playerLayer.player = nil
+        playerView.player = player
     }
 
     /// Call once the window shows a new video.
@@ -131,8 +150,24 @@ private final class VideoWindow: NSObject {
         idle?.stop()
         current?.stop()
         current = nil
-        (made?.contentView as? AVPlayerView)?.player = nil
+        show(nil)
     }
+}
+
+/// A video with nothing over it.
+private final class PictureView: NSView {
+    let playerLayer = AVPlayerLayer()
+
+    init() {
+        super.init(frame: .zero)
+        playerLayer.backgroundColor = .black
+        wantsLayer = true
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func makeBackingLayer() -> CALayer { playerLayer }
 }
 #endif
 
@@ -142,6 +177,10 @@ private final class VideoWindow: NSObject {
 /// key. AVPlayerView does this itself, but was seen leaving them up for a
 /// whole video, for a reason not found (influx-dev#526). So the window
 /// watches the pointer and doesn't rely on the view's own timer.
+///
+/// It hides the whole view, over a second copy of the picture, and never
+/// touches the view's controls. Taking them away with `controlsStyle` while
+/// they show always leaves their empty panel on the video (macOS 27.3).
 @MainActor
 private final class ControlsIdle {
     /// How long the pointer rests before the controls go.
@@ -150,14 +189,16 @@ private final class ControlsIdle {
     static let slack: CGFloat = 4
 
     private weak var view: AVPlayerView?
+    private weak var picture: PictureView?
     private var restedAt = NSPoint.zero
     private var since: TimeInterval = 0
     private var lastTick: TimeInterval = 0
     private var monitor: Any?
     private var timer: Timer?
 
-    init(_ view: AVPlayerView) {
+    init(_ view: AVPlayerView, over picture: PictureView) {
         self.view = view
+        self.picture = picture
     }
 
     /// From when a video opens until the window closes.
@@ -191,7 +232,9 @@ private final class ControlsIdle {
     private func wake() {
         since = ProcessInfo.processInfo.systemUptime
         restedAt = NSEvent.mouseLocation
-        if let view, view.controlsStyle != .floating { view.controlsStyle = .floating }
+        // Not `isHidden`: the view has to keep the pointer and the keys.
+        if let view, view.alphaValue != 1 { view.alphaValue = 1 }
+        if let layer = picture?.playerLayer, layer.player != nil { layer.player = nil }
     }
 
     private func tick() {
@@ -206,8 +249,13 @@ private final class ControlsIdle {
         if (moved && window.frame.contains(pointer)) || player.timeControlStatus != .playing
             || NSWorkspace.shared.isVoiceOverEnabled || now - lastTick > 1 {
             wake()
-        } else if now - since >= Self.delay, view.controlsStyle != .none {
-            view.controlsStyle = .none
+        } else if now - since >= Self.delay, view.alphaValue != 0, let layer = picture?.playerLayer {
+            // The view goes on a later tick, once the layer has a picture.
+            if layer.player !== player {
+                layer.player = player
+            } else if layer.isReadyForDisplay {
+                view.alphaValue = 0
+            }
         }
     }
 }
