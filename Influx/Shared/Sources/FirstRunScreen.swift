@@ -7,22 +7,28 @@ import InfluxKit
 struct FirstRunScreen: View {
     let open: (LibrarySheet) -> Void
     let importOPML: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
 
-    static let title = "The feed you can finish"
-    /// Its last three words stay together, so none is left alone on a line.
-    static let pitch = "Bluesky, Mastodon and RSS in one timeline, oldest first. Read to the end and you’re\u{A0}caught\u{A0}up."
-    static let direction = "New posts arrive at the bottom. Scroll down to catch up."
+    static let title = "A news & social media reader designed for completionists"
+    static let direction = "New posts arrive at the bottom. Scroll down to read them."
+
+    /// The title as it is set: its last two words stay together, so none is
+    /// left alone on a line. At the accessibility sizes the two don't fit on
+    /// one line, and a line break inside a word would be worse.
+    private var titleAsSet: String {
+        typeSize.isAccessibilitySize ? Self.title : Self.title.replacingOccurrences(of: "for ", with: "for\u{A0}")
+    }
 
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
-                Text(Self.title)
+                Text(titleAsSet)
                     .font(.system(.title, design: .serif, weight: .semibold))
+                    // Any larger and its longest word breaks on an iPhone.
+                    .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                    .accessibilityLabel(Self.title)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("first-run-title")
-                    .padding(.bottom, 8)
-                Text(Self.pitch)
-                    .foregroundStyle(Color.paint(Broadsheet.ink2))
                     .padding(.bottom, 24)
                 VStack(spacing: 0) {
                     row("Add Bluesky", Accounts.Account.Service.bluesky.dotColor, "first-run-bluesky") { open(.addAccount(.bluesky)) }

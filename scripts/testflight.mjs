@@ -86,8 +86,8 @@ const PUBLIC_GROUP = "Public Beta";
 const FEEDBACK_EMAIL = "influx-feedback@bespokebits.dev";
 const PRIVACY_URL = "https://influx.bespokebits.dev/privacy";
 const DESCRIPTION =
-  "The feed you can finish. Bluesky, Mastodon and RSS in one timeline, oldest first. " +
-  "Read to the end and you’re caught up.\n\n" +
+  "A news & social media reader designed for completionists. " +
+  "Influx shows Bluesky, Mastodon and RSS together in one timeline.\n\n" +
   "Add a Bluesky or Mastodon account or an RSS feed, and read down from the top. Your place syncs through iCloud. " +
   "Please tell us about anything that shows up twice, goes missing or moves your place.";
 // For Beta App Review only.

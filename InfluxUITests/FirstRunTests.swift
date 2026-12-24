@@ -10,7 +10,7 @@ final class FirstRunTests: XCTestCase {
         app.launch()
         let title = app.staticTexts["first-run-title"]
         XCTAssertTrue(title.waitForExistence(timeout: 15))
-        XCTAssertEqual(title.label, "The feed you can finish")
+        XCTAssertEqual(title.label, "A news & social media reader designed for completionists")
         for id in ["first-run-bluesky", "first-run-mastodon", "first-run-feed", "first-run-import"] {
             XCTAssertTrue(app.buttons[id].isHittable, id)
         }

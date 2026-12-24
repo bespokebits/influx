@@ -2,11 +2,11 @@
 
 <img src="Influx/iOS/Assets.xcassets/AppIcon.appiconset/AppIcon.png" alt="Influx app icon: three coloured sheets of paper dropping into a slot" width="128" align="right">
 
-**The feed you can finish.** Influx puts Bluesky, Mastodon and RSS in one
-timeline, oldest first. Read to the end and you're caught up. It runs on
+**A news & social media reader designed for completionists.**
+Influx shows Bluesky, Mastodon and RSS together in one timeline. It runs on
 iPhone, iPad and Mac.
 
-- **Built for completionists.** Influx reads top to bottom, oldest first, and
+- **Keeps your place.** Influx reads top to bottom, oldest first, and
   remembers exactly where you stopped, on every device, through iCloud. A post
   that arrives late, say from a feed that was down, lands where you are now
   rather than above you, so nothing slips past.
