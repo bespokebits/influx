@@ -10,60 +10,273 @@
   h1 { font-size: 1.7rem; margin-bottom: 0.2rem; }
   h2 { font-size: 1.15rem; margin-top: 2rem; }
   h3 { font-size: 1rem; margin-top: 1.4rem; }
-  p.updated { margin-top: 0; opacity: 0.7; }
+  h1 + p { margin-top: 0; opacity: 0.7; }
 </style>
 </head>
 <body>
 <h1>Influx privacy policy</h1>
-<p class="updated">Last updated 23 December 2026. Influx Premium was called Influx Cloud before.</p>
+<p>Last updated 24 December 2026. Influx Premium was called Influx Cloud before.</p>
 
-<p>Influx is a reader for your RSS feeds and social timelines, from Bespoke Bits. It has no ads, no tracking and no analytics kit, and it sells nothing about you. This page says what Influx keeps, where it goes, and why.</p>
+<p>
+  Influx is a reader for your RSS feeds and social timelines, made by Bespoke Bits. It has
+  no ads, no tracking and no analytics kit, and we sell nothing about you. This page says
+  what Influx keeps, where it goes, and why.
+</p>
 
 <h2>What stays with you</h2>
-<p>Your sources, the posts and articles Influx fetches, and where you have read to are stored on your device. If you use iCloud, Influx syncs everything but the posts themselves (your sources, views, filters, what you have read and where you are) to your other devices through your own private iCloud database. Apple holds that data for you, and Bespoke Bits cannot read it. Your sign-ins are kept in your keychain, never on our servers: Bluesky and Mastodon sign-ins only on the device where you signed in, and Sammy sign-ins in your iCloud Keychain, so your other devices can use them. If you sign in to Influx Premium, our optional service, it keeps a copy of some of this, as its own section below says.</p>
+<ul>
+  <li>
+    <strong>On your device.</strong> Influx stores your sources, the posts and articles it
+    fetches, and where you have read to on your device.
+  </li>
+  <li>
+    <strong>In your iCloud.</strong> If you use iCloud, Influx syncs your sources, views,
+    filters, what you have read and where you are to your other devices through your own
+    private iCloud database. It does not sync the posts themselves. Apple holds that data
+    for you, and we cannot read it.
+  </li>
+  <li>
+    <strong>In your keychain.</strong> Your sign-ins stay in your keychain and never go to
+    our servers. Bluesky and Mastodon sign-ins stay only on the device where you signed in.
+    Sammy sign-ins are kept in your iCloud Keychain so your other devices can use them.
+  </li>
+</ul>
+<p>
+  If you sign in to Influx Premium, our optional service, it keeps a copy of some of this
+  data. See the Influx Premium section below.
+</p>
 
 <h2>What Influx connects to</h2>
-<p>Influx reads each source you add directly from your device, unless you read your feeds through Influx Premium (below): the feeds you subscribe to, your Bluesky and Mastodon servers, and a Sammy server if you connect one. Pictures, videos and link previews load from where they are published. Like a web browser, each of those services sees your device's network address and what it asks for, under its own privacy policy.</p>
+<p>
+  Unless you read your feeds through Influx Premium (below), Influx reads each source you
+  add directly from your device:
+</p>
+<ul>
+  <li>the feeds you subscribe to</li>
+  <li>your Bluesky and Mastodon servers</li>
+  <li>a Sammy server, if you connect one</li>
+</ul>
+<p>
+  Pictures, videos and link previews load from where they are published. Like a web browser,
+  each of those services sees your device's network address and what it asks for, under its
+  own privacy policy.
+</p>
 
 <h2>Influx's own service</h2>
-<p>Influx runs one small service, at influx.bespokebits.dev, for two jobs. Influx Premium, below, is a separate service, and you use it only if you sign in to it.</p>
+<p>
+  We run one small service at influx.bespokebits.dev for two jobs. Influx Premium, covered
+  below, is a separate service that you use only if you sign in to it.
+</p>
+
+<h3>Bluesky sign-in</h3>
+<p>
+  Bluesky asks apps to prove who they are when you sign in. This service signs that proof
+  for Influx. Only a genuine, unmodified copy of Influx can ask, which it shows with Apple's
+  App Attest.
+</p>
 <ul>
-  <li><strong>Bluesky sign-in.</strong> Bluesky asks apps to prove who they are when you sign in. The service signs that proof for Influx. Only a genuine, unmodified copy of Influx can ask, which it shows with Apple's App Attest. For each installation, the service keeps the public half of the installation's App Attest key, a counter, and the record Apple issues for it. None of these names you or your account. The service never sees your password or your posts. Your network address is used only to limit how often anyone can ask, and it is not stored.</li>
-  <li><strong>Performance reports, in test builds only.</strong> Test builds, installed through TestFlight or by the developers themselves, send a short report about once a day: the device model, the system version, the Influx build, and Apple's performance figures (MetricKit) for how smoothly the timeline scrolled and how long the app took to start and to come back. If you connect Sammy, the report also counts how its pictures and videos loaded (straight from where they are published, or through Sammy, and how often Sammy asked Influx to slow down) and how long pictures took to arrive, in broad ranges. A report carries no account, post, source, picture address or reading data. Like a sign-in request, each upload is checked with the installation's App Attest key, so only a genuine copy of Influx can send one, but the report is kept without that key and without your network address. Only the developers can read the reports back; we use them to check each build against Influx's speed targets. Reports are kept for 90 days. Builds from the App Store send none.</li>
+  <li>
+    <strong>What it keeps.</strong> For each installation, the service keeps the public half
+    of the installation's App Attest key, a counter, and the record Apple issues for it.
+    None of these names you or your account.
+  </li>
+  <li>
+    <strong>What it does not keep or see.</strong> The service never sees your password or
+    your posts. It uses your network address only to limit how often anyone can ask, and
+    does not store it.
+  </li>
+</ul>
+
+<h3>Performance reports (test builds only)</h3>
+<p>
+  <strong>Builds from the App Store send no performance reports.</strong> Only test builds,
+  installed through TestFlight or by the developers themselves, send a short report about
+  once a day.
+</p>
+<ul>
+  <li>
+    <strong>What a report includes.</strong> Your device model, your system version, the
+    Influx build, and Apple's performance figures (MetricKit) for how smoothly the timeline
+    scrolled and how long the app took to start and to come back.
+  </li>
+  <li>
+    <strong>If you connect Sammy.</strong> The report also counts how Sammy's pictures and
+    videos loaded (straight from where they are published, or through Sammy, and how often
+    Sammy asked Influx to slow down) and how long pictures took to arrive, in broad ranges.
+  </li>
+  <li>
+    <strong>What a report never includes.</strong> No account, post, source, picture address
+    or reading data.
+  </li>
+  <li>
+    <strong>How uploads are checked.</strong> Like a Bluesky sign-in request, each upload is
+    checked with the installation's App Attest key so only a genuine copy of Influx can send
+    one. The report itself is kept without that key and without your network address.
+  </li>
+  <li>
+    <strong>Who reads them and for how long.</strong> Only the developers can read the
+    reports back. We use them to check each build against Influx's speed targets. Reports
+    are kept for 90 days.
+  </li>
 </ul>
 
 <h2>Influx Premium</h2>
-<p>Influx Premium is an optional service from Bespoke Bits. It carries your place in each timeline, and which posts you have read, from device to device in moments. When you turn on Check feeds with Influx Premium, it also fetches your RSS feeds for you, and your devices get new articles through one connection to it instead of fetching each feed themselves. It is off until you sign in to it with Sign in with Apple, in the app. You do not need Influx Premium to sync: without it, Influx syncs through iCloud, as before. Influx Premium runs on a server that Bespoke Bits rents from a cloud hosting company, and connections to it pass through Cloudflare.</p>
-
-<h3>What it keeps</h3>
+<p>
+  Influx Premium (formerly called Influx Cloud) is an optional service from us. It is off
+  until you sign in to it with Sign in with Apple in the app. You do not need Influx Premium
+  to sync: without it, Influx syncs through iCloud, as before.
+</p>
+<p>
+  Influx Premium carries your place in each timeline, and which posts you have read, from
+  device to device in moments. When you turn on Check feeds with Influx Premium, it also
+  fetches your RSS feeds for you, and your devices get new articles through one connection
+  to Influx Premium instead of fetching each feed themselves.
+</p>
+<p>
+  Influx Premium runs on a server we rent from a cloud hosting company. Connections to it
+  pass through Cloudflare.
+</p>
+<h3>What Influx Premium keeps</h3>
 <ul>
-  <li><strong>An identifier for your Apple Account.</strong> Sign in with Apple gives Influx an identifier for your Apple Account that Apple makes for Bespoke Bits' apps alone. Influx Premium also keeps a random ID of its own for you, and when you first signed in.</li>
-  <li><strong>Your feed list.</strong> The address of each RSS feed you read through Influx Premium, up to 500. A feed at a private address, such as a Tailscale address or one with a password in it, never goes to Influx Premium: your devices keep fetching it themselves. If Influx Premium can't reach a feed because its address works only on your own network, it stops trying, your devices fetch that feed themselves, and Influx Premium deletes the feed's address and anything it stored for it within 7 days. Your views, filters and settings never go to Influx Premium.</li>
-  <li><strong>Your place in each timeline, sealed.</strong> Your devices seal each reading place and last-read marker before they send it, with a key that is kept in your iCloud Keychain and never goes to Influx Premium. Influx Premium keeps the sealed copies, their sizes, and the order in which they changed. It cannot tell which view a place belongs to, where in the timeline it is, or what you read. Your devices also send, sealed the same way, where recent posts sit in your timeline and which ones you have read, and take each entry out after seven days. The posts themselves are never sent.</li>
-  <li><strong>Automatic sign-in.</strong> Once you sign in to Influx Premium, Influx can sign in your other devices through iCloud Keychain. It shares a sign-in code and the Apple Account identifier described above. Influx Premium keeps only a one-way hash of the code. The code stops working when the session that issued it ends. Signing out on one device leaves the others signed in.</li>
-  <li><strong>Your devices' sessions.</strong> Each device that signs in gets its own session. Influx Premium keeps only a one-way hash of it, when it was made, and when it was last used, to within 15 minutes. Signing out on a device removes its session from Influx Premium. A session that goes unused for 180 days ends.</li>
+  <li>
+    <strong>An identifier for your Apple Account.</strong> Sign in with Apple gives Influx
+    an identifier for your Apple Account that Apple makes for Bespoke Bits apps alone.
+    Influx Premium also keeps a random ID of its own for you, and when you first signed in.
+  </li>
+  <li>
+    <strong>Your subscription.</strong> If you subscribe, Influx Premium checks the purchase
+    with Apple's App Store and keeps a record of it: the App Store's number for the
+    purchase, which app and plan it is for, whether it is a test purchase, when the paid
+    period (or Apple's billing grace period) ends, whether it was refunded or revoked, and
+    when it last checked. It stores no price, card or billing details.
+  </li>
+
+  <li>
+    <strong>Your RSS feed list.</strong> Influx Premium keeps the address of each RSS feed
+    you read through it, up to 500. Private feed addresses (such as a Tailscale address or
+    one with a password in it) never go to Influx Premium, and your devices keep fetching
+    them themselves. If Influx Premium cannot reach a feed because its address works only on
+    your own network, it stops trying and your devices fetch it themselves. Influx Premium
+    then deletes the feed's address and anything it stored for it within 7 days. When a
+    subscription ends, Influx Premium deletes your feed list 30 days later.
+  </li>
+  <li>
+    <strong>Articles from your RSS feeds.</strong> When you check feeds with Influx Premium,
+    it stores the articles it fetches from your RSS feeds so it can hand them to your
+    devices. Articles are stored by feed, not by person: people who read the same feed get
+    the same stored copy. Each article is deleted 30 days after it arrived. A feed nobody
+    reads through Influx Premium any more is deleted with its articles 7 days after the last
+    person removes it.
+  </li>
+  <li>
+    <strong>Your place in each timeline, sealed.</strong> Before sending a reading place or
+    last-read marker, your devices seal it with a key kept in your iCloud Keychain that
+    never goes to Influx Premium. Influx Premium keeps the sealed copies, their sizes, and
+    the order in which they changed. It cannot tell which view a place belongs to, where in
+    the timeline it is, or what you read.
+  </li>
+  <li>
+    <strong>Recent posts in your timeline, sealed.</strong> Sealed the same way, your
+    devices also send where recent posts sit in your timeline and which ones you have read.
+    Your devices take each entry out after 7 days. Your devices never send the posts
+    themselves.
+  </li>
+  <li>
+    <strong>Automatic sign-in.</strong> Once you sign in to Influx Premium, Influx can sign
+    in your other devices through iCloud Keychain by sharing a sign-in code and the Apple
+    Account identifier above. Influx Premium keeps only a one-way hash of the code. The code
+    stops working when the session that issued it ends. Signing out on one device leaves
+    your other devices signed in.
+  </li>
+  <li>
+    <strong>Your devices' sessions.</strong> Each device that signs in gets its own session.
+    Influx Premium keeps only a one-way hash of the session, when it was made, and when it
+    was last used, to within 15 minutes. Signing out on a device removes its session from
+    Influx Premium. A session that goes unused for 180 days ends.
+  </li>
 </ul>
 
-<h3>What it never gets</h3>
+<h3>What Influx Premium never gets</h3>
 <ul>
-  <li>Your sign-ins and posts for Bluesky, Mastodon or Sammy. They are never sent to Influx Premium.</li>
   <li>Your name or your email address. Influx asks Sign in with Apple for neither.</li>
+  <li>
+    Your sign-ins and posts for Bluesky, Mastodon or Sammy. They are never sent to Influx
+    Premium.
+  </li>
+  <li>Your views, filters and settings.</li>
+  <li>
+    The key your devices use to seal your reading places and read markers. It stays in your
+    iCloud Keychain.
+  </li>
+  <li>
+    Feeds at private addresses, such as a Tailscale address or one with a password in it.
+  </li>
 </ul>
 
 <h3>Logs and backups</h3>
-<p>Log lines name you at most by Influx Premium's random ID for you, never by your Apple Account identifier. Influx Premium backs up its data every day. The backups on the server are kept for 14 days, on its encrypted disk. A copy of each is encrypted so that only a key kept off the server can open it, and is stored elsewhere for about a month. Every copy is gone within about five weeks.</p>
+<ul>
+  <li>
+    <strong>Logs.</strong> Log lines name you at most by Influx Premium's random ID for you,
+    never by your Apple Account identifier.
+  </li>
+  <li>
+    <strong>Server backups.</strong> Influx Premium backs up its data every day. Backups on
+    the server are kept for 14 days, on its encrypted disk.
+  </li>
+  <li>
+    <strong>Off-server backups.</strong> A copy of each backup is encrypted so that only a
+    key kept off the server can open it, and is stored elsewhere for about a month.
+  </li>
+  <li><strong>When copies expire.</strong> Every copy is gone within about five weeks.</li>
+</ul>
 
 <h3>Deleting your data</h3>
-<p>In the Influx Premium section of the app, choose Delete My Influx Premium Data&hellip;. Influx Premium then deletes at once your Apple Account identifier, its ID for you, your feed list, everything your devices sealed and your sessions, and signs every one of your devices out of Influx Premium. Your devices then fetch your feeds themselves again, and Influx keeps syncing through iCloud, as before. Copies in backups go when those backups are deleted, within about five weeks.</p>
-<p>Before it deletes, Influx asks you to sign in with Apple once more, to confirm that it is you. Influx Premium then asks Apple to remove Influx from the Sign in with Apple list in your Apple Account settings. For that, it keeps the token Apple gives and a one-way hash of your Apple Account identifier until Apple answers, for a day at most. If that sign-in fails, Influx offers to delete your data without it; Influx then stays in that list until you remove it there.</p>
+<p>
+  To delete your data, choose <strong>Delete My Influx Premium Data&hellip;</strong> in the
+  Influx Premium section of the app.
+</p>
+<ul>
+  <li>
+    <strong>Deleted at once.</strong> Influx Premium deletes your Apple Account identifier,
+    its random ID for you, your subscription record, your feed list, everything your devices
+    sealed and your sessions at once. It also signs every one of your devices out of Influx
+    Premium.
+  </li>
+  <li>
+    <strong>After deletion.</strong> Your devices fetch your feeds themselves again, and
+    Influx keeps syncing through iCloud, as before. Stored articles stay with their feed.
+    Each article is deleted 30 days after it arrived, and a feed nobody reads through Influx
+    Premium any more is deleted with its articles 7 days after the last person removes it.
+  </li>
+  <li>
+    <strong>Backups.</strong> Copies in backups go when those backups are deleted, within
+    about five weeks.
+  </li>
+</ul>
+<p>
+  Before deleting, Influx asks you to sign in with Apple once more to confirm that it is
+  you. Influx Premium then asks Apple to remove Influx from the Sign in with Apple list in
+  your Apple Account settings. For that, Influx Premium keeps the token Apple gives and a
+  one-way hash of your Apple Account identifier until Apple answers, for at most a day.
+</p>
+<p>
+  If that sign-in fails, Influx offers to delete your data without it. Influx then stays in
+  the Sign in with Apple list in your Apple Account settings until you remove it there.
+</p>
 
 <h2>Children</h2>
-<p>Influx is not meant for children under 13, and we do not knowingly collect anything from them.</p>
+<p>
+  Influx is not meant for children under 13, and we do not knowingly collect anything from
+  them.
+</p>
 
 <h2>Changes</h2>
 <p>If this policy changes, this page will say so and show a new date.</p>
 
 <h2>Contact</h2>
-<p>Questions about privacy: <a href="mailto:influx-feedback@bespokebits.dev">influx-feedback@bespokebits.dev</a>.</p>
+<p>
+  Questions about privacy:
+  <a href="mailto:influx-feedback@bespokebits.dev">influx-feedback@bespokebits.dev</a>.
+</p>
 </body>
 </html>
