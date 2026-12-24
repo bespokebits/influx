@@ -157,6 +157,18 @@ final class TimelineTests: XCTestCase {
         let quotePage = app.navigationBars["Quoted post"]
         XCTAssertTrue(quotePage.waitForExistence(timeout: 5))
         quotePage.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(quotePage.waitForNonExistence(timeout: 5))
+        // The app draws the back button, so both of the system's swipes are
+        // checked too: from the edge, and across the page.
+        for start in [0.002, 0.3] {
+            XCTAssertTrue(quote.waitForExistence(timeout: 5))
+            quote.tap()
+            XCTAssertTrue(quotePage.waitForExistence(timeout: 5))
+            swipeRight(app, from: start)
+            XCTAssertTrue(quotePage.waitForNonExistence(timeout: 5), "a swipe from \(start) didn't go back")
+        }
+        // Nothing lies below the first page: a swipe there leaves it be.
+        swipeRight(app, from: 0.002)
         XCTAssertTrue(app.buttons["thread-done"].waitForExistence(timeout: 5))
         // The post that opens its own thread takes on the card's identifier
         // too, so the card is the one that reads as the card.
@@ -173,6 +185,15 @@ final class TimelineTests: XCTestCase {
         XCTAssertTrue(app.buttons["Unlike"].firstMatch.waitForExistence(timeout: 5))
         app.buttons["thread-done"].tap()
         XCTAssertTrue(timeline.waitForExistence(timeout: 5))
+    }
+
+    /// Quicker than `.fast`, which the system's own swipe sometimes lets
+    /// spring back.
+    @MainActor
+    private func swipeRight(_ app: XCUIApplication, from x: Double) {
+        let start = app.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.6))
+        start.press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.6)),
+                    withVelocity: XCUIGestureVelocity(2000), thenHoldForDuration: 0)
     }
 
     /// Pulling up past the newest row refreshes. On the sample timeline a

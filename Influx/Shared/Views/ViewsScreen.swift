@@ -17,8 +17,10 @@ struct ViewEditorSheet: View {
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Done") { dismiss() }
+                            .buttonStyle(BarButtonStyle(confirms: true))
                             .accessibilityIdentifier("views-done")
                     }
+                    .sharedBackgroundVisibility(.hidden)
                 }
         }
         .tint(Color.paint(Broadsheet.ink))
@@ -36,21 +38,17 @@ struct DeleteViewConfirmation: ViewModifier {
     var deleted: () -> Void = {}
 
     func body(content: Content) -> some View {
-        content.confirmationDialog(
+        content.flatConfirmation(
             "Delete \(view?.name ?? "this view")?",
             isPresented: Binding(get: { view != nil }, set: { if !$0 { view = nil } }),
-            titleVisibility: .visible,
-            presenting: view
-        ) { doomed in
-            Button("Delete View", role: .destructive) {
-                Task {
-                    await views.delete(doomed)
-                    deleted()
-                }
+            message: "Its filters go with it. Your sources and posts stay.",
+            confirm: "Delete View", confirmID: "delete-view-confirm"
+        ) { [view = self.view] in
+            guard let view else { return }
+            Task {
+                await views.delete(view)
+                deleted()
             }
-            .accessibilityIdentifier("delete-view-confirm")
-        } message: { _ in
-            Text("Its filters go with it. Your sources and posts stay.")
         }
     }
 }
@@ -102,6 +100,7 @@ private struct ViewEditor: View {
             }
         }
         .formStyle(.grouped)
+        .flatButtons()
         .navigationTitle(isAll ? "All" : view?.name ?? "View")
         .onAppear { name = view?.name ?? "" }
         .onDisappear { if let view { rename(view) } }
@@ -196,7 +195,9 @@ struct NewViewSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                        .buttonStyle(BarButtonStyle())
                 }
+                .sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Add") {
                         Task {
@@ -207,9 +208,11 @@ struct NewViewSheet: View {
                             dismiss()
                         }
                     }
+                    .buttonStyle(BarButtonStyle(confirms: true))
                     .accessibilityIdentifier("new-view-confirm")
                     .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || selection.isEmpty)
                 }
+                .sharedBackgroundVisibility(.hidden)
             }
         }
         #if os(macOS)
@@ -293,10 +296,8 @@ private struct AddFilterSheet: View {
                     .textInputAutocapitalization(.never)
                     #endif
                     .accessibilityIdentifier("filter-pattern")
-                Picker("Match", selection: $match) {
-                    Text("Keyword").tag(ContentFilter.Match.keyword)
-                    Text("Regular Expression").tag(ContentFilter.Match.regex)
-                }
+                FlatPicker(title: "Match", selection: $match,
+                           options: [(.keyword, "Keyword"), (.regex, "Regular Expression")])
                 .accessibilityIdentifier("filter-match")
                 Text("Hides matching rows in \(views.name(of: viewID)).")
                     .font(.footnote)
@@ -313,7 +314,9 @@ private struct AddFilterSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                        .buttonStyle(BarButtonStyle())
                 }
+                .sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Add") {
                         let filter = filter
@@ -322,9 +325,11 @@ private struct AddFilterSheet: View {
                             dismiss()
                         }
                     }
+                    .buttonStyle(BarButtonStyle(confirms: true))
                     .accessibilityIdentifier("add-filter-confirm")
                     .disabled(!filter.isValid)
                 }
+                .sharedBackgroundVisibility(.hidden)
             }
         }
         #if os(macOS)

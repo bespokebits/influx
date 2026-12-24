@@ -33,13 +33,17 @@ struct RowDetailsScreen: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done", action: close)
+                        .buttonStyle(BarButtonStyle(confirms: true))
                         .accessibilityIdentifier("row-details-done")
                 }
+                .sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .primaryAction) {
                     Button(copied ? "Copied" : "Copy") { copy() }
+                        .buttonStyle(BarButtonStyle())
                         .disabled(text == nil)
                         .accessibilityIdentifier("row-details-copy")
                 }
+                .sharedBackgroundVisibility(.hidden)
             }
         }
         .task { text = await Self.details(of: row, in: store) }

@@ -1,6 +1,6 @@
 # Influx
 
-<img src="Influx/iOS/Assets.xcassets/AppIcon.appiconset/AppIcon.png" alt="Influx app icon: three coloured slips dropping into an ink tray" width="128" align="right">
+<img src="Influx/iOS/Assets.xcassets/AppIcon.appiconset/AppIcon.png" alt="Influx app icon: three coloured sheets of paper dropping into a slot" width="128" align="right">
 
 **The feed you can finish.** Influx puts Bluesky, Mastodon and RSS in one
 timeline, oldest first. Read to the end and you're caught up. It runs on

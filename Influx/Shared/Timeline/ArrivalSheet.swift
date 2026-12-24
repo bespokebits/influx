@@ -23,8 +23,9 @@ struct ArrivalSheet: View {
                         Text("Loading…").foregroundStyle(.secondary)
                     }
                     NavigationLink("Row Details") {
-                        RowDetailsScreen(store: store, row: row, close: close)
+                        RowDetailsScreen(store: store, row: row, close: close).flatBackButton()
                     }
+                    .buttonStyle(.borderless)
                     .padding(.top, 8)
                     .accessibilityIdentifier("arrival-row-details")
                 }
@@ -40,8 +41,10 @@ struct ArrivalSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done", action: close)
+                        .buttonStyle(BarButtonStyle(confirms: true))
                         .accessibilityIdentifier("arrival-done")
                 }
+                .sharedBackgroundVisibility(.hidden)
             }
         }
         .task { explanation = await Self.explanation(of: row, in: store) }

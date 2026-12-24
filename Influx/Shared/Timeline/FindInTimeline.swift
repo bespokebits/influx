@@ -286,3 +286,49 @@ struct ReturnFromResultButton: View {
         }
     }
 }
+
+#if os(macOS)
+/// Find's field in the window's toolbar: a hairline capsule on the bar.
+/// A click in it opens Find as ⌘F does; Esc closes it.
+struct FindField: View {
+    @Bindable var find: TimelineFind
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(Color.paint(Broadsheet.ink2))
+                .accessibilityHidden(true)
+            TextField("Find in Timeline", text: $find.query,
+                      prompt: Text("Find in Timeline").foregroundStyle(Color.paint(Broadsheet.ink2)))
+                .textFieldStyle(.plain)
+                .focused($focused)
+                .autocorrectionDisabled()
+                .accessibilityIdentifier("find-field")
+                .onExitCommand { find.cancel() }
+            if !find.query.isEmpty {
+                Button("Clear", systemImage: "xmark") { find.query = "" }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.plain)
+                    .imageScale(.small)
+                    .foregroundStyle(Color.paint(Broadsheet.ink2))
+                    .accessibilityIdentifier("find-clear")
+            }
+        }
+        .font(.system(size: 13))
+        .foregroundStyle(Color.paint(Broadsheet.ink))
+        .padding(.horizontal, 10)
+        .frame(height: 28)
+        .overlay(Capsule(style: .circular).strokeBorder(Color.paint(Broadsheet.rule)))
+        .contentShape(Capsule(style: .circular))
+        .onTapGesture { focused = true }
+        .onChange(of: find.focusRequest) { focused = true }
+        .onChange(of: focused) { _, isFocused in
+            if isFocused { find.isPresented = true } else if find.query.isEmpty { find.isPresented = false }
+        }
+        .onChange(of: find.isPresented) { _, isPresented in
+            if !isPresented { focused = false }
+        }
+    }
+}
+#endif

@@ -133,6 +133,7 @@ struct AccountScreen: View {
                 Text("Signing out removes this account's posts from Influx on this device.")
             }
         }
+        .flatButtons()
         .navigationTitle(account.name)
         .task { await loadLists() }
         // A refresh pass switches on a feed the account gained since the
@@ -149,24 +150,17 @@ struct AccountScreen: View {
         }
         // Switching off a Sammy account's last feed would leave a connection
         // with nothing to show, so it offers to end the connection instead.
-        .confirmationDialog("Disconnect Sammy?", isPresented: $confirmsDisconnect, titleVisibility: .visible) {
-            Button("Disconnect", role: .destructive) {
-                Task {
-                    await accounts.signOut(account)
-                    dismiss()
-                }
-            }
-            .accessibilityIdentifier("sammy-disconnect")
-        } message: {
-            Text("That's the last feed from \(account.name). Disconnecting ends Influx's connection to your Sammy account and removes its posts from Influx.")
-        }
-        .confirmationDialog("Sign out of \(account.name)?", isPresented: $confirmsSignOut) {
-            Button("Sign Out", role: .destructive) {
-                Task {
-                    await accounts.signOut(account)
-                    dismiss()
-                }
-            }
+        .flatConfirmation("Disconnect Sammy?", isPresented: $confirmsDisconnect,
+                          message: "That's the last feed from \(account.name). Disconnecting ends Influx's connection to your Sammy account and removes its posts from Influx.",
+                          confirm: "Disconnect", confirmID: "sammy-disconnect") { signOut() }
+        .flatConfirmation("Sign out of \(account.name)?", isPresented: $confirmsSignOut,
+                          confirm: "Sign Out", confirmID: "sign-out-confirm") { signOut() }
+    }
+
+    private func signOut() {
+        Task {
+            await accounts.signOut(account)
+            dismiss()
         }
     }
 
@@ -397,21 +391,26 @@ struct AddSammySheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", action: close)
+                        .buttonStyle(BarButtonStyle())
                         .accessibilityIdentifier("sammy-cancel")
                 }
+                .sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .confirmationAction) {
                     if isWorking {
                         ProgressView()
                     } else if let offer, !offer.isEmpty {
                         Button("Save", action: save)
+                            .buttonStyle(BarButtonStyle(confirms: true))
                             .accessibilityIdentifier("sammy-save")
                             .disabled(ticked.isEmpty)
                     } else if offer == nil {
                         Button("Sign In", action: signIn)
+                            .buttonStyle(BarButtonStyle(confirms: true))
                             .accessibilityIdentifier("sammy-sign-in")
                             .disabled(server.trimmingCharacters(in: .whitespaces).isEmpty)
                     }
                 }
+                .sharedBackgroundVisibility(.hidden)
             }
         }
         #if os(macOS)

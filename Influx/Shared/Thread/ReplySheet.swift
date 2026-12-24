@@ -38,12 +38,9 @@ struct ReplySheet: View {
             if let options {
                 Text("From \(options.account)").font(.caption)
                 if !options.visibilities.isEmpty {
-                    Picker("Visibility", selection: $visibility) {
-                        if visibility == nil { Text("Choose visibility").tag(nil as ReplyVisibility?) }
-                        ForEach(options.visibilities, id: \.self) { scope in
-                            Text(scope.title).tag(Optional(scope))
-                        }
-                    }
+                    FlatPicker(title: "Visibility", selection: $visibility,
+                               options: (visibility == nil ? [(nil, "Choose visibility")] : [])
+                                   + options.visibilities.map { (Optional($0), $0.title) })
                     .disabled(sending)
                 }
                 Text("\(options.remaining(text)) characters left").font(.caption)

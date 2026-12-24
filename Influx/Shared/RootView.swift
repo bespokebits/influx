@@ -19,12 +19,16 @@ struct RootView: View {
     @State private var desk: Desk
     /// Showing the reader must never change the user's sidebar choice.
     @State private var sidebar: NavigationSplitViewVisibility = .detailOnly
+    #if os(iOS)
     @FocusState private var findFocused: Bool
+    #endif
     @Environment(\.scenePhase) private var scenePhase
     /// When the app last went to the background, for how long it was away.
     @State private var wentAwayAt: ContinuousClock.Instant?
     #if os(macOS)
     @State private var windowTimeline = WindowTimeline()
+    /// The width under the window's toolbar, which Find's field fits.
+    @State private var detailWidth: CGFloat = 800
     @Environment(\.controlActiveState) private var activeState
     #endif
 
@@ -103,6 +107,9 @@ struct RootView: View {
         NavigationSplitView(columnVisibility: $sidebar) {
             DeskSidebar(app: app, desk: desk, open: { library = $0 }, showSettings: { showsSettings = true })
                 .navigationSplitViewColumnWidth(min: 200, ideal: DeskLayout.sidebarWidth - 20, max: 320)
+                #if os(macOS)
+                .toolbar(removing: .sidebarToggle)
+                #endif
         } detail: {
             VStack(spacing: 0) {
                 SignInAlert(accounts: app.accounts, states: app.feeds.states)
@@ -115,21 +122,37 @@ struct RootView: View {
             #if os(iOS)
             .toolbar(.hidden, for: .navigationBar)
             #else
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { detailWidth = $0 }
             .navigationTitle(app.views.selectedName)
             // The window's own title would take the title of the page in
             // the pane, whose stack reaches the window's toolbar. The view's
             // name and its count go in an item of their own instead.
             .toolbar(removing: .title)
             .toolbar {
+                // The system's own sidebar button and search field keep their
+                // glass whatever is asked of them, so both are the app's.
                 ToolbarItem(placement: .navigation) {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(app.views.selectedName)
-                            .font(.headline)
-                        Text(aheadLine)
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                    Button("Toggle Sidebar", systemImage: "sidebar.leading") {
+                        withAnimation { sidebar = sidebar == .detailOnly ? .all : .detailOnly }
                     }
-                    .lineLimit(1)
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(FlatButtonStyle())
+                    .font(.system(size: 15))
+                    .help("Show or hide the sidebar")
+                    .accessibilityIdentifier("toggle-sidebar")
+                }
+                .sharedBackgroundVisibility(.hidden)
+                ToolbarItem(placement: .navigation) {
+                    AtMost(width: nameWidth) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(app.views.selectedName)
+                                .font(.headline)
+                            Text(aheadLine)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                        }
+                        .lineLimit(1)
+                    }
                     .padding(.horizontal, 6)
                     .accessibilityElement(children: .combine)
                     .accessibilityIdentifier("desk-title")
@@ -137,15 +160,27 @@ struct RootView: View {
                 .sharedBackgroundVisibility(.hidden)
                 // Find stays at the trailing end, where the title kept it.
                 ToolbarSpacer(.flexible)
+                ToolbarItem {
+                    FindField(find: find)
+                        .frame(width: findWidth)
+                }
+                .sharedBackgroundVisibility(.hidden)
             }
             #endif
         }
-        #if os(macOS)
-        .searchable(text: $find.query, isPresented: $find.isPresented, placement: .toolbar, prompt: "Find in Timeline")
-        .searchFocused($findFocused)
-        #endif
         .onAppear { desk.watch() }
     }
+
+    #if os(macOS)
+    /// Find and the view's name share the bar, and neither may be pushed
+    /// into the system's overflow button: a long name is cut short first.
+    private var findWidth: CGFloat { min(260, max(140, detailWidth - 330)) }
+    private var nameWidth: CGFloat {
+        // The window's buttons sit in the same bar while the sidebar is shut.
+        let controls: CGFloat = sidebar == .detailOnly ? 180 : 100
+        return max(60, detailWidth - controls - findWidth)
+    }
+    #endif
 
     /// "214 ahead · Oldest first".
     private var aheadLine: String {
@@ -265,7 +300,9 @@ struct RootView: View {
                 }
                 Task { await ItemLinkRoute.open(url, store: app.store, views: app.views, items: items) }
             }
+            #if os(iOS)
             .onChange(of: find.focusRequest) { findFocused = true }
+            #endif
             .onChange(of: jumps.rowsChanged) { find.rowsChanged() }
             .sheet(isPresented: $showsSettings) {
                 SettingsScreen(feeds: app.feeds, accounts: app.accounts, requests: app.sourcesRequests, inbox: app.sammyInbox,
@@ -505,6 +542,7 @@ private struct StoreErrorView: View {
             Text("Check that your disk has free space, then try again.\n\n\(error.localizedDescription)")
         } actions: {
             Button("Try Again", action: retry)
+                .buttonStyle(PillButtonStyle())
                 .accessibilityIdentifier("store-retry")
         }
         .accessibilityIdentifier("store-error")
@@ -523,3 +561,18 @@ private struct SignInWatch: Equatable {
 
     private var needing: [String] { accounts.filter { $0.needsSignIn(states) }.map(\.id) }
 }
+
+#if os(macOS)
+/// Takes its content's own width, up to `width`.
+private struct AtMost: Layout {
+    let width: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        subviews.first?.sizeThatFits(ProposedViewSize(width: width, height: nil)) ?? .zero
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(width: width, height: nil))
+    }
+}
+#endif

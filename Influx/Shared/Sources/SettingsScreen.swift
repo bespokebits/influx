@@ -45,6 +45,7 @@ struct SettingsScreen: View {
                         ForEach(accounts.accounts) { account in
                             NavigationLink {
                                 AccountScreen(account: account, accounts: accounts, states: feeds.states, inbox: inbox)
+                                    .flatBackButton()
                             } label: {
                                 HStack(alignment: .firstTextBaseline, spacing: 14) {
                                     SourceDot(color: account.service.dotColor)
@@ -112,6 +113,7 @@ struct SettingsScreen: View {
                                 .modifier(LabelRow(rule: rule))
                             NavigationLink {
                                 ViewSettingsScreen(store: views.store)
+                                    .flatBackButton()
                             } label: {
                                 Label("Transfer Views & Filters", systemImage: "arrow.left.arrow.right")
                             }
@@ -165,7 +167,9 @@ struct SettingsScreen: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
+                        .buttonStyle(BarButtonStyle(confirms: true))
                 }
+                .sharedBackgroundVisibility(.hidden)
             }
             #endif
             .onChange(of: requests.pending, initial: true) { takeRequest() }

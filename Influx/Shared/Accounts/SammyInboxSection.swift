@@ -112,14 +112,9 @@ struct SammyInboxSection: View {
         .task(id: [summary.isOn, isConnecting]) {
             addsHere = await inbox.addsToInbox(account.id)
         }
-        .alert("Let Influx add to your Inbox?", isPresented: $asksApproval) {
-            Button("Cancel", role: .cancel) {}
-            Button("Continue") {
-                Task { await inbox.set(true, for: account, approve: true) }
-            }
-            .accessibilityIdentifier("sammy-inbox-continue")
-        } message: {
-            Text(Self.approvalMessage)
+        .flatConfirmation("Let Influx add to your Inbox?", isPresented: $asksApproval, message: Self.approvalMessage,
+                          confirm: "Continue", confirmID: "sammy-inbox-continue", isDestructive: false) {
+            Task { await inbox.set(true, for: account, approve: true) }
         }
     }
 

@@ -61,6 +61,7 @@ struct SyncStatusView: View {
             }
 
             Button("Sync Now") { sync.tapped() }
+                .buttonStyle(PillButtonStyle())
                 .disabled(status.phase == .syncing || status.phase == .starting)
                 .accessibilityIdentifier("sync-now")
 
@@ -147,6 +148,7 @@ private struct DiagnosticsSharingRow: View {
                             sharing.share()
                         } else {
                             token = ""
+                            refused = false
                             pairing = true
                         }
                     } label: {
@@ -162,6 +164,7 @@ private struct DiagnosticsSharingRow: View {
                     // from scripts/diagnostics.mjs pair still works.
                     Button("Pair with a Token") {
                         token = ""
+                        refused = false
                         pairing = true
                     }
                     .font(.footnote)
@@ -171,17 +174,22 @@ private struct DiagnosticsSharingRow: View {
                 }
             }
         }
-        .alert("Share Diagnostics", isPresented: $pairing) {
-            TextField("Pairing token", text: $token)
-                .autocorrectionDisabled()
-            Button("Pair") { refused = !sharing.pair(with: token) }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Paste the token from scripts/diagnostics.mjs pair.")
+        .sheet(isPresented: $pairing) {
+            EntrySheet(title: "Share Diagnostics", confirmTitle: "Pair", confirmID: "pair-diagnostics-confirm",
+                       cancel: { pairing = false }, confirm: pair) {
+                TextField("Pairing token", text: $token)
+                    .autocorrectionDisabled()
+                    .onSubmit(pair)
+                Text(refused ? "That isn't a pairing token." : "Paste the token from scripts/diagnostics.mjs pair.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            }
         }
-        .alert("That isn't a pairing token", isPresented: $refused) {
-            Button("OK", role: .cancel) {}
-        }
+    }
+
+    private func pair() {
+        refused = !DiagnosticsSharing.shared.pair(with: token)
+        if !refused { pairing = false }
     }
 
     private func line(_ status: DiagnosticsUploader.Status) -> String {

@@ -40,8 +40,11 @@ struct ReadingPaneContent: View {
     }
 }
 
-/// The Reader's pages in the pane: its own header, then a navigation stack
-/// whose bar stays hidden, so the pane looks the same on iPad and Mac.
+/// The Reader's pages in the pane under its own header, so the pane looks
+/// the same on iPad and Mac. The iPad keeps them in a navigation stack with
+/// its bar hidden. A stack on the Mac takes a pushed page to the window: its
+/// toolbar gets the title and a back button on glass. So the Mac's pane
+/// lays its pages on top of each other itself, each keeping its place.
 struct ReaderPaneStack: View {
     let root: ReaderDestination
     let interactions: RowInteractions
@@ -56,18 +59,28 @@ struct ReaderPaneStack: View {
         VStack(spacing: 0) {
             header
             Rectangle().fill(Color.paint(Broadsheet.rule)).frame(height: 1)
+            #if os(iOS)
             NavigationStack(path: $path) {
                 ReaderPage(destination: root, interactions: interactions)
-                    #if os(iOS)
                     .toolbar(.hidden, for: .navigationBar)
-                    #endif
                     .navigationDestination(for: ReaderDestination.self) {
                         ReaderPage(destination: $0, interactions: interactions)
-                            #if os(iOS)
                             .toolbar(.hidden, for: .navigationBar)
-                            #endif
                     }
             }
+            #else
+            ZStack {
+                ForEach(Array(([root] + path).enumerated()), id: \.offset) { index, destination in
+                    let onTop = index == path.count
+                    ReaderPage(destination: destination, interactions: interactions)
+                        .opacity(onTop ? 1 : 0)
+                        .disabled(!onTop)
+                        .accessibilityHidden(!onTop)
+                        .environment(\.isTopReaderPage, onTop)
+                }
+            }
+            .environment(\.openReaderPage, { path.append($0) })
+            #endif
         }
         // A video played from the Reader stops with it.
         .onDisappear { VideoPlayback.stop() }
@@ -94,8 +107,9 @@ struct ReaderPaneStack: View {
         HStack(spacing: 8) {
             if !path.isEmpty {
                 Button { path.removeLast() } label: {
-                    Image(systemName: "chevron.left").frame(width: 32, height: 32).contentShape(Rectangle())
+                    Image(systemName: "chevron.left")
                 }
+                .buttonStyle(FlatButtonStyle())
                 .keyboardShortcut("[", modifiers: .command)
                 .help("Back")
                 .accessibilityLabel("Back")

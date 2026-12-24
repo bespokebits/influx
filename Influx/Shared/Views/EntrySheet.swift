@@ -25,6 +25,7 @@ struct EntrySheet<Content: View>: View {
             VStack(alignment: .leading, spacing: 8) {
                 content
             }
+            .flatButtons()
             .textFieldStyle(.roundedBorder)
             .controlSize(.large)
             .padding(.horizontal, MacSheetMetrics.margin)
@@ -53,16 +54,20 @@ struct EntrySheet<Content: View>: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", action: cancel)
+                        .buttonStyle(BarButtonStyle())
                 }
+                .sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .confirmationAction) {
                     if isWorking {
                         ProgressView()
                     } else {
                         Button(confirmTitle, action: confirm)
+                            .buttonStyle(BarButtonStyle(confirms: true))
                             .accessibilityIdentifier(confirmID)
                             .disabled(!canConfirm)
                     }
                 }
+                .sharedBackgroundVisibility(.hidden)
             }
         }
         #endif
@@ -120,13 +125,17 @@ struct MacSheet<Content: View, Confirm: View>: View {
 
 /// The Mac sheets' main button: ink on paper.
 struct InkButtonStyle: ButtonStyle {
+    /// Red for one that deletes or signs out.
+    var destructive = false
+
     func makeBody(configuration: Configuration) -> some View {
-        InkLabel(configuration: configuration)
+        InkLabel(configuration: configuration, destructive: destructive)
     }
 
     /// A view of its own, to know whether the button is enabled.
     private struct InkLabel: View {
         let configuration: Configuration
+        let destructive: Bool
         @Environment(\.isEnabled) private var isEnabled
 
         var body: some View {
@@ -135,7 +144,7 @@ struct InkButtonStyle: ButtonStyle {
                 .foregroundStyle(Color.paint(Broadsheet.paper))
                 .padding(.horizontal, 18)
                 .padding(.vertical, 6)
-                .background(Capsule().fill(Color.paint(Broadsheet.ink)))
+                .background(Capsule().fill(Color.paint(destructive ? Broadsheet.alarm : Broadsheet.ink)))
                 .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.35)
                 .contentShape(Capsule())
         }
@@ -150,17 +159,29 @@ struct PillButtonStyle: ButtonStyle {
     var verticalPadding: CGFloat = 5
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.callout.weight(.medium))
-            .foregroundStyle(Color.paint(Broadsheet.ink))
-            .padding(.horizontal, 12)
-            .padding(.vertical, verticalPadding)
-            // Circular ends: drawn in-process on the Mac, the default
-            // capsule's outline showed a short straight tick at each side.
-            .background(Capsule(style: .circular).fill(filled ? Color.paint(Broadsheet.wash) : .clear))
-            .overlay(Capsule(style: .circular).strokeBorder(Color.paint(Broadsheet.rule)))
-            .opacity(configuration.isPressed ? 0.6 : 1)
-            .contentShape(Capsule(style: .circular))
+        PillLabel(configuration: configuration, filled: filled, verticalPadding: verticalPadding)
+    }
+
+    /// A view of its own, to know whether the button is enabled.
+    private struct PillLabel: View {
+        let configuration: Configuration
+        let filled: Bool
+        let verticalPadding: CGFloat
+        @Environment(\.isEnabled) private var isEnabled
+
+        var body: some View {
+            configuration.label
+                .font(.callout.weight(.medium))
+                .foregroundStyle(Color.paint(Broadsheet.ink))
+                .padding(.horizontal, 12)
+                .padding(.vertical, verticalPadding)
+                // Circular ends: drawn in-process on the Mac, the default
+                // capsule's outline showed a short straight tick at each side.
+                .background(Capsule(style: .circular).fill(filled ? Color.paint(Broadsheet.wash) : .clear))
+                .overlay(Capsule(style: .circular).strokeBorder(Color.paint(Broadsheet.rule)))
+                .opacity(isEnabled ? (configuration.isPressed ? 0.6 : 1) : 0.35)
+                .contentShape(Capsule(style: .circular))
+        }
     }
 }
 

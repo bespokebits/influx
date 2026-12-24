@@ -51,12 +51,16 @@ struct ReaderSheet: View {
     var body: some View {
         NavigationStack {
             ReaderPage(destination: root, interactions: interactions)
-                .navigationDestination(for: ReaderDestination.self) { ReaderPage(destination: $0, interactions: interactions) }
+                .navigationDestination(for: ReaderDestination.self) {
+                    ReaderPage(destination: $0, interactions: interactions).flatBackButton()
+                }
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Done", action: close)
+                            .buttonStyle(BarButtonStyle(confirms: true))
                             .accessibilityIdentifier("thread-done")
                     }
+                    .sharedBackgroundVisibility(.hidden)
                 }
         }
         // A video played from the thread stops with it.
@@ -64,6 +68,38 @@ struct ReaderSheet: View {
         #if os(macOS)
         .frame(minWidth: 480, idealWidth: 680, minHeight: 520, idealHeight: 720)
         #endif
+    }
+}
+
+extension EnvironmentValues {
+    /// Opens a page on top, where the Reader keeps its own pages (the Mac's
+    /// pane). Nil in a navigation stack, which opens them itself.
+    @Entry var openReaderPage: (@MainActor (ReaderDestination) -> Void)?
+    /// False on a page of the Mac's pane while another lies on top of it.
+    /// Such a page stays mounted, so coming back to it is no `onAppear`.
+    @Entry var isTopReaderPage = true
+}
+
+/// A link to another page of the Reader, drawn as its label alone.
+struct ReaderLink<Label: View>: View {
+    let destination: ReaderDestination
+    let label: Label
+    @Environment(\.openReaderPage) private var openPage
+
+    init(to destination: ReaderDestination, @ViewBuilder label: () -> Label) {
+        self.destination = destination
+        self.label = label()
+    }
+
+    var body: some View {
+        Group {
+            if let openPage {
+                Button { openPage(destination) } label: { label }
+            } else {
+                NavigationLink(value: destination) { label }
+            }
+        }
+        .buttonStyle(.plain)
     }
 }
 
@@ -119,6 +155,7 @@ private struct ThreadPage: View {
     @State private var notice: String?
     @State private var replyTarget: Item?
     @State private var shownImage: ShownImage?
+    @Environment(\.isTopReaderPage) private var isTopPage
 
     private struct ShownImage: Identifiable {
         let media: Item.Media
@@ -169,7 +206,8 @@ private struct ThreadPage: View {
                 Text(notice)
                     .font(.footnote)
                     .padding(.horizontal, 14).padding(.vertical, 8)
-                    .background(.thinMaterial, in: Capsule())
+                    .background(Capsule(style: .circular).fill(Color.paint(Broadsheet.wash)))
+                    .overlay(Capsule(style: .circular).strokeBorder(Color.paint(Broadsheet.rule)))
                     .padding(.bottom, 16)
                     .task(id: notice) {
                         try? await Task.sleep(for: .seconds(3))
@@ -189,17 +227,8 @@ private struct ThreadPage: View {
         }
         // Back from a deeper thread page, where the reader may have acted
         // on the same posts: show them as they now stand.
-        .onAppear {
-            guard let thread else { return }
-            let posts = thread.ancestors + [thread.post] + thread.replies.map(\.item)
-            Task {
-                await findOwnBookmarks(of: posts)
-                // A post no action applies to (a rich post) stays without.
-                for item in posts where item.viewer != nil && !ownBookmarks.contains(item.mergeKey) {
-                    if let viewer = try? await interactions.actions.viewer(of: item) { viewers[item.mergeKey] = viewer }
-                }
-            }
-        }
+        .onAppear { refreshActions() }
+        .onChange(of: isTopPage) { if isTopPage { refreshActions() } }
         #if os(iOS)
         .fullScreenCover(item: $shownImage) { shown in ImageViewer(media: shown.media) { shownImage = nil } }
         #else
@@ -266,6 +295,18 @@ private struct ThreadPage: View {
     }
     #endif
 
+    private func refreshActions() {
+        guard let thread else { return }
+        let posts = thread.ancestors + [thread.post] + thread.replies.map(\.item)
+        Task {
+            await findOwnBookmarks(of: posts)
+            // A post no action applies to (a rich post) stays without.
+            for item in posts where item.viewer != nil && !ownBookmarks.contains(item.mergeKey) {
+                if let viewer = try? await interactions.actions.viewer(of: item) { viewers[item.mergeKey] = viewer }
+            }
+        }
+    }
+
     /// Finds which of `posts` have Influx's own bookmark, with its state.
     private func findOwnBookmarks(of posts: [Item]) async {
         for item in posts {
@@ -326,10 +367,10 @@ private struct ThreadPostView: View {
             if isFocus || !opensThread {
                 postText
             } else {
-                NavigationLink(value: ReaderDestination.thread(item)) { postText }.buttonStyle(.plain)
+                ReaderLink(to: .thread(item)) { postText }
             }
             if let card = item.linkCard, let url = URL(string: card.url), ["https", "http"].contains(url.scheme?.lowercased()) {
-                NavigationLink(value: ReaderDestination.article(ArticleDestination(card: card, url: url, longform: longform))) {
+                ReaderLink(to: .article(ArticleDestination(card: card, url: url, longform: longform))) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(card.site.uppercased()).font(.caption2).foregroundStyle(Color.paint(Broadsheet.ink2))
                         Text("\(card.title) ›").font(.system(.subheadline, design: .serif)).foregroundStyle(Color.paint(Broadsheet.ink))
@@ -482,7 +523,7 @@ struct ThreadQuoteCard: View {
 
     var body: some View {
         if !quote.isUnavailable {
-            NavigationLink(value: ReaderDestination.quote(quote)) { card }.buttonStyle(.plain)
+            ReaderLink(to: .quote(quote)) { card }
         } else if let url = quote.url.flatMap({ URL(string: $0) }) {
             Link(destination: url) { card }
                 .buttonStyle(.plain)

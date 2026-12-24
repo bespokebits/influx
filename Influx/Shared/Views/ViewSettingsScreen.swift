@@ -30,6 +30,7 @@ struct ViewSettingsScreen: View {
             }
         }
         .formStyle(.grouped)
+        .flatButtons()
         .navigationTitle(review == nil ? "Transfer Views & Filters" : "Review Import")
         .disabled(busy)
         .overlay { if busy { ProgressView() } }
@@ -37,8 +38,10 @@ struct ViewSettingsScreen: View {
             if review != nil {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Edit") { review = nil }
+                        .buttonStyle(BarButtonStyle())
                         .disabled(busy)
                 }
+                .sharedBackgroundVisibility(.hidden)
             }
             ToolbarItem(placement: .confirmationAction) {
                 if let review {
@@ -48,6 +51,7 @@ struct ViewSettingsScreen: View {
                             dismiss()
                         }
                     }
+                    .buttonStyle(BarButtonStyle(confirms: true))
                     .accessibilityIdentifier("transfer-apply")
                     .disabled(busy || review.isEmpty)
                 } else {
@@ -55,10 +59,12 @@ struct ViewSettingsScreen: View {
                         let input = text
                         perform { review = try await store.reviewViewSettings(input) }
                     }
+                    .buttonStyle(BarButtonStyle(confirms: true))
                     .accessibilityIdentifier("transfer-review")
                     .disabled(busy || text.isEmpty)
                 }
             }
+            .sharedBackgroundVisibility(.hidden)
         }
     }
 

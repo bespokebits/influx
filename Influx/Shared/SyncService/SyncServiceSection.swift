@@ -79,12 +79,9 @@ struct SyncServiceSection: View {
                 .buttonStyle(.borderless)
                 .disabled(service.working != nil)
                 .accessibilityIdentifier("sync-service-delete")
-                .confirmationDialog(Self.deleteTitle, isPresented: $confirmsDelete, titleVisibility: .visible) {
-                    Button("Delete", role: .destructive) { Task { await service.delete() } }
-                        .accessibilityIdentifier("sync-service-delete-confirm")
-                    Button("Cancel", role: .cancel) {}
-                } message: {
-                    Text(Self.deleteMessage)
+                .flatConfirmation(Self.deleteTitle, isPresented: $confirmsDelete, message: Self.deleteMessage,
+                                  confirm: "Delete", confirmID: "sync-service-delete-confirm") {
+                    Task { await service.delete() }
                 }
             }
         }
@@ -142,12 +139,9 @@ struct SyncServiceSection: View {
         .task(id: service.isSignedIn) { await service.readSubscription() }
         // On this row, which is always there: the delete button it follows
         // from may be gone by the time it shows.
-        .alert(Self.appleFailedTitle, isPresented: $service.offersDeleteWithoutApple) {
-            Button("Delete Without It", role: .destructive) { Task { await service.deleteWithoutApple() } }
-                .accessibilityIdentifier("sync-service-delete-without-apple")
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(Self.appleFailedMessage)
+        .flatConfirmation(Self.appleFailedTitle, isPresented: $service.offersDeleteWithoutApple, message: Self.appleFailedMessage,
+                          confirm: "Delete Without It", confirmID: "sync-service-delete-without-apple") {
+            Task { await service.deleteWithoutApple() }
         }
     }
 
@@ -348,8 +342,10 @@ struct CloudComparisonSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
+                        .buttonStyle(BarButtonStyle(confirms: true))
                         .accessibilityIdentifier("compare-done")
                 }
+                .sharedBackgroundVisibility(.hidden)
             }
         }
         .tint(Color.paint(Broadsheet.ink))

@@ -115,7 +115,7 @@ struct ArticlePage: View {
                         ProgressView("Loading article…")
                     } else {
                         Text("The full article is unavailable.").foregroundStyle(.secondary)
-                        if page.url != nil { Button("Try Again") { attempt += 1 } }
+                        if page.url != nil { Button("Try Again") { attempt += 1 }.buttonStyle(PillButtonStyle()) }
                     }
                 }
                 Divider()
