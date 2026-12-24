@@ -48,6 +48,11 @@ enum Broadsheet {
     /// A late row's received time and its arrow (#261): warm, 4.5:1 or more on paper in both themes.
     static let late = dynamic(light: (0.584, 0.353, 0.0), dark: (0.886, 0.651, 0.294))
 
+    /// The app icon's sheets of paper, for the loading screen.
+    static let sheetViolet = dynamic(light: (0.435, 0.329, 0.969), dark: (0.557, 0.471, 1.000))
+    static let sheetBlue = dynamic(light: (0.145, 0.529, 0.980), dark: (0.298, 0.608, 1.000))
+    static let sheetOrange = dynamic(light: (0.961, 0.463, 0.165), dark: (1.000, 0.557, 0.290))
+
     /// Source-dot palette, indexed by `Source.colorIndex`.
     static let sourceColors: [PlatformColor] = [
         rgb(0.20, 0.47, 0.95), rgb(0.42, 0.33, 0.85), rgb(0.55, 0.36, 0.80), rgb(0.80, 0.33, 0.20),

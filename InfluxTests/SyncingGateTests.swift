@@ -1,5 +1,5 @@
 // The "Syncing in Progress" screen: when it covers the timeline, when it
-// lifts, and which animation it shows (influx-dev #106).
+// lifts, and how its sheets move (influx-dev #106, #546).
 import Foundation
 import InfluxKit
 import Testing
@@ -8,10 +8,9 @@ import Testing
 @MainActor
 @Suite(.serialized) struct SyncingGateTests {
     private func gate(limit: Duration = .seconds(3), away: Duration = .seconds(30),
-                      retryAfter: Duration = .milliseconds(500), placeLimit: Duration = .seconds(10),
-                      defaults: UserDefaults? = nil) -> SyncingGate {
+                      retryAfter: Duration = .milliseconds(500), placeLimit: Duration = .seconds(10)) -> SyncingGate {
         SyncingGate(limit: limit, away: away, retryAfter: retryAfter, placeLimit: placeLimit,
-                    placePoll: .milliseconds(20), defaults: defaults)
+                    placePoll: .milliseconds(20))
     }
 
     // MARK: A place waiting for the posts before it (influx-dev #119)
@@ -409,16 +408,15 @@ import Testing
     }
 
     /// Asked again while up, as when the Mac and then its display wake, the
-    /// screen keeps its animation.
-    @Test func askedAgainWhileUpKeepsItsAnimation() throws {
-        let defaults = try #require(UserDefaults(suiteName: "SyncingGateTests-\(UUID())"))
-        let gate = gate(defaults: defaults)
+    /// screen stays up, so its sheets carry on.
+    @Test func askedAgainWhileUpStaysUp() {
+        let gate = gate()
         gate.show()
-        let first = gate.scene
         gate.show(waitingForNetwork: true)
-        #expect(gate.scene == first)
         #expect(gate.isShowing)
+        #expect(gate.lifted == nil)
         gate.syncFinished(.synced)
+        #expect(!gate.isShowing)
     }
 
     @Test func aSyncNoOneWaitsForChangesNothing() {
@@ -433,36 +431,6 @@ import Testing
         #expect(SyncingOverlay.text(for: .slow) == nil)
         #expect(SyncingOverlay.text(for: .offline) != nil)
         #expect(SyncingOverlay.text(for: .failed) != nil)
-    }
-
-    @Test func neverShowsTheSameAnimationTwiceRunning() throws {
-        let defaults = try #require(UserDefaults(suiteName: "SyncingGateTests-\(UUID())"))
-        let gate = gate(defaults: defaults)
-        var last: SyncingScene?
-        var seen: Set<SyncingScene> = []
-        for _ in 0..<60 {
-            gate.show()
-            #expect(gate.scene != last)
-            last = gate.scene
-            seen.insert(gate.scene)
-            gate.syncFinished(.synced)
-        }
-        // All six take turns.
-        #expect(seen == Set(SyncingScene.allCases))
-    }
-
-    @Test func remembersTheLastAnimationAcrossLaunches() throws {
-        let defaults = try #require(UserDefaults(suiteName: "SyncingGateTests-\(UUID())"))
-        defaults.set(SyncingScene.ribbon.rawValue, forKey: SyncingGate.lastSceneKey)
-        var picked: SyncingScene?
-        let gate = SyncingGate(defaults: defaults) { last in
-            picked = last
-            return .masthead
-        }
-        gate.show()
-        #expect(picked == .ribbon)
-        #expect(defaults.string(forKey: SyncingGate.lastSceneKey) == SyncingScene.masthead.rawValue)
-        gate.syncFinished(.synced)
     }
 
     /// The catch-up ending is what lifts the screen.
@@ -480,14 +448,66 @@ import Testing
         #expect(ended == [.synced, .failed(SyncStatus.offlineMessage)])
     }
 
-    /// Each scene keeps its motion in the loop: the same moment one period
-    /// on looks the same.
-    @Test func scenesLoop() {
-        typealias M = SyncingMotion
-        #expect(M.loop(0.5, 2) == M.loop(2.5, 2))
-        #expect(M.loop(0.1, 2, delay: 0.3) == 0)
-        #expect(SyncingScenes.fall(0.9, from: 0.55, depth: 52) == 52)
-        #expect(SyncingScenes.fall(0.5, from: 0.55, depth: 52) == 0)
+    // MARK: The sheets
+
+    /// The screen opens as the icon, so a short wait shows it whole.
+    @Test func theSheetsStandAsTheIconFirst() {
+        for index in SlotMotion.places.indices {
+            #expect(SlotMotion.sheet(index, at: 0) == SlotMotion.Sheet())
+            #expect(SlotMotion.sheet(index, at: SlotMotion.still) == SlotMotion.Sheet())
+        }
+    }
+
+    /// Sheets only ever move down: one slips into the slot, and it is out
+    /// of sight before the next one starts to fall from above.
+    @Test func sheetsOnlyEverComeInFromAbove() {
+        for index in SlotMotion.places.indices {
+            var last = SlotMotion.sheet(index, at: 0)
+            for frame in 1...1_200 {
+                let sheet = SlotMotion.sheet(index, at: Double(frame) / 60)
+                if sheet.drop < last.drop {
+                    #expect(last.drop == SlotMotion.places[index].depth, "sheet \(index) rose at frame \(frame)")
+                    #expect(sheet.opacity == 0 || sheet.drop < 0)
+                }
+                last = sheet
+            }
+        }
+    }
+
+    /// There is always something to see: never more than one sheet is away,
+    /// and something moves in every stretch of a wait.
+    @Test func somethingKeepsArriving() {
+        for frame in 0...1_200 {
+            let t = SlotMotion.still + Double(frame) / 60
+            let now = SlotMotion.places.indices.map { SlotMotion.sheet($0, at: t) }
+            #expect(now.filter { $0 != SlotMotion.Sheet() }.count <= 2)
+            #expect(now.filter { $0.opacity == 0 }.count <= 1)
+            let soon = SlotMotion.places.indices.map { SlotMotion.sheet($0, at: t + 0.2) }
+            #expect(now != soon, "nothing moved at \(t)")
+        }
+    }
+
+    /// Leaving hides every sheet in the slot, wherever the wait ended,
+    /// before the screen is gone.
+    @Test func everySheetSlipsInOnLeaving() {
+        for index in SlotMotion.places.indices {
+            for frame in stride(from: 0, through: 300, by: 7) {
+                let sheet = SlotMotion.sheet(index, at: Double(frame) / 60, leave: 0.4)
+                #expect(abs(sheet.drop - SlotMotion.places[index].depth) < 0.001)
+            }
+        }
+        #expect(SlotMotion.opacity(leave: nil) == 1)
+        #expect(SlotMotion.opacity(leave: 0.2) == 1)
+        #expect(SlotMotion.opacity(leave: SlotMotion.leaving) == 0)
+    }
+
+    /// With Reduce Motion the sheets stay put and take turns to dim.
+    @Test func reduceMotionOnlyDims() {
+        for frame in 0...600 {
+            let sheets = SlotMotion.places.indices.map { SlotMotion.dimming($0, at: Double(frame) / 60) }
+            #expect(sheets.allSatisfy { $0.drop == 0 && $0.turn == 0 && $0.opacity == 1 && $0.tint >= 0.349 })
+            #expect(sheets.filter { $0.tint < 1 }.count <= 1)
+        }
     }
 }
 

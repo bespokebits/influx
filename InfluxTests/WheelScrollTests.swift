@@ -11,7 +11,7 @@ struct WheelScrollTests {
     @Test func inactiveWheelChecksSyncBeforeAppKitMovesTheDocument() throws {
         let scroll = TimelineScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 600))
         scroll.documentView = FlippedView(frame: NSRect(x: 0, y: 0, width: 400, height: 10_000))
-        let gate = SyncingGate(defaults: nil)
+        let gate = SyncingGate()
         let prior = SyncingGate.app
         SyncingGate.app = gate
         defer { SyncingGate.app = prior }
@@ -31,7 +31,7 @@ struct WheelScrollTests {
 
     @Test func aTrackpadGestureHeldBySyncNeedsANewGestureAfterTheCoverLifts() throws {
         let scroll = TimelineScrollView(frame: NSRect(x: 0, y: 0, width: 400, height: 600))
-        let gate = SyncingGate(defaults: nil)
+        let gate = SyncingGate()
         let prior = SyncingGate.app
         SyncingGate.app = gate
         defer { SyncingGate.app = prior }

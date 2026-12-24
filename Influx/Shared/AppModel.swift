@@ -44,11 +44,6 @@ enum AppSettings {
     /// at launch in a run without sync, lifting after that many seconds as
     /// a slow iCloud would, so UI tests can try it. 0, the default, doesn't.
     static var syncingScreenFor: Double { UserDefaults.standard.double(forKey: "InfluxSyncingScreenFor") }
-    /// `-InfluxSyncingScene ribbon` shows that animation on the stand-in
-    /// screen, for screenshots of each. Unset, it picks at random as usual.
-    static var syncingScene: SyncingScene? {
-        UserDefaults.standard.string(forKey: "InfluxSyncingScene").flatMap(SyncingScene.init(rawValue:))
-    }
     /// The app is only hosting unit tests (xcodebuild sets
     /// `XCTestConfigurationFilePath` in the host it launches; a UI test's
     /// app never sees it). The host then skips the launch work: no library,
@@ -101,9 +96,7 @@ final class AppModel {
         } else {
             let seconds = AppSettings.syncingScreenFor
             guard seconds > 0 else { return nil }
-            gate = SyncingGate(limit: .milliseconds(Int(seconds * 1000)), defaults: nil) { last in
-                AppSettings.syncingScene ?? SyncingScene.random(after: last)
-            }
+            gate = SyncingGate(limit: .milliseconds(Int(seconds * 1000)))
             gate.show()
         }
         // The places Influx Sync carries are read on each showing too, and

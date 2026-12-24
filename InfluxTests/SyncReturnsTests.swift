@@ -133,7 +133,7 @@ import Testing
 
     /// The gate takes "always" as long enough to show.
     @Test func alwaysIsLongerThanAnyWait() {
-        let gate = SyncingGate(defaults: nil)
+        let gate = SyncingGate()
         gate.cameBack(after: SyncReturns.always)
         #expect(gate.isShowing)
         gate.syncFinished(.synced)

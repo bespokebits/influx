@@ -44,8 +44,6 @@ final class SyncingGate {
         awaitsReturn = true
     }
 
-    /// The animation shown this time.
-    private(set) var scene: SyncingScene = .inTray
     /// How it lifted last, or nil while showing or before it ever has.
     private(set) var lifted: Lift?
 
@@ -97,26 +95,19 @@ final class SyncingGate {
     /// Whether a sync found no network while waiting for it, so running out
     /// of time means offline rather than slow.
     @ObservationIgnored private var sawOffline = false
-    @ObservationIgnored private let pick: (SyncingScene?) -> SyncingScene
-    @ObservationIgnored private let defaults: UserDefaults?
     @ObservationIgnored private var round = 0
     @ObservationIgnored private var requestedAt = DispatchTime(uptimeNanoseconds: 0)
     @ObservationIgnored private var receivedChanges = false
     @ObservationIgnored private var timer: Task<Void, Never>?
 
-    static let lastSceneKey = "InfluxSyncingSceneLast"
-
     init(limit: Duration = .seconds(3), away: Duration = .seconds(30),
          retryAfter: Duration = .milliseconds(500), placeLimit: Duration = .seconds(10),
-         placePoll: Duration = .milliseconds(100), defaults: UserDefaults? = .standard,
-         pick: @escaping (SyncingScene?) -> SyncingScene = { SyncingScene.random(after: $0) }) {
+         placePoll: Duration = .milliseconds(100)) {
         self.limit = limit
         self.away = away
         self.retryAfter = retryAfter
         self.placeLimit = placeLimit
         self.placePoll = placePoll
-        self.defaults = defaults
-        self.pick = pick
     }
 
     /// Covers the timeline until the sync under way lands: at launch, and
@@ -133,9 +124,6 @@ final class SyncingGate {
         receivedChanges = false
         let mine = round
         if !isShowing || awaitsReturn {
-            let last = defaults?.string(forKey: Self.lastSceneKey).flatMap(SyncingScene.init(rawValue:))
-            scene = pick(last)
-            defaults?.set(scene.rawValue, forKey: Self.lastSceneKey)
             sawOffline = false
             shownSince = .now
         }
@@ -272,32 +260,5 @@ final class SyncingGate {
         isShowing = false
         lifted = how
         onLift?(how)
-    }
-}
-
-/// The animations the screen rotates through, one picked at random each
-/// time, never the same twice running.
-enum SyncingScene: String, CaseIterable, Sendable {
-    /// The icon: three slips drop into the tray.
-    case inTray
-    /// Dots in the source colours stream down into the tray.
-    case confluence
-    /// A broadsheet page prints line by line, and a row is marked.
-    case pressRun
-    /// A timeline scrolls, slows, and a bookmark drops on a row.
-    case ribbon
-    /// "Influx" inks in letter by letter over a running rule.
-    case masthead
-    /// The sync mark: the dots circle and drop into the tray.
-    case threeSlips
-
-    static func random(after last: SyncingScene?) -> SyncingScene {
-        var generator = SystemRandomNumberGenerator()
-        return random(after: last, using: &generator)
-    }
-
-    static func random(after last: SyncingScene?, using generator: inout some RandomNumberGenerator) -> SyncingScene {
-        let choices = allCases.filter { $0 != last }
-        return choices.randomElement(using: &generator)!
     }
 }
