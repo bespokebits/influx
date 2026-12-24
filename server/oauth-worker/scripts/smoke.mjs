@@ -67,6 +67,13 @@ async function once(BASE) {
 
   await get(BASE, "/oauth/callback");
 
+  // The app and App Store Connect link to these two.
+  for (const [path, title] of [["/privacy", "Influx privacy policy"], ["/terms", "Influx terms of use"]]) {
+    const page = await get(BASE, path);
+    check(page.type.startsWith("text/html"), `${path} is ${page.type || "untyped"}, not text/html`);
+    check((await page.response.text()).includes(`<h1>${title}</h1>`), `${path} is not the ${title} page`);
+  }
+
   const jwksResponse = await get(BASE, "/oauth/jwks.json");
   const jwksText = await jwksResponse.response.text();
   const jwks = JSON.parse(jwksText);

@@ -9,6 +9,7 @@ The hosts are `HOSTS` in `src/index.ts` and the `routes` in `wrangler.toml`; kee
 | `/oauth/client-metadata.json` | The client metadata for the host asked. Its `client_id` is this URL, and its `redirect_uris` and `jwks_uri` are on the same host. | the Worker (`clientMetadata`) |
 | `/oauth/jwks.json` | The signing key's public half. | the Worker |
 | `/oauth/callback` | Universal link target. The app catches it, so the page is only seen without the app. | `public/oauth/callback.html` |
+| `/privacy`, `/terms` | Influx's privacy policy and its terms of use. The app links to both where it offers a subscription, and the deploy's check reads both. | `public/privacy.html`, `public/terms.html` |
 | `POST /oauth/assertion` | The signing service, below. | the Worker |
 | `POST /oauth/challenge` | A single-use App Attest challenge, below. | the Worker |
 | `POST /oauth/register` | Registers an install's App Attest key, below. | the Worker |
