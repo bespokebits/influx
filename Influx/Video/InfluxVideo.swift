@@ -99,10 +99,6 @@ private final class VideoWindow: NSObject {
     static let shared = VideoWindow()
     private var made: NSWindow?
     private var idle: ControlsIdle?
-    /// The video alone, for while the controls are hidden.
-    private let picture = PictureView()
-    /// The video again with the system's controls, in front of `picture`.
-    private let playerView = AVPlayerView()
 
     var window: NSWindow {
         if let made { return made }
@@ -110,31 +106,29 @@ private final class VideoWindow: NSObject {
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.title = "Video"
         window.isReleasedWhenClosed = false
-        playerView.controlsStyle = .floating
-        playerView.allowsPictureInPicturePlayback = false
-        let content = NSView(frame: NSRect(x: 0, y: 0, width: 960, height: 540))
-        for view in [picture, playerView] {
-            view.frame = content.bounds
-            view.autoresizingMask = [.width, .height]
-            content.addSubview(view)
-        }
-        window.contentView = content
-        window.initialFirstResponder = playerView
         window.center()
         NotificationCenter.default.addObserver(self, selector: #selector(closed),
                                                name: NSWindow.willCloseNotification, object: window)
-        idle = ControlsIdle(playerView, over: picture)
         made = window
         return window
     }
 
-    /// Puts a video in the window, or takes it out.
+    /// Puts a video in the window, or takes it out. Each video gets a view
+    /// of its own: one that had another video before often plays the next
+    /// with no picture (macOS 27.3).
     func show(_ player: AVPlayer?) {
-        // Only the player view has a new video: a stream that starts with
-        // two layers on its player sometimes never shows in either.
-        // ControlsIdle gives `picture` the video once it plays.
-        picture.playerLayer.player = nil
-        playerView.player = player
+        idle?.stop()
+        idle = nil
+        (window.contentView as? AVPlayerView)?.player = nil
+        guard let player else { return }
+        let view = AVPlayerView()
+        view.controlsStyle = .floating
+        view.allowsPictureInPicturePlayback = false
+        view.player = player
+        window.contentView = view
+        window.initialFirstResponder = view
+        window.makeFirstResponder(view)
+        idle = ControlsIdle(view)
     }
 
     /// Call once the window shows a new video.
@@ -147,27 +141,10 @@ private final class VideoWindow: NSObject {
     }
 
     @objc private func closed() {
-        idle?.stop()
         current?.stop()
         current = nil
         show(nil)
     }
-}
-
-/// A video with nothing over it.
-private final class PictureView: NSView {
-    let playerLayer = AVPlayerLayer()
-
-    init() {
-        super.init(frame: .zero)
-        playerLayer.backgroundColor = .black
-        wantsLayer = true
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError() }
-
-    override func makeBackingLayer() -> CALayer { playerLayer }
 }
 #endif
 
@@ -178,27 +155,35 @@ private final class PictureView: NSView {
 /// whole video, for a reason not found (influx-dev#526). So the window
 /// watches the pointer and doesn't rely on the view's own timer.
 ///
-/// It hides the whole view, over a second copy of the picture, and never
-/// touches the view's controls. Taking them away with `controlsStyle` while
-/// they show always leaves their empty panel on the video (macOS 27.3).
+/// It fades what AVPlayerView lays over the video and never touches the view
+/// that draws it, so the picture can't change. Two other ways don't work
+/// (macOS 27.3): `controlsStyle` set to none while the controls show leaves
+/// their empty panel, and a second layer with the same video starts up to
+/// 0.4 s ahead of the first, so the picture jumps when it takes over.
 @MainActor
 private final class ControlsIdle {
     /// How long the pointer rests before the controls go.
     static let delay: TimeInterval = 3
     /// The least movement, in points, that counts as the reader's.
     static let slack: CGFloat = 4
+    /// How long the controls take to fade out, and to come back. Nothing
+    /// moves, so Reduce Motion gets the same fade.
+    static let fadeOut: TimeInterval = 0.35
+    static let fadeIn: TimeInterval = 0.15
 
     private weak var view: AVPlayerView?
-    private weak var picture: PictureView?
+    /// Whether the controls are gone or on their way out.
+    private var hidden = false
+    /// What was faded out, and how opaque it was.
+    private var faded: [(view: NSView, alpha: CGFloat)] = []
     private var restedAt = NSPoint.zero
     private var since: TimeInterval = 0
     private var lastTick: TimeInterval = 0
     private var monitor: Any?
     private var timer: Timer?
 
-    init(_ view: AVPlayerView, over picture: PictureView) {
+    init(_ view: AVPlayerView) {
         self.view = view
-        self.picture = picture
     }
 
     /// From when a video opens until the window closes.
@@ -209,7 +194,7 @@ private final class ControlsIdle {
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown, .scrollWheel, .keyDown]) { [weak self] event in
             // Before the view gets it, so the controls are there to take it.
             MainActor.assumeIsolated {
-                if let self, event.window === self.view?.window { self.wake() }
+                if let self, event.window === self.view?.window { self.pressed() }
             }
             return event
         }
@@ -232,9 +217,59 @@ private final class ControlsIdle {
     private func wake() {
         since = ProcessInfo.processInfo.systemUptime
         restedAt = NSEvent.mouseLocation
-        // Not `isHidden`: the view has to keep the pointer and the keys.
-        if let view, view.alphaValue != 1 { view.alphaValue = 1 }
-        if let layer = picture?.playerLayer, layer.player != nil { layer.player = nil }
+        guard hidden else { return }
+        hidden = false
+        fade(faded, over: Self.fadeIn)
+        faded = []
+    }
+
+    /// AVPlayerView brings back what it hid when the pointer moves, but not
+    /// for a key: the space bar would pause the video and show nothing.
+    private func pressed() {
+        wake()
+        guard let view else { return }
+        let overlays = Self.overlays(in: view).filter { $0.alphaValue == 0 }
+        fade(overlays.map { ($0, 1) }, over: Self.fadeIn)
+    }
+
+    /// Fades out what isn't yet. Once the controls are gone, anything the
+    /// view adds goes at once.
+    private func hide() {
+        guard let view else { return }
+        let new = Self.controls(in: view).filter { control in
+            control.alphaValue != 0 && !faded.contains { $0.view === control }
+        }
+        guard !new.isEmpty else { return }
+        faded += new.map { ($0, $0.alphaValue) }
+        fade(new.map { ($0, 0) }, over: hidden ? 0 : Self.fadeOut)
+        hidden = true
+    }
+
+    private func fade(_ views: [(view: NSView, alpha: CGFloat)], over duration: TimeInterval) {
+        guard !views.isEmpty else { return }
+        NSAnimationContext.runAnimationGroup { context in
+            context.duration = duration
+            // Not `isHidden`: the views have to keep the pointer.
+            for (view, alpha) in views { view.animator().alphaValue = alpha }
+        }
+    }
+
+    /// What to fade: the views inside the overlays, not the overlays, which
+    /// AVPlayerView fades itself. With both on the same view, a nudge of the
+    /// pointer made the controls blink.
+    private static func controls(in view: NSView) -> [NSView] {
+        overlays(in: view).flatMap { $0.subviews.isEmpty ? [$0] : $0.subviews }
+    }
+
+    /// The outermost views with no video in them. None while there is no
+    /// picture to tell them from.
+    private static func overlays(in view: NSView) -> [NSView] {
+        guard view.layer.map(drawsVideo) == true else { return [] }
+        return view.subviews.flatMap { $0.layer.map(drawsVideo) == true ? overlays(in: $0) : [$0] }
+    }
+
+    private static func drawsVideo(_ layer: CALayer) -> Bool {
+        layer is AVPlayerLayer || layer.sublayers?.contains(where: drawsVideo) == true
     }
 
     private func tick() {
@@ -249,13 +284,8 @@ private final class ControlsIdle {
         if (moved && window.frame.contains(pointer)) || player.timeControlStatus != .playing
             || NSWorkspace.shared.isVoiceOverEnabled || now - lastTick > 1 {
             wake()
-        } else if now - since >= Self.delay, view.alphaValue != 0, let layer = picture?.playerLayer {
-            // The view goes on a later tick, once the layer has a picture.
-            if layer.player !== player {
-                layer.player = player
-            } else if layer.isReadyForDisplay {
-                view.alphaValue = 0
-            }
+        } else if now - since >= Self.delay {
+            hide()
         }
     }
 }
