@@ -30,6 +30,11 @@ enum FieldPerformance {
     /// reports are kept on the device (ADR 0056).
     static func start(onTestInstall: @escaping @MainActor @Sendable () -> Void = {},
                       onDiagnosis: @escaping @MainActor @Sendable ([CrashAndFreezeReports.Diagnosis]) -> Void = { _ in }) {
+        #if os(macOS)
+        // Never from the App Store, so there is no app transaction, and
+        // asking for one could make macOS ask for an Apple Account.
+        guard !Updates.areOffered else { return }
+        #endif
         guard !started, reports(bundleID: Bundle.main.bundleIdentifier),
               let start = InfluxMetricsFramework.start, let file = try? supportFile("PerformanceReports.json"),
               let tallyFile = try? supportFile("SammyMediaTally.json"),

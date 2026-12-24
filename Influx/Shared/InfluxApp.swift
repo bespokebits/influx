@@ -50,6 +50,10 @@ struct InfluxApp: App {
                 Button("About Influx") {
                     NSApplication.shared.orderFrontStandardAboutPanel(options: [.applicationVersion: BuildInfo.versionLine, .version: ""])
                 }
+                // Only in the copy downloaded outside the App Store.
+                if Updates.areOffered {
+                    Button("Check for Updates…") { Updates.check() }
+                }
             }
             #endif
         }

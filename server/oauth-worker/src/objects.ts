@@ -231,7 +231,7 @@ export interface KeyRecord {
   appId: string;
   /** The team ID its App ID was checked with, so its assertions are too. */
   teamId: string;
-  /** For the record: the launch category (2 TestFlight, 3 development, 4 App Store) last attested. */
+  /** For the record: the launch category (2 TestFlight, 3 development, 4 App Store, 6 Developer ID) last attested. */
   category: number;
   /** For the record: the app's bundle version last attested, when it had one. */
   bundleVersion?: string;

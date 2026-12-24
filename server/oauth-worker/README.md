@@ -94,7 +94,7 @@ Both the attestation's and every assertion's authenticator data must end in an e
 
 | Entry | Must be |
 | --- | --- |
-| `apple_validation_category_01` | how the app was signed: 2 (TestFlight), 3 (development) or 4 (App Store) for `dev.bespokebits.influx` and `.preview`, 3 for `dev.bespokebits.influx.dev` (ADR 0033) |
+| `apple_validation_category_01` | how the app was signed: 2 (TestFlight), 3 (development), 4 (App Store) or 6 (Developer ID, the Mac download) for `dev.bespokebits.influx` and `.preview`, 3 for `dev.bespokebits.influx.dev` (ADR 0033) |
 | `apple_bundle_version_01` | the app's bundle version, present, and not below `MIN_BUNDLE_VERSION` |
 
 The key's record keeps the category and bundle version last attested, for information only, and the attestation statement's `receipt` (base64), unchecked, for a later fraud-risk check with Apple. A registration without a receipt is refused.

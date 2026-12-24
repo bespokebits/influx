@@ -1,0 +1,107 @@
+# The Mac app that people download outside the App Store (ADR 0062):
+#
+#   xcodegen generate --spec project-direct.yml
+#
+# It is project.yml with one more configuration, Direct, and the
+# InfluxUpdates framework, which updates the app through Sparkle. It is a
+# project of its own because an app for the App Store or TestFlight must not
+# have Sparkle in it, and Xcode embeds a target's frameworks whatever the
+# configuration. So nothing here can reach those builds.
+#
+# Generating it replaces the Influx.xcodeproj that project.yml makes.
+include:
+  - project.yml
+
+configs:
+  Direct: release
+
+configFiles:
+  Direct: Configs/Base.xcconfig
+
+settings:
+  configs:
+    # Release, under the same bundle ID, so someone who later moves to the
+    # App Store's copy keeps their feeds, sign-ins and reading place. It
+    # syncs through iCloud as Release does.
+    Direct:
+      INFLUX_BUNDLE_IDENTIFIER: dev.bespokebits.influx
+      INFLUX_PRODUCT_NAME: Influx
+      INFLUX_DISPLAY_NAME: Influx
+      INFLUX_KEYCHAIN_GROUP: dev.bespokebits.influx
+      INFLUX_LEGACY_KEYCHAIN_GROUP: dev.bespokebits.flux
+      INFLUX_CLOUDKIT_CONTAINER: iCloud.dev.bespokebits.influx
+      INFLUX_CLOUDKIT_ENVIRONMENT: Production
+      INFLUX_IOS_ENTITLEMENTS: .icloud
+      INFLUX_MAC_ENTITLEMENTS: .direct
+      INFLUX_MAC_CLOUDKIT_LDFLAGS: -framework CloudKit
+      INFLUX_APP_ATTEST_ENVIRONMENT: production
+      # Off for good here, not only unset: Influx Premium signs in with Apple
+      # and is bought in the app, and Apple allows neither under a Developer
+      # ID signature. These win over every xcconfig.
+      INFLUX_SYNC_SERVER: ""
+      INFLUX_SYNC_PRODUCT: ""
+      INFLUX_SYNC_TERMS: ""
+      INFLUX_SYNC_PRIVACY: ""
+      # Where the app looks for updates, and the key they must be signed
+      # with. Named by what builds it; with no feed the app offers none.
+      INFLUX_UPDATE_FEED: ""
+      INFLUX_UPDATE_KEY: ""
+
+packages:
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.1
+
+targets:
+  Influx-macOS:
+    dependencies:
+      # Embedded, not linked, like the app's other frameworks: loaded after
+      # the first screen.
+      - target: InfluxUpdates-macOS
+        link: false
+        embed: true
+      # Beside it, because Sparkle's installer is found inside the app's own
+      # Frameworks folder.
+      - package: Sparkle
+        link: false
+        embed: true
+    info:
+      properties:
+        SUFeedURL: $(INFLUX_UPDATE_FEED)
+        SUPublicEDKey: $(INFLUX_UPDATE_KEY)
+        # The feed must be signed too, not only the update it names, and an
+        # update is checked before it is opened.
+        SURequireSignedFeed: true
+        SUVerifyUpdateBeforeExtraction: true
+        # Checks once a day without asking first. It still asks before it
+        # installs anything.
+        SUEnableAutomaticChecks: true
+        # Lets the sandboxed app hand the update to Sparkle's installer.
+        SUEnableInstallerLauncherService: true
+
+  InfluxUpdates-macOS:
+    type: framework
+    platform: macOS
+    sources:
+      - path: Influx/Updates
+    dependencies:
+      - package: Sparkle
+        embed: false
+    settings:
+      base:
+        PRODUCT_NAME: InfluxUpdates
+        PRODUCT_MODULE_NAME: InfluxUpdates
+        PRODUCT_BUNDLE_IDENTIFIER: $(INFLUX_BUNDLE_IDENTIFIER).updates
+        GENERATE_INFOPLIST_FILE: YES
+        CODE_SIGN_STYLE: Automatic
+        SKIP_INSTALL: YES
+
+schemes:
+  InfluxDirect-macOS:
+    build:
+      targets:
+        Influx-macOS: all
+    run:
+      config: Direct
+    archive:
+      config: Direct

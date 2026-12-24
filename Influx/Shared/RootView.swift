@@ -357,6 +357,9 @@ struct RootView: View {
                 #if os(macOS)
                 app.syncReturns?.start()
                 app.screenPresence.start()
+                // After the first screen too, so Sparkle doesn't load during
+                // launch.
+                Updates.start()
                 #endif
                 // After the first screen, so MetricKit and StoreKit don't
                 // load during launch.

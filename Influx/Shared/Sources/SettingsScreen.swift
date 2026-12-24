@@ -123,6 +123,15 @@ struct SettingsScreen: View {
                         .listSectionSeparator(.hidden)
                         .listRowBackground(paper)
                     }
+                    if PremiumPreview.isOffered {
+                        Section {
+                            PremiumPreviewToggle()
+                                .padding(.vertical, 4)
+                                .listRowSeparator(.hidden)
+                        }
+                        .listSectionSeparator(.hidden)
+                        .listRowBackground(paper)
+                    }
                     Section {
                         // Which build this is, so the reader can tell an update arrived.
                         Text("Influx \(BuildInfo.versionLine)")

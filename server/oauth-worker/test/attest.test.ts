@@ -343,16 +343,19 @@ test("an attestation's launch category must suit the app", async () => {
   const debug = (category: number | null) => input({ challenge: CHALLENGE, bundle: DEBUG, launch: { category } });
   const preview = (category: number | null) => input({ challenge: CHALLENGE, bundle: PREVIEW, launch: { category } });
   // The release app and Influx Preview come from TestFlight or the App
-  // Store, or are development-signed (influx-dev#293); the debug app is
-  // only development-signed.
-  for (const made of [release(2), release(3), release(4), preview(2), preview(3), debug(3)]) {
+  // Store, or are development-signed (influx-dev#293), and the Mac download
+  // is signed with Developer ID; the debug app is only development-signed.
+  for (const made of [release(2), release(3), release(4), release(6), preview(2), preview(3), debug(3)]) {
     await verifyAttestation(await made, pki.roots);
   }
   for (const [label, made] of [
     ["release, category 1", release(1)],
+    ["release, enterprise", release(5)],
+    ["release, signed on the Mac it runs on", release(7)],
     ["release, no category", release(null)],
     ["debug, TestFlight", debug(2)],
     ["debug, App Store", debug(4)],
+    ["debug, Developer ID", debug(6)],
   ] as const) {
     await refusedFor(made.then((i) => verifyAttestation(i, pki.roots)), /launch category/, label);
   }
@@ -730,7 +733,7 @@ test("an assertion's launch category and bundle version are checked like a regis
   for (const launch of [{ category: null }, { bundleVersion: null }, { flag: false }]) {
     await expectError(await send(launch), 401, "attestation_required");
   }
-  for (const launch of [{ category: 2 }, { category: 4 }, { bundleVersion: "0.1.0" }, { bundleVersion: "1.0" }]) {
+  for (const launch of [{ category: 2 }, { category: 4 }, { category: 6 }, { bundleVersion: "0.1.0" }, { bundleVersion: "1.0" }]) {
     assert.equal((await send(launch)).status, 200, JSON.stringify(launch));
   }
   // The debug app's keys assert as development-signed builds.

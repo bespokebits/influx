@@ -58,6 +58,9 @@ jobs:
             echo "scripts/app-version.py is missing" >&2
             exit 1
           fi
+      # Private too: the public copy doesn't have them (ADR 0062).
+      - name: The Mac download's scripts
+        run: if [ -d private/direct-mac ]; then python3 private/direct-mac/test_direct_mac.py; fi
       - name: Swift release policy tests
         run: python3 -B scripts/test_check_swift_pins.py
 

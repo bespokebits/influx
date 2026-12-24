@@ -277,8 +277,9 @@ const CATEGORIES: Record<"production" | "development", readonly number[]> = {
   // The release app and Influx Preview come from TestFlight (2) or the App
   // Store (4), or are development-signed (3): the maintainer runs local
   // builds of both while TestFlight can't take builds (influx-dev#293,
-  // ADR 0033).
-  production: [2, 3, 4],
+  // ADR 0033). The Mac app that people download outside the App Store is
+  // signed with the team's Developer ID (6), which nobody else holds.
+  production: [2, 3, 4, 6],
   // The debug app is development-signed (3).
   development: [3],
 };

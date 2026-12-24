@@ -68,6 +68,8 @@ rules() {
   # So are the version script and its change notes (ADR 0061).
   if [ -f scripts/app-version.py ]; then python3 scripts/app-version.py check; fi
   if [ -f scripts/ship.sh ]; then python3 scripts/test_ship.py; fi
+  # And the Mac download's scripts (ADR 0062).
+  if [ -d private/direct-mac ]; then python3 private/direct-mac/test_direct_mac.py; fi
   python3 scripts/test_device_install_queue.py
   python3 scripts/test_test_mac_install.py
   python3 scripts/test_sync_server_config.py

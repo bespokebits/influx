@@ -136,8 +136,11 @@ final class SyncService {
     }
 
     /// The server this build names, or nil: then Influx Sync isn't there.
+    /// None either while Influx Preview is set to show the app without it
+    /// (`PremiumPreview`).
     static var configuredServer: URL? {
-        server(from: Bundle.main.object(forInfoDictionaryKey: serverInfoKey))
+        guard !PremiumPreview.isOff else { return nil }
+        return server(from: Bundle.main.object(forInfoDictionaryKey: serverInfoKey))
     }
 
     /// The Info.plist keys of the subscription's product and of the two
