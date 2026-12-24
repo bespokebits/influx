@@ -75,6 +75,16 @@
 # repository: keep it in devices.conf or the environment. For Influx it
 # stands in for the Xcode Cloud workflow's variable of the same name, and
 # the run says only whether it is set.
+#
+# Its subscription (ADR 0051) is named the same way, for each app on its own,
+# so that Influx Preview can sell it before Influx does. The product is
+# INFLUX_PREVIEW_SYNC_PRODUCT for Influx Preview and
+# INFLUX_RELEASE_SYNC_PRODUCT for Influx, each the App Store's product ID.
+# The terms of use and the privacy policy are INFLUX_SYNC_TERMS and
+# INFLUX_SYNC_PRIVACY for both, each an https page. A build that names a
+# product names the server and both pages too, or nothing is built: without
+# them it would show a subscription nobody can buy. With no product, neither
+# the product nor the pages reach the build, and it sells nothing.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -107,6 +117,8 @@ if [[ -z "$devices_env" ]]; then
 fi
 env_xcodebuild="${INFLUX_XCODEBUILD:-}"
 env_sync_server="${INFLUX_SYNC_SERVER:-}"
+if [[ "$app" == influx ]]; then product_name=INFLUX_RELEASE_SYNC_PRODUCT; else product_name=INFLUX_PREVIEW_SYNC_PRODUCT; fi
+env_sync_product="${!product_name:-}" env_sync_terms="${INFLUX_SYNC_TERMS:-}" env_sync_privacy="${INFLUX_SYNC_PRIVACY:-}"
 # shellcheck source=/dev/null
 [[ -f "$devices_env" ]] && source "$devices_env"
 read -r -a xcodebuild_cmd <<<"${env_xcodebuild:-${INFLUX_XCODEBUILD:-${INFLUX_LOCAL_XCODEBUILD:-xcodebuild}}}"
@@ -119,6 +131,27 @@ if [[ -n "$sync_server" && ! "$sync_server" =~ ^https://[A-Za-z0-9]([A-Za-z0-9-]
 fi
 sync_setting=()
 [[ -n "$sync_server" ]] && sync_setting=("INFLUX_SYNC_SERVER=$sync_server")
+
+sync_product="${env_sync_product:-${!product_name:-}}"
+sync_terms="${env_sync_terms:-${INFLUX_SYNC_TERMS:-}}"
+sync_privacy="${env_sync_privacy:-${INFLUX_SYNC_PRIVACY:-}}"
+if [[ -n "$sync_product" ]]; then
+  if [[ ! "$sync_product" =~ ^[A-Za-z0-9._]{1,100}$ ]]; then
+    echo "$me: $product_name must be an App Store product ID, such as com.example.app.monthly" >&2
+    exit 2
+  fi
+  if [[ -z "$sync_server" ]]; then
+    echo "$me: $product_name names a subscription, but no INFLUX_SYNC_SERVER serves it" >&2
+    exit 2
+  fi
+  # An https page: a dotted host and a path, with no query, user or port.
+  page='^https://[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+(/[A-Za-z0-9._~-]+)+/?$'
+  if [[ ! "$sync_terms" =~ $page || ! "$sync_privacy" =~ $page ]]; then
+    echo "$me: a build that sells a subscription needs INFLUX_SYNC_TERMS and INFLUX_SYNC_PRIVACY, each an https page such as https://example.com/terms" >&2
+    exit 2
+  fi
+  sync_setting+=("INFLUX_SYNC_PRODUCT=$sync_product" "INFLUX_SYNC_TERMS=$sync_terms" "INFLUX_SYNC_PRIVACY=$sync_privacy")
+fi
 
 if [[ -n "$(git status --porcelain)" ]]; then
   echo "$me: the working tree has changes; commit them first, so the build is its commit" >&2
@@ -220,6 +253,7 @@ fi
 echo "$me: $name ${version:-with no version of its own} ($build) from $commit, archives in $out"
 if [[ "$app" == influx ]]; then
   if [[ -n "$sync_server" ]]; then echo "$me: Influx Sync server: set"; else echo "$me: Influx Sync server: unset"; fi
+  if [[ -n "$sync_product" ]]; then echo "$me: Influx Premium: on sale in this build"; else echo "$me: Influx Premium: not on sale in this build"; fi
   if [[ "$upload" == 1 ]]; then echo "$me: both builds go to TestFlight"; else echo "$me: nothing is uploaded; pass --upload to send the builds to TestFlight"; fi
 fi
 while IFS= read -r line; do

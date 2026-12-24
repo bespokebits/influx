@@ -230,6 +230,43 @@ class TestFlightBuildTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertEqual(result.stdout, "")
 
+    def test_each_app_sells_only_the_product_named_for_it(self) -> None:
+        shared = ('INFLUX_SYNC_SERVER="https://sync.example.com"\nINFLUX_SYNC_TERMS="https://example.com/terms"\n'
+                  'INFLUX_SYNC_PRIVACY="https://example.com/legal/privacy"\n')
+        names = {"preview-testflight.sh": "INFLUX_PREVIEW_SYNC_PRODUCT", "influx-testflight.sh": "INFLUX_RELEASE_SYNC_PRODUCT"}
+
+        def sold(script: str, **settings: str) -> list[list[str]]:
+            keys = ("INFLUX_SYNC_PRODUCT=", "INFLUX_SYNC_TERMS=", "INFLUX_SYNC_PRIVACY=")
+            return [[word for word in line if word.startswith(keys)] for line in self.commands(script, **settings) if line[-1] == "archive"]
+
+        for script, name in names.items():
+            with self.subTest(script=script):
+                # The pages alone sell nothing, and neither does the other app's product.
+                self.devices.write_text(shared)
+                self.assertEqual(sold(script), [[], []])
+                other = next(value for value in names.values() if value != name)
+                self.devices.write_text(shared + f'{other}="com.example.other.monthly"\n')
+                self.assertEqual(sold(script), [[], []])
+                self.devices.write_text(shared + f'{name}="com.example.app.monthly"\n')
+                expected = ["INFLUX_SYNC_PRODUCT=com.example.app.monthly", "INFLUX_SYNC_TERMS=https://example.com/terms",
+                            "INFLUX_SYNC_PRIVACY=https://example.com/legal/privacy"]
+                self.assertEqual(sold(script), [expected, expected])
+                # The environment wins over the file.
+                self.assertEqual(sold(script, **{name: "com.example.env"})[0][0], "INFLUX_SYNC_PRODUCT=com.example.env")
+
+    def test_a_product_needs_its_server_and_both_pages(self) -> None:
+        good = {"INFLUX_SYNC_SERVER": "https://sync.example.com", "INFLUX_SYNC_TERMS": "https://example.com/terms",
+                "INFLUX_SYNC_PRIVACY": "https://example.com/privacy", "INFLUX_PREVIEW_SYNC_PRODUCT": "com.example.app.monthly"}
+        self.assertEqual(self.run_script("preview-testflight.sh", "--print", **good).returncode, 0)
+        for name, value in (("INFLUX_SYNC_SERVER", ""), ("INFLUX_SYNC_TERMS", ""), ("INFLUX_SYNC_PRIVACY", ""),
+                            ("INFLUX_SYNC_TERMS", "http://example.com/terms"), ("INFLUX_SYNC_PRIVACY", "https://example.com"),
+                            ("INFLUX_SYNC_PRIVACY", "https://example.com/privacy?draft=1"), ("INFLUX_PREVIEW_SYNC_PRODUCT", "two words")):
+            with self.subTest(name=name, value=value):
+                result = self.run_script("preview-testflight.sh", "--print", **{**good, name: value})
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("INFLUX_", result.stderr)
+
     def test_what_is_refused(self) -> None:
         # The upload switch is Influx's; Influx Preview takes no other argument.
         for script, args in (("preview-testflight.sh", ("--upload",)), ("preview-testflight.sh", ("--app", "other")),
