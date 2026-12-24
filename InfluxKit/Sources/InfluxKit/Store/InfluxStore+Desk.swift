@@ -102,7 +102,7 @@ extension InfluxStore {
     /// them: a fetch, a filter, a view, or a reader's place moving.
     public func observeDeskTally() -> AsyncValueObservation<DeskTally> {
         ValueObservation
-            .tracking { db in try Self.deskTally(db) }
+            .tracking(region: TimelineRegion(), LastReadMarker.all()) { db in try Self.deskTally(db) }
             .removeDuplicates()
             .values(in: writer, bufferingPolicy: .bufferingNewest(1))
     }

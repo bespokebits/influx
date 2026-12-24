@@ -199,6 +199,22 @@ private extension Item {
         #expect(b.arrivedElsewhereAt == t0 + 2_000 && b.receivedAt == t0 + 2_000)
     }
 
+    /// A timeline that is open shows that time too, though the row stays
+    /// where it is and nothing but the claim's own record changed.
+    @Test func anOpenTimelineShowsAnEarlierClaimsTime() async throws {
+        let store = try await store(late: post("b", at: t0 + 1_200, fetched: t0 + 2_400))
+        let key = "https://example.social/b"
+        let placed = try await row(store, "b")
+        var values = store.observeRows(inView: SavedView.allID).makeAsyncIterator()
+        #expect(try await values.next()?.first { $0.mergeKey == key }?.arrivedElsewhereAt == nil)
+        _ = try await store.mergeSyncRecords([position(key, sortDate: placed.sortDate, placedAt: t0 + 2_000)])
+        let shown = try await values.next()?.first { $0.mergeKey == key }
+        #expect(shown?.arrivedElsewhereAt == t0 + 2_000 && shown?.sortDate == placed.sortDate)
+        // Starting sync over forgets it.
+        try await store.resetSync(uploadingEverything: false)
+        #expect(try await values.next()?.first { $0.mergeKey == key }?.arrivedElsewhereAt == nil)
+    }
+
     /// This device's own position, offered when it placed the row, is not
     /// another device's arrival, whatever the clock says at the time.
     @Test func thisDevicesOwnOfferIsNoOtherDevicesArrival() async throws {

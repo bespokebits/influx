@@ -141,6 +141,12 @@ struct SyncRecordState: Codable, Sendable, Hashable, FetchableRecord, Persistabl
     var goesAsDeletion: Bool { isDeleted && !type.deletesByTombstone }
 
     static let databaseTableName = "syncRecord"
+
+    /// The timeline shows when a position was placed, and doesn't watch
+    /// this table for it (`TimelineRegion`).
+    func willSave(_ db: Database) throws {
+        if type == .timelinePosition { try TimelineRegion.notifyArrivals(db) }
+    }
 }
 
 /// A record from iCloud that this build couldn't read, as it arrived: its
@@ -1115,6 +1121,7 @@ enum SyncWork {
     static func reset(uploadingEverything: Bool, _ db: Database, at now: Date) throws {
         let before = try SyncRecordState.fetchAll(db)
         try SyncRecordState.deleteAll(db)
+        try TimelineRegion.notifyArrivals(db)
         // What was kept comes again with everything else.
         try UnreadSyncRecord.deleteAll(db)
         try PendingTimelinePosition.deleteAll(db)

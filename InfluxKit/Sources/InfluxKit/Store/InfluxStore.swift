@@ -1082,7 +1082,7 @@ public final class InfluxStore: Sendable {
     /// the current timeline.
     public func observeRows(in scope: Scope = .all) -> AsyncValueObservation<[TimelineRow]> {
         ValueObservation
-            .tracking { db in try Self.rowsRequest(scope).fetchAll(db) }
+            .tracking(region: TimelineRegion()) { db in try Self.rowsRequest(scope).fetchAll(db) }
             .removeDuplicates()
             .values(in: writer)
     }
@@ -1131,9 +1131,18 @@ public final class InfluxStore: Sendable {
     /// `bookmarkOnlyCopies` lets `.all` include items stored only from a
     /// bookmark list (the item link's lookup); timelines never set it.
     /// `start` leaves out the rows placed before it, whole groups at a time,
-    /// since every copy of a row shares its position.
+    /// since every copy of a row shares its position. `withAgreedArrivals`
+    /// is false only for `TimelineRegion`, which reads no rows.
     static func rowsRequest(_ scope: Scope, mergeKey: String? = nil, bookmarkOnlyCopies: Bool = false,
-                            from start: Date? = nil) -> SQLRequest<TimelineRow> {
+                            from start: Date? = nil, withAgreedArrivals: Bool = true) -> SQLRequest<TimelineRow> {
+        let agreedArrival: SQL = withAgreedArrivals ? """
+            (
+                SELECT modifiedAt FROM syncRecord
+                WHERE type = \(SyncRecordType.timelinePosition.rawValue) AND key = i.mergeKey
+                    AND isDeleted = 0 AND modifiedAt > \(SyncLog.unknownChangeTime)
+                    AND modifiedAt < i.fetchedAt
+            )
+            """ : "NULL"
         let onlyKey: SQL = mergeKey.map { "AND item.mergeKey = \($0)" } ?? ""
         let fromStart: SQL = start.map { "AND p.sortDate >= \($0)" } ?? ""
         let inScope: SQL
@@ -1193,12 +1202,7 @@ public final class InfluxStore: Sendable {
                 END AS fetchedAt,
                 -- Row Details needs the earliest claim even when the row
                 -- sits at publication time and shows no arrow (#479).
-                (
-                    SELECT modifiedAt FROM syncRecord
-                    WHERE type = \(SyncRecordType.timelinePosition.rawValue) AND key = i.mergeKey
-                        AND isDeleted = 0 AND modifiedAt > \(SyncLog.unknownChangeTime)
-                        AND modifiedAt < i.fetchedAt
-                ) AS agreedArrival,
+                \(agreedArrival) AS agreedArrival,
                 i.replyToHandle, i.linkCard, i.media, i.quote, i.viewer, i.links, i.badge,
                 -- Served only when the server's copy placed the row, not
                 -- when it joined a row a fetch here placed (ADR 0045).
@@ -1293,10 +1297,13 @@ public final class InfluxStore: Sendable {
     /// or its filters. Filtered rows never reach the timeline, so they are
     /// never laid out and never take space.
     public func observeRows(inView viewID: String) -> AsyncValueObservation<[TimelineRow]> {
-        ValueObservation
-            .tracking { db in try Self.rows(inView: viewID, db) }
+        Self.rowsObservation(inView: viewID)
             .removeDuplicates()
             .values(in: writer)
+    }
+
+    static func rowsObservation(inView viewID: String) -> ValueObservation<ValueReducers.Fetch<[TimelineRow]>> {
+        ValueObservation.tracking(region: TimelineRegion()) { db in try Self.rows(inView: viewID, db) }
     }
 
     /// `start` leaves out the rows placed before it.
