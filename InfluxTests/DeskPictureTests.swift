@@ -102,18 +102,96 @@ import AppKit
         Issue.record("the sample timeline didn't load")
     }
 
-    private func record(_ image: CGImage?, _ name: String) throws {
-        let image = try #require(image, "no picture of \(name)")
-        let data = NSMutableData()
-        let destination = try #require(CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil))
-        CGImageDestinationAddImage(destination, image, nil)
-        #expect(CGImageDestinationFinalize(destination))
-        Attachment.record(data as Data, named: "\(name).png")
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("desk-pictures", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let file = folder.appendingPathComponent("\(name).png")
-        try (data as Data).write(to: file)
-        print("desk picture: \(file.path)")
+}
+
+/// Attaches a picture to the test and writes it to the temporary folder,
+/// printing its path.
+@MainActor
+private func record(_ image: CGImage?, _ name: String) throws {
+    let image = try #require(image, "no picture of \(name)")
+    let data = NSMutableData()
+    let destination = try #require(CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil))
+    CGImageDestinationAddImage(destination, image, nil)
+    #expect(CGImageDestinationFinalize(destination))
+    Attachment.record(data as Data, named: "\(name).png")
+    let folder = FileManager.default.temporaryDirectory.appendingPathComponent("desk-pictures", isDirectory: true)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let file = folder.appendingPathComponent("\(name).png")
+    try (data as Data).write(to: file)
+    print("desk picture: \(file.path)")
+}
+
+/// The flat pages (Settings, the views' editors) and the sign-in bar, drawn
+/// in-process like the Desk, in light and dark: on an iPhone's screen, or in
+/// a Mac sheet's size.
+@MainActor
+@Suite(.serialized) struct PagePictures {
+    #if os(iOS)
+    private static let device = "phone"
+    private static let size = CGSize(width: 393, height: 1500)
+    #else
+    private static let device = "mac"
+    private static let size = CGSize(width: 520, height: 1300)
+    #endif
+
+    @Test func draw() async throws {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        #endif
+        let app = AppModel.sample(count: 40)
+        app.views.start()
+        app.feeds.start()
+        await app.accounts.load()
+        try await until { app.feeds.sources.count > 5 }
+        // The sources arrive before the accounts made from them.
+        await app.accounts.load()
+        let service = SyncService(server: SyncServiceStub.server, store: app.store, credentials: InMemoryCredentialStore(),
+                                  placeKeys: SyncServiceStub.placeKeys(), http: StubSyncServer(subscription: .required),
+                                  apple: StubAppleSignIn(), transport: nil, selling: SyncServiceStub.selling)
+        service.start()
+        let view = try #require(await app.views.add(name: "Morning", sourceIDs: [app.feeds.sources[0].id, app.feeds.sources[4].id]))
+        await app.views.save(ContentFilter(pattern: "spoilers", match: .keyword, viewID: view.id))
+        await app.views.save(ContentFilter(pattern: "^Ad:", match: .regex, viewID: view.id))
+        try await until { app.views.saved.count == 1 && app.views.filters(for: view.id).count == 2 }
+
+        try await draw("settings", SettingsScreen(feeds: app.feeds, accounts: app.accounts, requests: SourcesRequests(),
+                                                  syncService: service, views: app.views))
+        try await draw("settings-without-a-server", SettingsScreen(feeds: app.feeds, accounts: app.accounts, requests: SourcesRequests(),
+                                                                   views: app.views))
+        await service.signIn()
+        try await draw("settings-signed-in", SettingsScreen(feeds: app.feeds, accounts: app.accounts, requests: SourcesRequests(),
+                                                            syncService: service, views: app.views))
+        await service.subscribe()
+        try await draw("settings-subscribed", SettingsScreen(feeds: app.feeds, accounts: app.accounts, requests: SourcesRequests(),
+                                                             syncService: service, views: app.views))
+        try await draw("view-editor", ViewEditorSheet(views: app.views, feeds: app.feeds, viewID: view.id))
+        try await draw("view-editor-all", ViewEditorSheet(views: app.views, feeds: app.feeds, viewID: SavedView.allID))
+        try await draw("new-view", NewViewSheet(views: app.views, feeds: app.feeds))
+        try await draw("add-filter", AddFilterSheet(views: app.views, viewID: view.id))
+        #expect(app.accounts.accounts.count > 1)
+        try await draw("sign-in-list", SignInList(accounts: app.accounts, states: app.feeds.states))
+        try await draw("sign-in-bar", VStack(spacing: 0) {
+            SignInAlert(accounts: app.accounts, states: app.feeds.states)
+            Spacer()
+        }
+        .background(Color.paint(Broadsheet.paper)))
+    }
+
+    private func draw(_ name: String, _ view: some View) async throws {
+        for dark in [false, true] {
+            let host = Host(view, size: Self.size, dark: dark)
+            defer { host.close() }
+            try await Task.sleep(for: .milliseconds(800))
+            try record(host.picture(), "\(Self.device)-\(name)-\(dark ? "dark" : "light")")
+        }
+    }
+
+    private func until(_ condition: () -> Bool) async throws {
+        for _ in 0..<100 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        Issue.record("the sample library didn't load")
     }
 }
 
@@ -150,6 +228,11 @@ private final class Host {
         window.isHidden = true
     }
     #else
+    /// Draws as the window in use: any other draws every switch grey.
+    private final class ActiveWindow: NSWindow {
+        @objc func hasKeyAppearance() -> Bool { true }
+    }
+
     private let window: NSWindow
     var width: CGFloat { window.frame.width }
     var timeline: TimelineScrollView? {
@@ -163,7 +246,7 @@ private final class Host {
     }
 
     init(_ view: some View, size: CGSize, dark: Bool) {
-        window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .resizable, .fullSizeContentView],
+        window = ActiveWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .resizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)

@@ -147,9 +147,11 @@ struct RootView: View {
                         VStack(alignment: .leading, spacing: 0) {
                             Text(app.views.selectedName)
                                 .font(.headline)
-                            Text(aheadLine)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
+                            if let aheadLine {
+                                Text(aheadLine)
+                                    .font(.subheadline)
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                         .lineLimit(1)
                     }
@@ -182,10 +184,11 @@ struct RootView: View {
     }
     #endif
 
-    /// "214 ahead · Oldest first".
-    private var aheadLine: String {
-        let ahead = desk.tally.ahead(in: app.views.selectedID)
-        return ahead.map { "\($0.formatted()) ahead · Oldest first" } ?? "Oldest first"
+    /// "214 ahead", an empty line until the counts are read, so the name
+    /// above it doesn't move; nil for Bookmarks, which has no count.
+    private var aheadLine: String? {
+        guard app.views.selectedID != SavedView.bookmarksID else { return nil }
+        return desk.tally.ahead(in: app.views.selectedID).map { "\($0.formatted()) ahead" } ?? " "
     }
 
     /// The timeline's column in the Desk: on iPad with its own header,

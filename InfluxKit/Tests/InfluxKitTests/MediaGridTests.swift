@@ -34,6 +34,20 @@ private func image(_ width: Int, _ height: Int) -> Item.Media {
         #expect(MediaGrid.height(for: [video], width: 320, keepingSmallImagesSmall: true) == 180)
     }
 
+    @Test func aHeightLimitKeepsTheWidth() {
+        let limit = MediaGrid.tallestOnMac
+        // A tall photo and a video in a wide window, and a grid.
+        for media in [[image(1000, 3000)], [image(1600, 1200)], [image(1, 1), image(1, 1)], (0..<4).map { _ in image(1, 1) }] {
+            let frames = MediaGrid.frames(for: media, width: 1000, maxHeight: limit)
+            #expect(frames.map(\.maxX).max() == 1000)
+            #expect(frames.map(\.maxY).max() == limit)
+            #expect(MediaGrid.height(for: media, width: 1000, maxHeight: limit) == limit)
+        }
+        // One that is already short enough is left alone.
+        #expect(MediaGrid.frames(for: [image(1600, 900)], width: 640, maxHeight: limit)
+                == [CGRect(x: 0, y: 0, width: 640, height: 360)])
+    }
+
     @Test func aVeryWideImageKeepsAtLeastOnePoint() {
         #expect(MediaGrid.height(for: [image(100_000, 1)], width: 320) == 1)
     }

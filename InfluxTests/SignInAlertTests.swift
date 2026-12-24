@@ -54,6 +54,7 @@ private func state(_ source: Source, _ problem: SourceProblem?, since date: Date
 @Test func theAlertNamesTheAccountAndWhenItsPostsStopped() {
     #expect(SignInAlert.headline(service: "Bluesky", name: "@ana.bsky.social", signedOut: true) == "Bluesky @ana.bsky.social is signed out.")
     #expect(SignInAlert.headline(service: "Bluesky", name: "@ana.bsky.social", signedOut: false) == "Bluesky @ana.bsky.social isn't signed in on this device.")
+    #expect(SignInAlert.summary(count: 3) == "3 accounts need signing in.")
     #expect(SignInAlert.detail(since: nil) == "Its posts aren't coming in.")
     #expect(SignInAlert.detail(since: since).hasPrefix("You've missed its posts since "))
 }

@@ -12,21 +12,30 @@ final class SignInAlertTests: XCTestCase {
         return app
     }
 
-    /// A signed-out account puts a bar above the timeline that names it
-    /// and offers Sign in again.
+    /// Signed-out accounts put a bar above the timeline: one line for all
+    /// of them, whose button lists each with its own Sign in again.
     @MainActor
-    func testASignedOutAccountShowsTheAlertWithSignInAgain() throws {
+    func testSignedOutAccountsShowOneLineThatOpensTheList() throws {
         let app = launch()
         let alert = app.otherElements["sign-in-alert"]
         XCTAssertTrue(alert.waitForExistence(timeout: 15))
-        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "isn't signed in on this device")).firstMatch.exists)
-        let button = app.buttons["sign-in-again"].firstMatch
-        XCTAssertTrue(button.exists)
-        XCTAssertTrue(button.isHittable)
+        // The sample feed has one Bluesky account and two Mastodon ones.
+        XCTAssertTrue(app.staticTexts["3 accounts need signing in."].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["sign-in-again"].exists)
+        XCTAssertLessThan(alert.frame.height, 80)
         // The timeline starts below the bar, not under it.
         let timeline = app.collectionViews["timeline"]
         XCTAssertTrue(timeline.waitForExistence(timeout: 5))
         XCTAssertGreaterThanOrEqual(timeline.frame.minY, alert.frame.maxY - 1)
+
+        app.buttons["sign-in-list"].tap()
+        let button = app.buttons["sign-in-again"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 5))
+        XCTAssertTrue(button.isHittable)
+        XCTAssertEqual(app.buttons.matching(identifier: "sign-in-again").count, 3)
+        XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "isn't signed in on this device")).firstMatch.exists)
+        app.buttons["sign-in-list-done"].tap()
+        XCTAssertTrue(button.waitForNonExistence(timeout: 5))
     }
 
     /// The default sample run has no alert.

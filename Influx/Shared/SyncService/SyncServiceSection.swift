@@ -1,14 +1,46 @@
 import SwiftUI
 import InfluxKit
 
-/// Influx Sync in Settings, named Influx Premium to the reader (ADR 0045,
-/// influx-dev#518, #548): its pitch, with a comparison with iCloud behind
-/// the info button; the price before signing in; what carries the reading
-/// place now, sealed when it is the server (ADR 0053, 0057); Sign in with
-/// Apple or Sign Out; the subscription; and deleting the reader's data
-/// there. The switch that checks feeds through it lives with the feeds
-/// (`FeedUpdatesToggle`). It shows only in a build that names a server
-/// (`SyncService`).
+/// Everything about syncing, in one section of Settings: what carries the
+/// reading place now, sealed when it is the server (ADR 0053, 0057); then,
+/// in a build that names a server, Influx Premium; and in Influx Preview the
+/// switch that shows the app without it.
+struct SyncSection: View {
+    /// Nil in a build that names no server, where iCloud carries it all.
+    let service: SyncService?
+
+    var body: some View {
+        Section {
+            SectionLabel(title: "Sync")
+                .labelRow()
+            HStack {
+                Text("Syncing through")
+                Spacer()
+                Text(service?.servesReader == true ? SyncServiceSection.title : "iCloud")
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 4)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("sync-service-carrier")
+            .flatRow()
+            if let service {
+                SyncServiceSection(service: service)
+            }
+            if PremiumPreview.isOffered {
+                PremiumPreviewToggle()
+                    .padding(.vertical, 4)
+                    .listRowSeparator(.hidden)
+            }
+        }
+        .flatSection()
+    }
+}
+
+/// Influx Sync, named Influx Premium to the reader (ADR 0045, influx-dev#518,
+/// #548), as rows of the sync section: its pitch, with a comparison with
+/// iCloud behind the info button; the price before signing in; Sign in with
+/// Apple or Sign Out; the subscription; the switch that checks feeds through
+/// it; and deleting the reader's data there.
 struct SyncServiceSection: View {
     @Bindable var service: SyncService
     @State private var confirmsDelete = false
@@ -21,26 +53,12 @@ struct SyncServiceSection: View {
     static let appleFailedTitle = "Sign in with Apple didn’t finish"
     static let appleFailedMessage = "You can still delete your data. Influx then stays in the Sign in with Apple list of your Apple Account until you remove it there, in your Apple Account settings."
 
-    var body: some View {
-        Section {
-            SyncServiceLabel(title: Self.title)
-                .padding(.top, 14)
-                .padding(.bottom, 2)
-                .listRowSeparator(.visible, edges: .bottom)
-                .listRowSeparator(.hidden, edges: .top)
+    @ViewBuilder var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(Self.lead)
-                        .fontWeight(.semibold)
-                        .accessibilityIdentifier("sync-service-lead")
-                    if let price = service.priceBeforeSigningIn {
-                        Text(price)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                            .accessibilityIdentifier("sync-service-price")
-                    }
-                }
-                .fixedSize(horizontal: false, vertical: true)
+                Text(Self.title)
+                    .fontWeight(.semibold)
+                    .accessibilityIdentifier("sync-service-title")
                 Button {
                     showsComparison = true
                 } label: {
@@ -56,52 +74,51 @@ struct SyncServiceSection: View {
                     CloudComparisonSheet(sold: service.selling != nil, cost: SubscriptionPanel.cost(service.subscription))
                 }
             }
+            Text(Self.lead)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier("sync-service-lead")
+            if let price = service.priceBeforeSigningIn {
+                Text(price)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .accessibilityIdentifier("sync-service-price")
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, 4)
+        .listRowSeparator(.hidden)
+        signInRow
+            .listRowSeparator(.hidden)
+        if let panel = service.subscriptionPanel {
+            SyncSubscriptionRows(service: service, panel: panel)
+        }
+        if let notice = service.notice {
+            Text(notice)
+                .font(.footnote)
+                .foregroundStyle(Color.paint(Broadsheet.ink))
+                .fixedSize(horizontal: false, vertical: true)
+                .listRowSeparator(.hidden)
+                .accessibilityIdentifier("sync-service-notice")
+        }
+        FeedUpdatesToggle(service: service)
             .padding(.vertical, 4)
             .listRowSeparator(.hidden)
-            carrier
-            signInRow
-            if let panel = service.subscriptionPanel {
-                SyncSubscriptionRows(service: service, panel: panel)
+        if service.isSignedIn == true {
+            Button(role: .destructive) { confirmsDelete = true } label: {
+                Text("Delete My Influx Premium Data…")
+                    .font(.callout)
+                    .foregroundStyle(Color.paint(Broadsheet.alarm))
             }
-            if let notice = service.notice {
-                Text(notice)
-                    .font(.footnote)
-                    .foregroundStyle(Color.paint(Broadsheet.ink))
-                    .fixedSize(horizontal: false, vertical: true)
-                    .listRowSeparator(.hidden)
-                    .accessibilityIdentifier("sync-service-notice")
-            }
-            if service.isSignedIn == true {
-                Button(role: .destructive) { confirmsDelete = true } label: {
-                    Text("Delete My Influx Premium Data…")
-                        .font(.callout)
-                }
-                .buttonStyle(.borderless)
-                .disabled(service.working != nil)
-                .accessibilityIdentifier("sync-service-delete")
-                .flatConfirmation(Self.deleteTitle, isPresented: $confirmsDelete, message: Self.deleteMessage,
-                                  confirm: "Delete", confirmID: "sync-service-delete-confirm") {
-                    Task { await service.delete() }
-                }
+            .buttonStyle(.borderless)
+            .disabled(service.working != nil)
+            .listRowSeparator(.hidden)
+            .accessibilityIdentifier("sync-service-delete")
+            .flatConfirmation(Self.deleteTitle, isPresented: $confirmsDelete, message: Self.deleteMessage,
+                              confirm: "Delete", confirmID: "sync-service-delete-confirm") {
+                Task { await service.delete() }
             }
         }
-        .listRowSeparatorTint(Color.paint(Broadsheet.rule))
-        .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
-        .listSectionSeparator(.hidden)
-        .listRowBackground(Color.paint(Broadsheet.paper))
-    }
-
-    /// What carries the reading place between devices now.
-    private var carrier: some View {
-        HStack {
-            Text("Syncing through")
-            Spacer()
-            Text(service.servesReader ? Self.title : "iCloud")
-                .foregroundStyle(.secondary)
-        }
-        .padding(.vertical, 4)
-        .accessibilityElement(children: .combine)
-        .accessibilityIdentifier("sync-service-carrier")
     }
 
     /// Sign in with Apple, or that this device is signed in and Sign Out.
@@ -157,20 +174,6 @@ struct SyncServiceSection: View {
     }
 }
 
-/// The section's small-capitals label, as Settings' others.
-private struct SyncServiceLabel: View {
-    let title: String
-
-    var body: some View {
-        Text(title.uppercased())
-            .foregroundStyle(.secondary)
-            .font(.caption.weight(.semibold))
-            .tracking(0.9)
-            .accessibilityLabel(title)
-            .accessibilityAddTraits(.isHeader)
-    }
-}
-
 /// The subscription's rows (ADR 0051): what `SubscriptionPanel` says, the
 /// offer with the App Store's name, price and period before Subscribe, the
 /// terms of use and privacy policy, and the buttons.
@@ -201,6 +204,7 @@ private struct SyncSubscriptionRows: View {
                         Link("Terms of Use", destination: terms)
                         Link("Privacy Policy", destination: privacy)
                     }
+                    .foregroundStyle(Color.paint(Broadsheet.ink))
                     .font(.footnote)
                 }
             }
@@ -235,7 +239,7 @@ private struct SyncSubscriptionRows: View {
     }
 }
 
-/// "Check feeds with Influx Premium", with the feeds in Settings: one check
+/// "Check feeds with Influx Premium": one check
 /// for every device, or each device checking its own. Reading progress
 /// syncs either way.
 struct FeedUpdatesToggle: View {
@@ -246,7 +250,7 @@ struct FeedUpdatesToggle: View {
     static let off = "Each device checks feeds directly. Your reading progress still syncs."
 
     var body: some View {
-        Toggle(isOn: Binding(get: { service.isOn }, set: { on in Task { await service.setOn(on) } })) {
+        FlatToggle(isOn: Binding(get: { service.isOn }, set: { on in Task { await service.setOn(on) } })) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(Self.title)
                 Text(service.isOn ? Self.on : Self.off)
@@ -255,9 +259,6 @@ struct FeedUpdatesToggle: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        // A setting, so a switch on the Mac too, where a list's toggles
-        // are otherwise checkboxes.
-        .toggleStyle(.switch)
         // On only with a session here; off whenever.
         .disabled(service.working != nil || (!service.isOn && service.isSignedIn != true))
         .accessibilityIdentifier("sync-service-switch")

@@ -6,7 +6,8 @@ import SwiftUI
 
 struct DeskTimelineHeader: View {
     let title: String
-    let subtitle: String
+    /// How much is ahead; nil where there is no count.
+    let subtitle: String?
     let showsSidebarButton: Bool
     let showSidebar: () -> Void
     let find: () -> Void
@@ -26,11 +27,13 @@ struct DeskTimelineHeader: View {
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("timeline-title")
-                Text(subtitle)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Color.paint(Broadsheet.ink2))
-                    .lineLimit(1)
-                    .accessibilityIdentifier("ahead-line")
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color.paint(Broadsheet.ink2))
+                        .lineLimit(1)
+                        .accessibilityIdentifier("ahead-line")
+                }
             }
             Spacer(minLength: 8)
             Button(action: find) {

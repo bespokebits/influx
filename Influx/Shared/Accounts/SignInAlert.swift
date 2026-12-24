@@ -6,34 +6,55 @@ import AppKit
 #endif
 
 /// The red bar over the timeline while any account needs signing in again:
-/// signed out by its service, or not signed in on this device. It names
-/// each account, says since when its posts have been missed, and signs it
-/// in again in place. It can't be dismissed; it goes when the account is
-/// signed in again or removed.
+/// signed out by its service, or not signed in on this device. One account
+/// it names, says since when its posts have been missed, and signs in again
+/// in place. Several it counts in one line, whose button lists them. It
+/// can't be dismissed; it goes when every account is signed in again or
+/// removed.
 struct SignInAlert: View {
     let accounts: Accounts
     let states: [String: SourceFetchState]
+    @State private var showsList = false
 
     var body: some View {
         let needing = accounts.accounts.filter { $0.needsSignIn(states) }
-        if !needing.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                ForEach(needing) { account in
-                    SignInAlertLine(account: account, accounts: accounts, since: account.signedOutSince(states))
+        if let first = needing.first {
+            Group {
+                if needing.count == 1 {
+                    SignInAlertLine(account: first, accounts: accounts, since: first.signedOutSince(states), onRed: true)
+                } else {
+                    HStack(alignment: .center, spacing: 12) {
+                        Text(Self.summary(count: needing.count))
+                            .font(.headline)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        Button { showsList = true } label: { SignInAgainLabel(onRed: true) }
+                            .buttonStyle(.plain)
+                            .accessibilityIdentifier("sign-in-list")
+                    }
                 }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .foregroundStyle(.white)
-            .background(Self.red.ignoresSafeArea(edges: .top))
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("sign-in-alert")
+            // Outside the element, whose frame is then the bar's own and
+            // not the status bar's as well.
+            .background(Self.red.ignoresSafeArea(edges: .top))
+            // On the bar, which stays while one account is left to sign in,
+            // and takes the list with it when there is none.
+            .sheet(isPresented: $showsList) {
+                SignInList(accounts: accounts, states: states)
+            }
         }
     }
 
     /// The one solid block of colour in the design, so it can't be missed.
     static let red = Color(red: 0.72, green: 0.07, blue: 0.09)
+
+    /// "3 accounts need signing in."
+    nonisolated static func summary(count: Int) -> String { "\(count) accounts need signing in." }
 
     /// "Bluesky @ana.bsky.social is signed out."
     nonisolated static func headline(service: String, name: String, signedOut: Bool) -> String {
@@ -47,11 +68,36 @@ struct SignInAlert: View {
     }
 }
 
-/// One account in the alert, with its Sign in again button.
+/// The accounts that need signing in again, each with its button.
+struct SignInList: View {
+    let accounts: Accounts
+    let states: [String: SourceFetchState]
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        FlatSheet(title: "Sign In Again", confirmTitle: "Done", confirmID: "sign-in-list-done", confirm: { dismiss() }) {
+            Section {
+                ForEach(accounts.accounts.filter { $0.needsSignIn(states) }) { account in
+                    SignInAlertLine(account: account, accounts: accounts, since: account.signedOutSince(states), onRed: false)
+                        .padding(.vertical, 6)
+                        .flatRow()
+                }
+            }
+            .flatSection()
+        }
+        #if os(macOS)
+        .frame(width: 520, height: 360)
+        #endif
+    }
+}
+
+/// One account that needs signing in, with its Sign in again button: white
+/// on the alert's red, or a row of the list.
 private struct SignInAlertLine: View {
     let account: Accounts.Account
     let accounts: Accounts
     let since: Date?
+    let onRed: Bool
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
@@ -70,9 +116,9 @@ private struct SignInAlertLine: View {
             if accounts.signingInAgain.contains(account.id) {
                 ProgressView()
                     .controlSize(.small)
-                    .tint(.white)
+                    .tint(onRed ? .white : nil)
             } else {
-                SignInAgainButton(account: account, accounts: accounts, onRed: true)
+                SignInAgainButton(account: account, accounts: accounts, onRed: onRed)
             }
         }
     }
@@ -89,16 +135,25 @@ struct SignInAgainButton: View {
         Button {
             Task { await accounts.signInAgain(account) }
         } label: {
-            Text("Sign in again")
-                .font(.subheadline.weight(.semibold))
-                .foregroundStyle(onRed ? SignInAlert.red : .white)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(onRed ? Color.white : SignInAlert.red, in: Capsule())
+            SignInAgainLabel(onRed: onRed)
         }
         .buttonStyle(.plain)
         .disabled(accounts.signingInAgain.contains(account.id))
         .accessibilityIdentifier("sign-in-again")
+    }
+}
+
+/// "Sign in again" on a filled capsule.
+private struct SignInAgainLabel: View {
+    let onRed: Bool
+
+    var body: some View {
+        Text("Sign in again")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(onRed ? SignInAlert.red : .white)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 7)
+            .background(onRed ? Color.white : SignInAlert.red, in: Capsule())
     }
 }
 

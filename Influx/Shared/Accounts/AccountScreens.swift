@@ -14,7 +14,7 @@ struct AccountRow: View {
             if needsSignIn {
                 Text(SourceProblem.signedOut.message)
                     .font(.footnote.weight(.semibold))
-                    .foregroundStyle(SignInAlert.red)
+                    .foregroundStyle(Color.paint(Broadsheet.alarm))
             } else {
                 Text(account.sources.count == 1 ? "\(account.service.name) · 1 source" : "\(account.service.name) · \(account.sources.count) sources")
                     .font(.footnote)

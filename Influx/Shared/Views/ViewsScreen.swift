@@ -11,22 +11,67 @@ struct ViewEditorSheet: View {
     let viewID: String
     @Environment(\.dismiss) private var dismiss
 
+    @State private var name = ""
+    @State private var isAddingFilter = false
+    @State private var deleting: SavedView?
+
+    private var view: SavedView? { views.saved.first { $0.id == viewID } }
+    private var isAll: Bool { viewID == SavedView.allID }
+
     var body: some View {
-        NavigationStack {
-            ViewEditor(views: views, feeds: feeds, viewID: viewID, close: { dismiss() })
-                .toolbar {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Done") { dismiss() }
-                            .buttonStyle(BarButtonStyle(confirms: true))
-                            .accessibilityIdentifier("views-done")
-                    }
-                    .sharedBackgroundVisibility(.hidden)
+        FlatSheet(title: isAll ? "All" : view?.name ?? "View", confirmTitle: "Done", confirmID: "views-done", confirm: { dismiss() }) {
+            if isAll {
+                Section {
+                    SectionLabel(title: "Sources")
+                        .labelRow()
+                    Text("All shows every source, always. Its name and sources can't change, but it can have filters of its own.")
+                        .flatNote()
+                        .accessibilityIdentifier("all-sources-fixed")
                 }
+                .flatSection()
+            } else if let view {
+                NameSection(name: $name, fieldID: "view-name") { rename(view) }
+                SourcePicker(sources: feeds.sources, selected: Set(view.sourceIDs)) { sourceID, shown in
+                    Task { await views.set(source: sourceID, shown: shown, in: viewID) }
+                } setAll: { sourceIDs in
+                    Task { await views.set(sources: sourceIDs, in: viewID) }
+                }
+            }
+            FilterSection(title: "Filters", views: views, viewID: viewID) { isAddingFilter = true }
+            // Filters made for every view before filters belonged to a
+            // view. They still hide rows everywhere, so they stay where
+            // they can be switched off or deleted.
+            if isAll, !views.filters(for: nil).isEmpty {
+                FilterSection(title: "Filters in every view", views: views, viewID: nil, add: nil)
+            }
+            if let view, !isAll {
+                Section {
+                    Button(role: .destructive) { deleting = view } label: {
+                        Text("Delete View…")
+                            .foregroundStyle(Color.paint(Broadsheet.alarm))
+                    }
+                    .padding(.top, 14)
+                    .listRowSeparator(.hidden)
+                    .accessibilityIdentifier("delete-view")
+                }
+                .flatSection()
+            }
         }
-        .tint(Color.paint(Broadsheet.ink))
+        .onAppear { name = view?.name ?? "" }
+        .onDisappear { if let view { rename(view) } }
+        .sheet(isPresented: $isAddingFilter) {
+            AddFilterSheet(views: views, viewID: viewID)
+        }
+        .modifier(DeleteViewConfirmation(views: views, view: $deleting, deleted: { dismiss() }))
         #if os(macOS)
         .frame(minWidth: 440, idealWidth: 480, minHeight: 480, idealHeight: 620)
         #endif
+    }
+
+    private func rename(_ view: SavedView) {
+        guard name != view.name else { return }
+        let name = name
+        Task { await views.rename(view.id, to: name) }
     }
 }
 
@@ -53,67 +98,31 @@ struct DeleteViewConfirmation: ViewModifier {
     }
 }
 
-private struct ViewEditor: View {
-    let views: Views
-    let feeds: Feeds
-    let viewID: String
-    let close: () -> Void
-    @State private var name = ""
-    @State private var isAddingFilter = false
-    @State private var deleting: SavedView?
-
-    private var view: SavedView? { views.saved.first { $0.id == viewID } }
-    private var isAll: Bool { viewID == SavedView.allID }
+/// A view's name, straight on paper over a hairline.
+private struct NameSection: View {
+    @Binding var name: String
+    let fieldID: String
+    var submit: () -> Void = {}
 
     var body: some View {
-        Form {
-            if isAll {
-                Section("Sources") {
-                    Text("All shows every source, always. Its name and sources can't change, but it can have filters of its own.")
-                        .foregroundStyle(.secondary)
-                        .accessibilityIdentifier("all-sources-fixed")
+        Section {
+            SectionLabel(title: "Name")
+                .labelRow()
+            TextField("Name", text: $name, prompt: .placeholder("Name"))
+                .textFieldStyle(.plain)
+                .accessibilityIdentifier(fieldID)
+                .onSubmit(submit)
+                .padding(.top, 4)
+                .padding(.bottom, 12)
+                // Drawn here: a section's last row has no hairline of its own.
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .fill(Color.paint(Broadsheet.rule))
+                        .frame(height: 1)
                 }
-            } else if let view {
-                Section("Name") {
-                    TextField("Name", text: $name)
-                        .accessibilityIdentifier("view-name")
-                        .onSubmit { rename(view) }
-                }
-                SourcePicker(sources: feeds.sources, selected: Set(view.sourceIDs)) { sourceID, shown in
-                    Task { await views.set(source: sourceID, shown: shown, in: viewID) }
-                } setAll: { sourceIDs in
-                    Task { await views.set(sources: sourceIDs, in: viewID) }
-                }
-            }
-            FilterSection(title: "Filters", views: views, viewID: viewID) { isAddingFilter = true }
-            // Filters made for every view before filters belonged to a
-            // view. They still hide rows everywhere, so they stay where
-            // they can be switched off or deleted.
-            if isAll, !views.filters(for: nil).isEmpty {
-                FilterSection(title: "Filters in every view", views: views, viewID: nil, add: nil)
-            }
-            if let view, !isAll {
-                Section {
-                    Button("Delete View…", systemImage: "trash", role: .destructive) { deleting = view }
-                        .accessibilityIdentifier("delete-view")
-                }
-            }
+                .listRowSeparator(.hidden)
         }
-        .formStyle(.grouped)
-        .flatButtons()
-        .navigationTitle(isAll ? "All" : view?.name ?? "View")
-        .onAppear { name = view?.name ?? "" }
-        .onDisappear { if let view { rename(view) } }
-        .sheet(isPresented: $isAddingFilter) {
-            AddFilterSheet(views: views, viewID: viewID)
-        }
-        .modifier(DeleteViewConfirmation(views: views, view: $deleting, deleted: close))
-    }
-
-    private func rename(_ view: SavedView) {
-        guard name != view.name else { return }
-        let name = name
-        Task { await views.rename(view.id, to: name) }
+        .flatSection()
     }
 }
 
@@ -133,36 +142,39 @@ private struct SourcePicker: View {
 
     var body: some View {
         Section {
-            if sources.isEmpty {
-                Text("Add feeds or accounts in Settings first.")
-                    .foregroundStyle(.secondary)
-            }
-            ForEach(ordered) { source in
-                Toggle(isOn: Binding(get: { selected.contains(source.id) }, set: { set(source.id, $0) })) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(source.title)
-                        Text(source.kindName)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .accessibilityIdentifier("source-\(source.id)")
-            }
-        } header: {
             HStack {
-                Text("Sources")
+                SectionLabel(title: "Sources", count: sources.count)
                 Spacer()
                 if !sources.isEmpty {
-                    Button(allSelected ? "Select None" : "Select All") {
-                        setAll(allSelected ? [] : Set(sources.map(\.id)))
+                    Button { setAll(allSelected ? [] : Set(sources.map(\.id))) } label: {
+                        FlatAction(title: allSelected ? "Select None" : "Select All", symbol: nil)
                     }
                     .buttonStyle(.borderless)
-                    .font(.footnote)
-                    .textCase(nil)
                     .accessibilityIdentifier("select-all-sources")
                 }
             }
+            .labelRow()
+            if sources.isEmpty {
+                Text("Add feeds or accounts in Settings first.")
+                    .flatNote()
+            }
+            ForEach(ordered) { source in
+                FlatToggle(isOn: Binding(get: { selected.contains(source.id) }, set: { set(source.id, $0) })) {
+                    HStack(alignment: .firstTextBaseline, spacing: 14) {
+                        SourceDot(color: Color.paint(Broadsheet.sourceColor(source.colorIndex)))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(source.title)
+                            Text(source.kindName)
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .accessibilityIdentifier("source-\(source.id)")
+                .flatRow()
+            }
         }
+        .flatSection()
     }
 
     private var ordered: [Source] {
@@ -178,46 +190,29 @@ struct NewViewSheet: View {
     @State private var selection: Set<String> = []
 
     var body: some View {
-        NavigationStack {
-            Form {
-                Section("Name") {
-                    TextField("Name", text: $name)
-                        .accessibilityIdentifier("new-view-name")
-                }
-                SourcePicker(sources: feeds.sources, selected: selection) { sourceID, shown in
-                    if shown { selection.insert(sourceID) } else { selection.remove(sourceID) }
-                } setAll: { sourceIDs in
-                    selection = sourceIDs
-                }
-            }
-            .formStyle(.grouped)
-            .navigationTitle("New View")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .buttonStyle(BarButtonStyle())
-                }
-                .sharedBackgroundVisibility(.hidden)
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Add") {
-                        Task {
-                            if let view = await views.add(name: name, sourceIDs: selection.sorted()) {
-                                // A new view is one the reader wants to see.
-                                views.select(view.id)
-                            }
-                            dismiss()
-                        }
-                    }
-                    .buttonStyle(BarButtonStyle(confirms: true))
-                    .accessibilityIdentifier("new-view-confirm")
-                    .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty || selection.isEmpty)
-                }
-                .sharedBackgroundVisibility(.hidden)
+        FlatSheet(title: "New View", confirmTitle: "Add", confirmID: "new-view-confirm",
+                  canConfirm: !name.trimmingCharacters(in: .whitespaces).isEmpty && !selection.isEmpty,
+                  cancel: { dismiss() }, confirm: add) {
+            NameSection(name: $name, fieldID: "new-view-name")
+            SourcePicker(sources: feeds.sources, selected: selection) { sourceID, shown in
+                if shown { selection.insert(sourceID) } else { selection.remove(sourceID) }
+            } setAll: { sourceIDs in
+                selection = sourceIDs
             }
         }
         #if os(macOS)
-        .frame(minWidth: 380, minHeight: 420)
+        .frame(minWidth: 440, idealWidth: 480, minHeight: 480, idealHeight: 620)
         #endif
+    }
+
+    private func add() {
+        Task {
+            if let view = await views.add(name: name, sourceIDs: selection.sorted()) {
+                // A new view is one the reader wants to see.
+                views.select(view.id)
+            }
+            dismiss()
+        }
     }
 }
 
@@ -231,12 +226,23 @@ private struct FilterSection: View {
 
     var body: some View {
         Section {
+            HStack {
+                SectionLabel(title: title)
+                Spacer()
+                if let add {
+                    Button(action: add) { FlatAction(title: "Add Filter", symbol: "plus") }
+                        .buttonStyle(.borderless)
+                        .accessibilityIdentifier("add-filter")
+                }
+            }
+            .labelRow()
             ForEach(views.filters(for: viewID)) { filter in
                 FilterRow(filter: filter) { enabled in
                     var changed = filter
                     changed.isEnabled = enabled
                     Task { await views.save(changed) }
                 }
+                .flatRow()
                 .contextMenu {
                     Button("Delete Filter", systemImage: "trash", role: .destructive) {
                         Task { await views.delete(filter) }
@@ -247,15 +253,10 @@ private struct FilterSection: View {
                 let doomed = offsets.map { views.filters(for: viewID)[$0] }
                 Task { for filter in doomed { await views.delete(filter) } }
             }
-            if let add {
-                Button("Add Filter", systemImage: "plus", action: add)
-                    .accessibilityIdentifier("add-filter")
-            }
-        } header: {
-            Text(title)
-        } footer: {
             Text("Rows whose text matches are hidden. Keywords match whole words, ignoring case and accents.")
+                .flatNote()
         }
+        .flatSection()
     }
 }
 
@@ -264,7 +265,7 @@ private struct FilterRow: View {
     let setEnabled: @MainActor @Sendable (Bool) -> Void
 
     var body: some View {
-        Toggle(isOn: Binding(get: { filter.isEnabled }, set: setEnabled)) {
+        FlatToggle(isOn: Binding(get: { filter.isEnabled }, set: setEnabled)) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(filter.pattern)
                     .font(filter.match == .regex ? .body.monospaced() : .body)
@@ -277,7 +278,7 @@ private struct FilterRow: View {
     }
 }
 
-private struct AddFilterSheet: View {
+struct AddFilterSheet: View {
     let views: Views
     /// The view the filter hides rows in.
     let viewID: String
@@ -288,53 +289,45 @@ private struct AddFilterSheet: View {
     private var filter: ContentFilter { ContentFilter(pattern: pattern, match: match, viewID: viewID) }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                TextField(match == .regex ? "Regular expression" : "Word or phrase", text: $pattern)
+        FlatSheet(title: "Add Filter", confirmTitle: "Add", confirmID: "add-filter-confirm", canConfirm: filter.isValid,
+                  cancel: { dismiss() }, confirm: add) {
+            Section {
+                let words = match == .regex ? "Regular expression" : "Word or phrase"
+                TextField(words, text: $pattern, prompt: .placeholder(words))
+                    .textFieldStyle(.plain)
                     .autocorrectionDisabled()
                     #if os(iOS)
                     .textInputAutocapitalization(.never)
                     #endif
+                    .padding(.vertical, 4)
                     .accessibilityIdentifier("filter-pattern")
+                    .listRowSeparator(.hidden, edges: .top)
+                    .flatRow()
                 FlatPicker(title: "Match", selection: $match,
                            options: [(.keyword, "Keyword"), (.regex, "Regular Expression")])
-                .accessibilityIdentifier("filter-match")
+                    .accessibilityIdentifier("filter-match")
+                    .flatRow()
                 Text("Hides matching rows in \(views.name(of: viewID)).")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .flatNote()
                 if match == .regex, !pattern.isEmpty, !filter.isValid {
                     Text("That isn't a valid regular expression.")
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .flatNote()
                         .accessibilityIdentifier("filter-error")
                 }
             }
-            .formStyle(.grouped)
-            .navigationTitle("Add Filter")
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .buttonStyle(BarButtonStyle())
-                }
-                .sharedBackgroundVisibility(.hidden)
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Add") {
-                        let filter = filter
-                        Task {
-                            await views.save(filter)
-                            dismiss()
-                        }
-                    }
-                    .buttonStyle(BarButtonStyle(confirms: true))
-                    .accessibilityIdentifier("add-filter-confirm")
-                    .disabled(!filter.isValid)
-                }
-                .sharedBackgroundVisibility(.hidden)
-            }
+            .flatSection()
         }
         #if os(macOS)
-        .frame(minWidth: 380, minHeight: 260)
+        .frame(width: 440, height: 320)
         #endif
+    }
+
+    private func add() {
+        let filter = filter
+        Task {
+            await views.save(filter)
+            dismiss()
+        }
     }
 }
 

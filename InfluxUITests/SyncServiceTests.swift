@@ -1,5 +1,5 @@
-// Influx Sync on Settings, over the sample feed. Without a server
-// in the build the section isn't there; with the debug stand-in
+// The sync section of Settings, over the sample feed. Without a server
+// in the build it says only that iCloud carries the place; with the debug stand-in
 // (`-InfluxSyncServiceStub YES`) it signs in, switches, signs out and
 // deletes without the network or a real Apple Account.
 import XCTest
@@ -31,9 +31,14 @@ final class SyncServiceTests: XCTestCase {
     }
 
     @MainActor
-    func testWithoutAServerThereIsNoSection() throws {
+    func testWithoutAServerOnlyICloudIsNamed() throws {
         let app = openSettings([])
         XCTAssertTrue(app.buttons["add-feed"].waitForExistence(timeout: 5))
+        let carrier = app.descendants(matching: .any)["sync-service-carrier"].firstMatch
+        reveal(carrier, in: app)
+        XCTAssertTrue(carrier.waitForExistence(timeout: 5))
+        XCTAssertTrue(carrier.label.contains("iCloud"), carrier.label)
+        XCTAssertFalse(app.staticTexts["sync-service-lead"].exists)
         XCTAssertFalse(app.switches["sync-service-switch"].exists)
         XCTAssertFalse(app.staticTexts["sync-service-status"].exists)
         XCTAssertFalse(app.buttons["sync-service-sign-in"].exists)
@@ -54,6 +59,7 @@ final class SyncServiceTests: XCTestCase {
         reveal(signIn, in: app)
         XCTAssertFalse(status.exists)
         // Off, and it can't go on before this device signs in.
+        reveal(toggle, in: app)
         XCTAssertEqual(toggle.value as? String, "0")
         XCTAssertFalse(toggle.isEnabled)
 
@@ -147,6 +153,7 @@ extension SyncServiceTests {
         XCTAssertTrue(line.label.hasSuffix(" Then $3 a month."), line.label)
         XCTAssertFalse(subscribe.exists)
         // What the reader paid for is on.
+        reveal(app.switches["sync-service-switch"], in: app)
         XCTAssertTrue(app.switches["sync-service-switch"].waitForValue("1"))
     }
 

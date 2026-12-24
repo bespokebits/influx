@@ -313,6 +313,23 @@ import InfluxKit
         #expect(try #require(geometry.quoteSite).maxY < quote.maxY)
     }
 
+    /// A picture fills a wide Mac window's column but never its height; a
+    /// phone and an iPad show it as tall as before.
+    @Test func aTallPictureInAWideWindowIsCutOnTheMacAlone() async throws {
+        var item = post()
+        item.media = [Item.Media(kind: .image, url: "https://cdn.example/tall.jpg", width: 960, height: 1200)!]
+        let wide = RowEnvironment(width: 1000, scale: 2, dark: false, typography: type)
+        let geometry = RowLayout.geometry(for: try await row(item), in: wide)
+        let picture = try #require(geometry.media.first)
+        #expect(picture.width == geometry.body.width)
+        #if os(macOS)
+        #expect(picture.height == MediaGrid.tallestOnMac)
+        #else
+        #expect(picture.height == (picture.width * MediaGrid.tallest).rounded())
+        #endif
+        #expect(geometry.actions.allSatisfy { $0.minY > picture.maxY })
+    }
+
     @Test func voiceOverReadsAQuotedPostsPicture() async throws {
         var item = post()
         item.quote = Item.Quote(mergeKey: "q", url: nil, authorName: "Rowers", authorHandle: "@rowers", body: "",

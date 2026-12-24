@@ -11,6 +11,11 @@ public enum MediaGrid {
     public static let tallest: CGFloat = 1.25
     /// Two or more tiles share a 16:9 box.
     public static let gridAspect: CGFloat = 16.0 / 9.0
+    /// The tallest picture, video or grid on the Mac, in points, whatever
+    /// its width: a wide window would otherwise give one post more than a
+    /// screen. A 16:9 picture meets it only where the text is over 920
+    /// points wide.
+    public static let tallestOnMac: CGFloat = 520
 
     /// The frame of each tile within a box `width` wide whose top is at zero,
     /// in the order of `media`, at most `maxTiles` of them.
@@ -22,17 +27,21 @@ public enum MediaGrid {
     ///   (Mastodon) as the size.
     /// - Two: side by side. Three: one on the left, two stacked on the right.
     /// - Four or more: a two-by-two grid.
-    public static func frames(for media: [Item.Media], width: CGFloat, keepingSmallImagesSmall: Bool = false) -> [CGRect] {
+    ///
+    /// The box is never taller than `maxHeight`; what no longer fits is
+    /// cut off evenly above and below when it is drawn, and never narrowed.
+    public static func frames(for media: [Item.Media], width: CGFloat, keepingSmallImagesSmall: Bool = false,
+                              maxHeight: CGFloat = .infinity) -> [CGRect] {
         guard width > 0 else { return [] }
         switch media.count {
         case 0:
             return []
         case 1:
             let shown = keepingSmallImagesSmall && media[0].kind == .image ? min(width, CGFloat(media[0].width)) : width
-            let height = min((shown / CGFloat(media[0].aspect)).rounded(), (shown * tallest).rounded())
+            let height = min((shown / CGFloat(media[0].aspect)).rounded(), (shown * tallest).rounded(), maxHeight)
             return [CGRect(x: 0, y: 0, width: shown, height: max(height, 1))]
         default:
-            let height = (width / gridAspect).rounded()
+            let height = min((width / gridAspect).rounded(), maxHeight)
             let half = ((width - gap) / 2).rounded(.down)
             let right = width - half - gap
             let upper = ((height - gap) / 2).rounded(.down)
@@ -54,9 +63,10 @@ public enum MediaGrid {
         }
     }
 
-    /// The height of the box `frames(for:width:)` fills.
-    public static func height(for media: [Item.Media], width: CGFloat, keepingSmallImagesSmall: Bool = false) -> CGFloat {
-        frames(for: media, width: width, keepingSmallImagesSmall: keepingSmallImagesSmall).map(\.maxY).max() ?? 0
+    /// The height of the box `frames(for:width:maxHeight:)` fills.
+    public static func height(for media: [Item.Media], width: CGFloat, keepingSmallImagesSmall: Bool = false,
+                              maxHeight: CGFloat = .infinity) -> CGFloat {
+        frames(for: media, width: width, keepingSmallImagesSmall: keepingSmallImagesSmall, maxHeight: maxHeight).map(\.maxY).max() ?? 0
     }
 
     /// The longest side, in pixels, to decode an image of `pixelWidth` by

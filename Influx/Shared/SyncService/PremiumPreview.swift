@@ -33,7 +33,7 @@ enum PremiumPreview {
     }
 }
 
-/// The switch, near the foot of Settings.
+/// The switch, at the end of the sync section.
 struct PremiumPreviewToggle: View {
     @AppStorage(PremiumPreview.offKey) private var isOff = false
     /// What this launch runs with, which the switch can't change.
@@ -41,7 +41,7 @@ struct PremiumPreviewToggle: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Toggle("Try Influx with Premium", isOn: Binding(get: { !isOff }, set: { isOff = !$0 }))
+            FlatToggle(isOn: Binding(get: { !isOff }, set: { isOff = !$0 })) { Text("Try Influx with Premium") }
                 .accessibilityIdentifier("premium-preview")
             Text(isOff == wasOff ? "Only Influx Preview has this switch." : "Quit Influx Preview and open it again to see the change.")
                 .font(.footnote)

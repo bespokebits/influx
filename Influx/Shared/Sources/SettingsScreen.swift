@@ -3,9 +3,10 @@ import UniformTypeIdentifiers
 import InfluxKit
 
 /// Settings (influx-dev#518): the reader's accounts, their feeds (add one
-/// by address, import an OPML file, see which are having trouble), Influx
-/// Premium, and moving views and filters between devices. Problems show as a
-/// quiet line under the source, never an alert.
+/// by address, import an OPML file, see which are having trouble),
+/// everything about syncing in one section (`SyncSection`), and moving views
+/// and filters between devices. Problems show as a quiet line under the
+/// source, never an alert.
 struct SettingsScreen: View {
     /// What the File menu can ask the screen to start.
     enum Action: Equatable {
@@ -18,8 +19,8 @@ struct SettingsScreen: View {
     let requests: SourcesRequests
     /// Bookmarks to Sammy Inbox, for each Sammy account's screen.
     var inbox: SammyInbox? = nil
-    /// Influx Sync, in a build that names its server; nil, and no section,
-    /// otherwise.
+    /// Influx Sync, in a build that names its server; nil otherwise, when
+    /// the sync section says only that iCloud carries it.
     var syncService: SyncService? = nil
     /// The views, for moving them and their filters between devices.
     var views: Views? = nil
@@ -38,10 +39,10 @@ struct SettingsScreen: View {
         NavigationStack {
             VStack(spacing: 0) {
                 List {
-                    header
+                    FlatHeading(title: "Settings", id: "settings-title")
                     Section {
                         accountsHeader
-                            .modifier(LabelRow(rule: rule))
+                            .labelRow()
                         ForEach(accounts.accounts) { account in
                             NavigationLink {
                                 AccountScreen(account: account, accounts: accounts, states: feeds.states, inbox: inbox)
@@ -52,8 +53,7 @@ struct SettingsScreen: View {
                                     AccountRow(account: account, states: feeds.states)
                                 }
                             }
-                            .listRowSeparatorTint(rule)
-                            .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+                            .flatRow()
                         }
                         if accounts.accounts.isEmpty {
                             Text("No accounts yet.")
@@ -61,12 +61,13 @@ struct SettingsScreen: View {
                                 .foregroundStyle(.secondary)
                                 .listRowSeparator(.hidden)
                         }
+                        Text("Sign in to Bluesky and Mastodon on each device.")
+                            .flatNote()
                     }
-                    .listSectionSeparator(.hidden)
-                    .listRowBackground(paper)
+                    .flatSection()
                     Section {
                         feedsHeader
-                            .modifier(LabelRow(rule: rule))
+                            .labelRow()
                         if rssSources.isEmpty {
                             Text("No feeds yet. Add one, or import an OPML file from another reader.")
                                 .font(.footnote)
@@ -75,8 +76,7 @@ struct SettingsScreen: View {
                         }
                         ForEach(rssSources) { source in
                             SourceRow(source: source, state: feeds.states[source.id], isFailingLong: failing.contains(source.id))
-                                .listRowSeparatorTint(rule)
-                                .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
+                                .flatRow()
                                 // The Mac has no swipe to delete.
                                 .contextMenu {
                                     Button("Remove Feed", systemImage: "trash", role: .destructive) {
@@ -96,41 +96,28 @@ struct SettingsScreen: View {
                                 .foregroundStyle(.secondary)
                                 .listRowSeparator(.hidden)
                         }
-                        if let syncService {
-                            FeedUpdatesToggle(service: syncService)
-                                .padding(.vertical, 4)
-                                .listRowSeparator(.hidden)
-                        }
                     }
-                    .listSectionSeparator(.hidden)
-                    .listRowBackground(paper)
-                    if let syncService {
-                        SyncServiceSection(service: syncService)
-                    }
+                    .flatSection()
+                    SyncSection(service: syncService)
                     if let views {
                         Section {
                             SectionLabel(title: "Views")
-                                .modifier(LabelRow(rule: rule))
+                                .labelRow()
                             NavigationLink {
                                 ViewSettingsScreen(store: views.store)
                                     .flatBackButton()
                             } label: {
-                                Label("Transfer Views & Filters", systemImage: "arrow.left.arrow.right")
+                                Label {
+                                    Text("Transfer Views & Filters")
+                                } icon: {
+                                    Image(systemName: "arrow.left.arrow.right")
+                                        .foregroundStyle(Color.paint(Broadsheet.ink))
+                                }
                             }
                             .accessibilityIdentifier("views-transfer")
                             .listRowSeparator(.hidden)
                         }
-                        .listSectionSeparator(.hidden)
-                        .listRowBackground(paper)
-                    }
-                    if PremiumPreview.isOffered {
-                        Section {
-                            PremiumPreviewToggle()
-                                .padding(.vertical, 4)
-                                .listRowSeparator(.hidden)
-                        }
-                        .listSectionSeparator(.hidden)
-                        .listRowBackground(paper)
+                        .flatSection()
                     }
                     Section {
                         // Which build this is, so the reader can tell an update arrived.
@@ -141,11 +128,9 @@ struct SettingsScreen: View {
                             .listRowSeparator(.hidden)
                             .accessibilityIdentifier("version-line")
                     }
-                    .listSectionSeparator(.hidden)
-                    .listRowBackground(paper)
+                    .flatSection()
                 }
-                .listStyle(.plain)
-                .scrollContentBackground(.hidden)
+                .flatList()
                 #if os(macOS)
                 // The sheet's own toolbar bar draws white whatever is behind
                 // it, so the Mac's Done lives in a paper footer instead.
@@ -220,24 +205,6 @@ struct SettingsScreen: View {
         #endif
     }
 
-    /// The heading and what syncs, in place of a navigation title.
-    private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Settings")
-                .font(.system(size: titleSize, weight: .semibold))
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier("settings-title")
-            Text("Sign in to Bluesky and Mastodon on each device. The rest syncs through iCloud.")
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.top, 8)
-        .padding(.bottom, 6)
-        .listRowSeparator(.hidden)
-        .listRowBackground(paper)
-    }
-
     /// "Accounts", with a flat Add Account menu beside it.
     private var accountsHeader: some View {
         HStack(alignment: .center) {
@@ -279,13 +246,6 @@ struct SettingsScreen: View {
             .accessibilityIdentifier("add-feed")
         }
     }
-
-    // Sized for the design, and scaled with the reader's text size.
-    #if os(iOS)
-    @ScaledMetric(relativeTo: .largeTitle) private var titleSize: CGFloat = 36
-    #else
-    @ScaledMetric(relativeTo: .largeTitle) private var titleSize: CGFloat = 30
-    #endif
 
     private var rule: Color { .paint(Broadsheet.rule) }
     private var paper: Color { .paint(Broadsheet.paper) }
@@ -405,43 +365,6 @@ struct SourceDot: View {
             .fill(color)
             .frame(width: size, height: size)
             .accessibilityHidden(true)
-    }
-}
-
-/// A small-capitals section label, with a count when it has one.
-private struct SectionLabel: View {
-    let title: String
-    var count: Int?
-
-    var body: some View {
-        HStack(spacing: 6) {
-            Text(title.uppercased())
-                .foregroundStyle(.secondary)
-            if let count {
-                Text("\(count)")
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .font(.caption.weight(.semibold))
-        .tracking(0.9)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-    }
-}
-
-/// A section label as a row of its own, so its hairline is drawn and
-/// placed like the rows' own: from the dots to the edge.
-private struct LabelRow: ViewModifier {
-    let rule: Color
-
-    func body(content: Content) -> some View {
-        content
-            .padding(.top, 14)
-            .padding(.bottom, 2)
-            .listRowSeparator(.visible, edges: .bottom)
-            .listRowSeparator(.hidden, edges: .top)
-            .listRowSeparatorTint(rule)
-            .alignmentGuide(.listRowSeparatorLeading) { _ in 0 }
     }
 }
 

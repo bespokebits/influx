@@ -20,6 +20,8 @@ enum Broadsheet {
     /// Secondary text: 4.5:1 or more on the sheet, the wash and a
     /// selected row, in both themes.
     static let ink2 = dynamic(light: (0.396, 0.396, 0.384), dark: (0.741, 0.733, 0.722))
+    /// A switch that is on: its knob is white, which ink would hide in dark.
+    static let switchOn = dynamic(light: (0.141, 0.141, 0.137), dark: (0.741, 0.733, 0.722))
     static let rule = dynamic(light: (0.890, 0.890, 0.882), dark: (0.263, 0.263, 0.259))
     /// The sidebar's ground, and Find's field.
     static let wash = dynamic(light: (0.969, 0.969, 0.965), dark: (0.188, 0.188, 0.188))
