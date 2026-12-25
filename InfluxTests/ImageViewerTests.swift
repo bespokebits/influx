@@ -127,6 +127,13 @@ import AppKit
     private final class Viewer {
         enum Spot { case previous, next, picture }
 
+        /// SwiftUI ignores a tap while the app isn't the active one, unless
+        /// the view takes the first click. macOS decides which app is active,
+        /// and can refuse a test that asks.
+        private final class FirstClickView: NSHostingView<ImageViewer> {
+            override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        }
+
         private let window: NSWindow
         private let size = CGSize(width: 1000, height: 700)
 
@@ -134,11 +141,9 @@ import AppKit
             window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             window.colorSpace = .sRGB
-            window.contentViewController = NSHostingController(rootView: ImageViewer(pictures, close: close))
+            window.contentView = FirstClickView(rootView: ImageViewer(pictures, close: close))
             window.setContentSize(size)
             window.makeKeyAndOrderFront(nil)
-            // SwiftUI ignores a tap while the app isn't the active one.
-            NSApp.activate()
         }
 
         func close() { window.close() }
