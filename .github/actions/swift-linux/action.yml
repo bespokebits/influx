@@ -101,9 +101,13 @@ runs:
       if: inputs.clean != 'true' && steps.passed.outputs.cache-hit != 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: .swift-ci/kept-build
+        path: .swift-ci/build.tar
         key: ${{ steps.files.outputs.build }}${{ github.sha }}-${{ github.run_id }}
         restore-keys: ${{ steps.files.outputs.build }}
+    - name: Start from the kept build
+      if: steps.build.outputs.cache-matched-key != ''
+      shell: bash
+      run: scripts/swift-linux-test.sh unpack .swift-ci/build.tar
     - name: Build and test
       if: steps.passed.outputs.cache-hit != 'true'
       shell: bash
@@ -121,14 +125,22 @@ runs:
       with:
         path: .swift-ci/passed
         key: ${{ steps.files.outputs.passed }}
-    # A pull request's next push starts from this one, its first from main's.
-    # Only a GitHub-hosted runner sends its build: half a gigabyte and more
-    # takes longer to send from a self-hosted one than to compile again.
-    - if: steps.passed.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+    # Every pull request starts from main's build. On a GitHub-hosted runner its
+    # next push starts from its own. A self-hosted runner may send only 2 MB a
+    # second, so there only main's build is kept: nobody waits for that one.
+    - name: Pack the build for the next run
+      id: pack
+      if: >-
+        steps.passed.outputs.cache-hit != 'true' &&
+        (runner.environment == 'github-hosted' || github.ref == 'refs/heads/main')
+      continue-on-error: true
+      shell: bash
+      run: scripts/swift-linux-test.sh pack .swift-ci/build.tar
+    - if: steps.pack.outcome == 'success'
       continue-on-error: true
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
-        path: .swift-ci/kept-build
+        path: .swift-ci/build.tar
         key: ${{ steps.files.outputs.build }}${{ github.sha }}-${{ github.run_id }}
     - name: Remove the local copy after saving
       if: always() && steps.files.outcome == 'success'

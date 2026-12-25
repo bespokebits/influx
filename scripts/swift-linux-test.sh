@@ -11,6 +11,11 @@
 #                                        the same result, so CI doesn't run it
 #                                        twice. Needs no Docker.
 #   scripts/swift-linux-test.sh image    prints the pinned image's name.
+#   scripts/swift-linux-test.sh pack <file>, unpack <file>
+#                                        packs KEEP_DIR without what the next
+#                                        build doesn't read or links again in
+#                                        seconds, which is about two thirds of
+#                                        it, and unpacks it.
 #
 # Needs a running Docker daemon. The container reads the checkout read-only
 # and builds a copy, which holds no macOS build and only the paths named in
@@ -47,6 +52,26 @@ if [ "${1:-}" = inputs ]; then
   { printf '%s\n' "$package_dir" "$apt_packages" "$inputs" "${TIMED:-}"
     # shellcheck disable=SC2086 # a space-separated list of paths
     git ls-tree -r HEAD -- scripts/swift-linux-test.sh $inputs; } | sha256sum | cut -d' ' -f1
+  exit 0
+fi
+
+if [ "${1:-}" = pack ]; then
+  build="./$package_dir/.build"
+  # Not the packages' whole history: the checkouts hold their files, and only
+  # a new pin needs more. SQLiteCustom/src is GRDB's own copy of SQLite and
+  # its test data, which only a build with another SQLite compiles.
+  # Programs and libraries are linked from the object files, which stay.
+  # --posix keeps the times to the nanosecond, which the build goes by.
+  (cd "${KEEP_DIR:?}" && find "$build/out/Products" -type f \( -perm -u+x -o -name '*.a' \)) |
+    tar --posix -C "$KEEP_DIR" --exclude="$build/repositories" --exclude=.git \
+      --exclude="$build/out/ModuleCache.noindex" \
+      --exclude="$build/checkouts/GRDB.swift/SQLiteCustom/src" \
+      --exclude-from=- -cf "${2:?}" .
+  exit 0
+fi
+if [ "${1:-}" = unpack ]; then
+  mkdir -p "${KEEP_DIR:?}"
+  tar -C "$KEEP_DIR" -xf "${2:?}"
   exit 0
 fi
 
