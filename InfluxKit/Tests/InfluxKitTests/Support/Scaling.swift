@@ -18,4 +18,12 @@ enum Scaling {
         }
         return fastest.large.seconds / fastest.small.seconds
     }
+
+    /// The time `work` takes, for a test that holds it to a budget: the
+    /// fastest of a few runs, for the same reason.
+    static func fastest(of runs: Int = 3, _ work: () async throws -> Void) async rethrows -> Duration {
+        var fastest = Duration.seconds(3600)
+        for _ in 0..<runs { fastest = min(fastest, try await ContinuousClock().measure { try await work() }) }
+        return fastest
+    }
 }

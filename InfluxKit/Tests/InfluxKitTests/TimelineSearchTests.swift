@@ -121,15 +121,14 @@ private func finds(_ query: String, in row: TimelineRow) -> Bool {
         try await SeedFeed.load(into: store, count: 2_000)
         let rows = try await store.rows(inView: SavedView.allID)
         #expect(rows.count > 1_500)
-        let clock = ContinuousClock()
         var searchable: SearchableRows?
-        let prepared = clock.measure { searchable = SearchableRows(rows) }
+        let prepared = await Scaling.fastest { searchable = SearchableRows(rows) }
         // Once each time the view's rows change, off the main thread.
         #expect(prepared < .milliseconds(150), "Preparing took \(prepared)")
         // A word that is rare, so nearly every row is read in full, then
         // two common ones.
         for query in ["zyzzyva", "the apple", "swift"] {
-            let elapsed = try clock.measure { _ = try searchable?.results(for: TimelineSearch(query)) }
+            let elapsed = try await Scaling.fastest { _ = try searchable?.results(for: TimelineSearch(query)) }
             // One keystroke's search, also off the main thread.
             #expect(elapsed < .milliseconds(50), "\(query) took \(elapsed)")
         }

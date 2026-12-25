@@ -13,16 +13,15 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Where the jobs run depends on the repository's visibility, because this file
-# is published with the source. In a private repository they run on the
-# organization's managed runner (ubicloud-standard-2, Ubuntu 24.04, paid by the
-# minute). In a public repository they run on GitHub-hosted Ubuntu 24.04, which
-# is free there and keeps outside pull requests off a paid runner. The Swift
-# job keeps its pinned multi-architecture image (scripts/swift-linux-test.sh).
+# Only a private repository may supply a runner group. Without the variable,
+# and always in the public copy, use GitHub-hosted Ubuntu.
+#
+# The two Swift jobs start from the last build kept, and give the earlier answer
+# when nothing they read has changed (.github/actions/swift-linux).
 jobs:
   template-check:
     name: template-check
-    runs-on: ${{ github.event.repository.private && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event.repository.private && fromJSON(vars.PRIVATE_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -66,45 +65,50 @@ jobs:
 
   swift-linux:
     name: swift-linux
-    runs-on: ${{ github.event.repository.private && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event.repository.private && fromJSON(vars.PRIVATE_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Build and test InfluxKit on Linux (Swift 6.4)
-        env:
-          PACKAGE_DIR: InfluxKit
-          # GRDB builds against the system SQLite headers.
-          APT_PACKAGES: libsqlite3-dev
-        run: scripts/swift-linux-test.sh
+        uses: ./.github/actions/swift-linux
+        with:
+          package: InfluxKit
+          # Started by hand, it takes no earlier build or answer.
+          clean: ${{ github.event_name == 'workflow_dispatch' }}
 
   # Influx Sync's server package, server/sync-server: built and tested on
   # Linux in the same pinned image. Only the private repository holds it;
   # the public copy skips, and anywhere else a missing package fails.
   sync-server:
     name: sync-server
-    runs-on: ${{ github.event.repository.private && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event.repository.private && fromJSON(vars.PRIVATE_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Build and test the sync server on Linux (Swift 6.4)
+      - name: Is the server here?
+        id: server
         env:
           REPOSITORY: ${{ github.repository }}
-          PACKAGE_DIR: server/sync-server
-          # GRDB builds against the system SQLite headers.
-          APT_PACKAGES: libsqlite3-dev
         run: |
           if [ -f server/sync-server/Package.swift ]; then
-            scripts/swift-linux-test.sh
+            echo "here=true" >> "$GITHUB_OUTPUT"
           elif [ "$REPOSITORY" = bespokebits/influx ]; then
             echo "No sync server in the public copy; skipping."
           else
             echo "server/sync-server/Package.swift is missing" >&2
             exit 1
           fi
+      - name: Build and test the sync server on Linux (Swift 6.4)
+        if: steps.server.outputs.here == 'true'
+        uses: ./.github/actions/swift-linux
+        with:
+          package: server/sync-server
+          # Started by hand, it takes no earlier build or answer.
+          clean: ${{ github.event_name == 'workflow_dispatch' }}
 
   # Package pins: every Package.resolved copy matches, every Package.swift
   # requirement is met, and every pin a change adds is at least 14 days old
@@ -112,7 +116,7 @@ jobs:
   # read-only default; it only authenticates GitHub's public release API.
   swift-pins:
     name: swift-pins
-    runs-on: ${{ github.event.repository.private && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event.repository.private && fromJSON(vars.PRIVATE_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -142,7 +146,7 @@ jobs:
   # packages (server/oauth-worker/README.md).
   oauth-worker:
     name: oauth-worker
-    runs-on: ${{ github.event.repository.private && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event.repository.private && fromJSON(vars.PRIVATE_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -485,8 +485,7 @@ private func store(with sources: [Source] = [rss, mastodon, bluesky]) async thro
     @Test func loadingTwoThousandRowsIsFast() async throws {
         let store = try InfluxStore.inMemory()
         try await SeedFeed.load(into: store, count: 2_000)
-        let clock = ContinuousClock()
-        let elapsed = try await clock.measure { _ = try await store.rows() }
+        let elapsed = try await Scaling.fastest { _ = try await store.rows() }
         // Generous for CI; launch has to show the cached feed in 300 ms.
         #expect(elapsed < .milliseconds(250))
     }

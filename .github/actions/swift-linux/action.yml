@@ -1,0 +1,136 @@
+name: Swift package on Linux
+description: >-
+  Builds and tests one Swift package with scripts/swift-linux-test.sh, from
+  the last build kept, unless the very same files already passed.
+
+# Three things keep this short:
+#
+# - The same files are tested once. The script prints a hash over everything a
+#   run can read: the files, the pinned image and the test settings. A pass is
+#   kept under that hash, so a change that touches none of them has its answer
+#   already. The container holds nothing else, so a file the hash doesn't
+#   cover can't change the result.
+# - A run starts from the last build that passed, the pull request's own or
+#   main's, and compiles what changed. The build is kept under the package's
+#   pins and the script. A change to either starts from nothing.
+# - The image downloads while the build is fetched.
+#
+# Kept passes and builds are the pull request's own or main's, never another
+# pull request's (GitHub's rule for caches). swift-clean-build.yml builds main
+# from nothing every day, so an error that a kept build hides lasts a day at
+# most.
+
+inputs:
+  package:
+    description: InfluxKit or server/sync-server.
+    required: true
+  clean:
+    description: '"true" builds from nothing and takes no earlier pass as the answer.'
+    default: 'false'
+
+runs:
+  using: composite
+  steps:
+    - name: Look for an earlier pass of the same files
+      id: files
+      shell: bash
+      env:
+        PACKAGE_DIR: ${{ inputs.package }}
+      run: |
+        # GRDB builds against the system SQLite headers.
+        export APT_PACKAGES=libsqlite3-dev INPUTS='' TIMED=''
+        # INPUTS and TIMED: see the script. The container holds only these
+        # paths, so a test that reads another file fails until it is here.
+        case "$PACKAGE_DIR" in
+          InfluxKit)
+            name=swift-linux
+            # The tests hold InfluxKit's record types to the two last files.
+            INPUTS='InfluxKit CloudKit/schema.ckdb Influx/Sync/InfluxSync.swift'
+            TIMED='\.(Deadline|FeedBodyLimit|FeedLoaderRedirects|Filters|FindInTimeline|LookupDeadlines|RegularExpressions|Seed|TextCost)/'
+            ;;
+          server/sync-server)
+            name=sync-server
+            # The server builds against InfluxKit. Its tests run the host's two
+            # health queries and read the contract files InfluxKit's tests read.
+            INPUTS='server/sync-server/Package.swift server/sync-server/Package.resolved server/sync-server/Sources server/sync-server/Tests'
+            INPUTS+=' server/sync-server/deploy/feed-health.sql server/sync-server/deploy/subscription-health.sql'
+            INPUTS+=' InfluxKit/Package.swift InfluxKit/Package.resolved InfluxKit/Sources InfluxKit/Tests/InfluxKitTests/Fixtures'
+            ;;
+          *)
+            echo "No settings for the package $PACKAGE_DIR" >&2
+            exit 1
+            ;;
+        esac
+        {
+          echo "passed=$name-passed-$RUNNER_ARCH-$(scripts/swift-linux-test.sh inputs)"
+          echo "build=$name-build-$RUNNER_ARCH-$(cat scripts/swift-linux-test.sh "$PACKAGE_DIR/Package.swift" "$PACKAGE_DIR/Package.resolved" | sha256sum | cut -c1-16)-"
+          echo "image=$(scripts/swift-linux-test.sh image)"
+        } >> "$GITHUB_OUTPUT"
+        # Cache relative paths: the absolute workspace and temp directory
+        # can both change from one runner to the next.
+        mkdir .swift-ci
+        # For the run below, so the hash and the run can't differ.
+        {
+          echo "PACKAGE_DIR=$PACKAGE_DIR"
+          echo "APT_PACKAGES=$APT_PACKAGES"
+          echo "INPUTS=$INPUTS"
+          echo "TIMED=$TIMED"
+          echo "KEEP_DIR=$GITHUB_WORKSPACE/.swift-ci/kept-build"
+        } >> "$GITHUB_ENV"
+    - id: passed
+      if: inputs.clean != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .swift-ci/passed
+        key: ${{ steps.files.outputs.passed }}
+        lookup-only: true
+    - name: Say so when there is one
+      if: steps.passed.outputs.cache-hit == 'true'
+      shell: bash
+      env:
+        PACKAGE: ${{ inputs.package }}
+      run: echo "::notice::$PACKAGE and everything it reads are unchanged since they last passed, so they aren't tested again."
+    - name: Start downloading the Swift image
+      if: steps.passed.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        IMAGE: ${{ steps.files.outputs.image }}
+      # docker run waits for this download and fails by itself if it failed.
+      run: nohup docker pull --quiet "$IMAGE" > "$RUNNER_TEMP/pull.log" 2>&1 &
+    - id: build
+      if: inputs.clean != 'true' && steps.passed.outputs.cache-hit != 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .swift-ci/kept-build
+        key: ${{ steps.files.outputs.build }}${{ github.sha }}-${{ github.run_id }}
+        restore-keys: ${{ steps.files.outputs.build }}
+    - name: Build and test
+      if: steps.passed.outputs.cache-hit != 'true'
+      shell: bash
+      run: scripts/swift-linux-test.sh
+    - name: Note the pass
+      if: steps.passed.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        mkdir -p ".swift-ci/passed"
+        echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > ".swift-ci/passed/run"
+    - if: steps.passed.outputs.cache-hit != 'true'
+      # A pass that can't be kept is still a pass.
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .swift-ci/passed
+        key: ${{ steps.files.outputs.passed }}
+    # A pull request's next push starts from this one, its first from main's.
+    # Only a GitHub-hosted runner sends its build: half a gigabyte and more
+    # takes longer to send from a self-hosted one than to compile again.
+    - if: steps.passed.outputs.cache-hit != 'true' && runner.environment == 'github-hosted'
+      continue-on-error: true
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .swift-ci/kept-build
+        key: ${{ steps.files.outputs.build }}${{ github.sha }}-${{ github.run_id }}
+    - name: Remove the local copy after saving
+      if: always() && steps.files.outcome == 'success'
+      shell: bash
+      run: rm -rf -- .swift-ci

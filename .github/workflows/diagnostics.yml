@@ -55,7 +55,7 @@ permissions:
 jobs:
   run:
     if: github.event.repository.private && github.ref == 'refs/heads/main'
-    runs-on: ubicloud-standard-2
+    runs-on: ubuntu-24.04
     environment: production
     timeout-minutes: 5
     steps:

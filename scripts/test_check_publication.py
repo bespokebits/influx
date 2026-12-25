@@ -162,6 +162,19 @@ class RepoTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("layers 1 and 2", result.stdout)
 
+    @unittest.skipUnless((cp.ROOT / cp.PRIVATE_LIST).is_file(), "the public copy has no private runners")
+    def test_runner_names_stay_out_of_public_ci_even_without_personal_terms(self) -> None:
+        self.assertTrue(cp.RUNNER_NAMES)
+        path = self.root / ".github/workflows/ci.yml"
+        path.parent.mkdir(parents=True)
+        for name in cp.RUNNER_NAMES:
+            path.write_text(f"runs-on: {name}\n")
+            self.git("add", ".github/workflows/ci.yml")
+            result = self.run_check(terms=None)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("ci.yml:1: layer 1 private-runner", result.stdout)
+            self.assertNotIn(name, result.stdout + result.stderr)
+
     def test_no_list_says_so_once_and_runs_layer_one(self) -> None:
         result = self.run_check(terms=None)
         self.assertEqual(result.returncode, 0)

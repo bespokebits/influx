@@ -418,8 +418,7 @@ private func store() async throws -> InfluxStore {
             try await store.save(filter: ContentFilter(id: "k\(index)", pattern: word, match: .keyword))
         }
         try await store.save(filter: ContentFilter(id: "r", pattern: "\\b(nft|web3)s?\\b", match: .regex))
-        let clock = ContinuousClock()
-        let elapsed = try await clock.measure { _ = try await store.rows(inView: SavedView.allID) }
+        let elapsed = try await Scaling.fastest { _ = try await store.rows(inView: SavedView.allID) }
         // The same budget as reading the unfiltered rows, generous for CI.
         #expect(elapsed < .milliseconds(250))
     }

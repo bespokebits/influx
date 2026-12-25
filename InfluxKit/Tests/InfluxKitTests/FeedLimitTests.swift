@@ -38,7 +38,11 @@ private func sammyFeed(title: String, items: [String]) throws -> JSONFeed {
 final class PiecewiseProtocol: URLProtocol, @unchecked Sendable {
     static let handedOver = Mutex(0)
     static let piece = Data(repeating: UInt8(ascii: " "), count: 1024)
-    private let stopped = Mutex(false)
+    /// Held while a piece is handed over and by `stopLoading`, so nothing
+    /// reaches a task that has ended: URLSession crashes on that. Recursive,
+    /// because a hand-over can stop the load itself.
+    private let handingOver = NSRecursiveLock()
+    private var stopped = false
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
@@ -52,7 +56,9 @@ final class PiecewiseProtocol: URLProtocol, @unchecked Sendable {
     }
 
     private func send(_ left: Int) {
-        guard !stopped.withLock({ $0 }) else { return }
+        handingOver.lock()
+        defer { handingOver.unlock() }
+        guard !stopped else { return }
         guard left > 0 else {
             client?.urlProtocolDidFinishLoading(self)
             return
@@ -65,7 +71,9 @@ final class PiecewiseProtocol: URLProtocol, @unchecked Sendable {
     }
 
     override func stopLoading() {
-        stopped.withLock { $0 = true }
+        handingOver.lock()
+        defer { handingOver.unlock() }
+        stopped = true
     }
 
     static var configuration: URLSessionConfiguration {

@@ -23,8 +23,10 @@ makes that rule fail instead of relying on review. It has two layers:
    inside a longer run of letters and digits. Nothing allows a personal
    term. With no list the check says so in one line and runs layer 1 only.
 
-Three more checks need no list of words:
+Other publication checks:
 
+- The source repository lists its private runner names in private/runner-names.txt.
+  They may appear only in files the mirror leaves out.
 - Nothing is public until someone says so. The private source repository names
   every published file in scripts/public-paths.txt and every private one in
   .mirror-private-paths; a file that is on neither fails. (The public copy has
@@ -109,6 +111,9 @@ PRIVATE_LIST = ".mirror-private-paths"
 # A line may cover a whole folder of these; every other file is named itself.
 SOURCE_KINDS = (".swift", ".ts", ".json")
 DEFAULT_TERMS = Path.home() / ".config" / "influx" / "publication-terms"
+# Runner names come from the checker's own checkout, never from the tree
+# supplied by a pull request. The public copy has no list and no such runners.
+RUNNER_LIST = ROOT / "private" / "runner-names.txt"
 # History only: a larger blob is left out of the report. The tree and the
 # index are read whatever the size, so a large file cannot hide a term.
 HISTORY_MAX_BYTES = 8 * 1024 * 1024
@@ -273,6 +278,10 @@ class Terms:
         return text
 
 
+RUNNER_NAMES = RUNNER_LIST.read_text(encoding="utf-8").split() if RUNNER_LIST.is_file() else []
+RUNNER_PATTERNS = [Terms.compile(name) for name in RUNNER_NAMES]
+
+
 def _tilde(path: Path) -> str:
     home = str(Path.home())
     text = str(path)
@@ -341,6 +350,9 @@ class Scanner:
                     if not self._allowed(path, name, match.group(0)):
                         self.findings.append(Finding(where, 1, name))
                         break
+        if any(pattern.search(text) for pattern in RUNNER_PATTERNS):
+            if not (path and self.paths and self.paths.private(path)):
+                self.findings.append(Finding(where, 1, "private-runner"))
         for label in self.terms.search(text):
             self.findings.append(Finding(where, 2, label))
 
@@ -669,6 +681,8 @@ def prove(terms: Terms, paths: PathLists | None) -> None:
             # A personal term is named by its line in the list, as in any finding.
             raise SystemExit(f"check-publication: missed its planted test for {pattern}, so its answer can't be trusted")
 
+    for runner in RUNNER_NAMES:
+        caught("private-runner", lambda s: s.blob(runner.encode(), ".github/workflows/ci.yml"))
     planted = samples()
     if set(planted) != {name for name, _ in PATTERNS}:
         raise SystemExit("check-publication: a pattern has no planted test")
