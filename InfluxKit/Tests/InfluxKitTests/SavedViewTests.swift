@@ -1,4 +1,5 @@
 import Foundation
+import class GRDB.Database
 import Testing
 @testable import InfluxKit
 
@@ -183,6 +184,18 @@ private func store() async throws -> InfluxStore {
         #expect(try await store.lastReadMarker(viewID: view.id)?.mergeKey == "post:a")
         try await store.moveLastReadMarker(viewID: view.id, to: (t0.addingTimeInterval(50), "post:f"))
         #expect(try await store.unreadCount(inSavedView: view.id) == 0)
+    }
+
+    @Test func unreadSkipsDisplayDataBeforeAMissingMarker() async throws {
+        let store = try await store()
+        let view = SavedView(name: "Recent", sourceIDs: [mastodon.id], sortIndex: 0)
+        try await store.save(view: view)
+        try await store.insert([post("old", at: 1), post("a", at: 10.125), post("c", at: 10.125)])
+        try await store.writer.write { db in
+            try LastReadMarker(viewID: view.id, sortDate: t0 + 10.125, mergeKey: "post:b", updatedAt: t0 + 20).insert(db)
+            try db.execute(sql: "UPDATE item SET media = '{}' WHERE remoteID = 'old'")
+        }
+        #expect(try await store.unreadCount(inSavedView: view.id) == 1)
     }
 
     @Test func unreadDistinguishesAnEmptyViewFromOneThatIsGone() async throws {

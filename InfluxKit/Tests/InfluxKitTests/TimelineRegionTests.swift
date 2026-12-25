@@ -45,4 +45,33 @@ private func post(_ remoteID: String, at offset: TimeInterval) -> Item {
         #expect(try await values.next()?.count == 5)
         #expect(reads.withLock { $0 } == before + 1)
     }
+
+    @Test func aPositionWithoutARowDoesNotReadTheTimeline() async throws {
+        let store = try InfluxStore.inMemory()
+        try await store.save(sources: [source])
+        let reads = Mutex(0)
+        let observation = InfluxStore.rowsObservation(inView: SavedView.allID)
+            .handleEvents(willFetch: { reads.withLock { $0 += 1 } })
+        var values = observation.values(in: store.writer).makeAsyncIterator()
+        #expect(try await values.next()?.isEmpty == true)
+        let before = reads.withLock { $0 }
+        let payload = TimelinePositionPayload(mergeKey: "post:a", sortDate: t0, placedAt: t0)
+        let record = SyncRecord(type: .timelinePosition, key: payload.mergeKey,
+                                payload: try SyncCoding.encode(payload, for: .timelinePosition))
+        let fetched = FetchedSyncRecord(record: record, systemFields: Data("1".utf8))
+        _ = try await store.mergeSyncRecords([fetched], at: t0 + 1)
+        #expect(reads.withLock { $0 } == before)
+        try await store.insert([post("a", at: 10)])
+        #expect(try await values.next()?.first?.arrivedElsewhereAt == t0)
+        let inserted = reads.withLock { $0 }
+        _ = try await store.mergeSyncRecords([fetched], at: t0 + 11)
+        #expect(reads.withLock { $0 } == inserted)
+        // A different agreed time without a row move still wakes the observer.
+        try await store.writer.write { db in
+            var state = try #require(try SyncRecordState.fetchOne(db, key: record.name))
+            state.modifiedAt = t0 - 1
+            try state.upsert(db)
+        }
+        #expect(try await values.next()?.first?.arrivedElsewhereAt == t0 - 1)
+    }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import Testing
 @testable import InfluxKit
 
@@ -112,6 +113,40 @@ private func store() async throws -> InfluxStore {
 
 /// The sidebar's counts.
 @Suite struct DeskCounts {
+    @Test func unfilteredCountsNeedNoDisplayPayloads() async throws {
+        let store = try await store()
+        let view = SavedView(name: "Both", sourceIDs: [rss.id, mastodon.id], sortIndex: 0)
+        try await store.save(view: view)
+        try await store.moveLastReadMarker(viewID: SavedView.allID, to: (t0 + 10, "item:a"))
+        try await store.moveLastReadMarker(viewID: view.id, to: (t0 + 20, "item:b"))
+        try await store.insert([item("c", in: rss, at: 30)])
+        // Make decoding an item fail if a count still tries to build a row.
+        try await store.writer.write { db in try db.execute(sql: "UPDATE item SET media = '{}'") }
+        let tally = try await store.deskTally()
+        #expect(tally.views == [SavedView.allID: 4, view.id: 2])
+        #expect(tally.services == [.rss: 3, .mastodon: 2])
+        #expect(tally.sources == [rss.id: 2, otherRSS.id: 1, mastodon.id: 2])
+    }
+
+    @Test func filteredAndUnfilteredCountsMatchTheRowsAtATie() async throws {
+        let store = try await store()
+        let view = SavedView(name: "Both", sourceIDs: [rss.id, mastodon.id], sortIndex: 0)
+        try await store.save(view: view)
+        var hidden = item("bookmark", in: rss, at: 32)
+        hidden.onlyInBookmarks = true
+        try await store.insert([item("c", in: rss, at: 30), item("cc", in: rss, at: 30), hidden])
+        try await store.save(filter: ContentFilter(pattern: "Article", match: .keyword, viewID: view.id))
+        for id in [SavedView.allID, view.id] {
+            try await store.moveLastReadMarker(viewID: id, to: (t0 + 30, "item:c"))
+        }
+        let marker = try #require(try await store.lastReadMarker(viewID: SavedView.allID))
+        let tally = try await store.deskTally()
+        for id in [SavedView.allID, view.id, SavedView.sourceViewID(rss.id), SavedView.serviceViewID(.rss)] {
+            let rows = try await store.rows(inView: id)
+            #expect(tally.ahead(in: id) == rows.filter { ReadingPosition.isAfter($0, marker) }.count)
+        }
+    }
+
     @Test func nothingIsAheadBeforeTheReaderHasAPlace() async throws {
         let store = try await store()
         let tally = try await store.deskTally()

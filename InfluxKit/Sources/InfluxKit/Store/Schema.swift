@@ -551,6 +551,16 @@ enum Schema {
             // An earlier client may have skipped history on this cursor.
             try db.execute(sql: "UPDATE syncServiceCarrier SET cursor = NULL")
         }
+        migrator.registerMigration("v35: item position references") { db in
+            // ON DELETE SET NULL must find just the positions this item placed.
+            try db.create(index: "timelinePosition_on_itemID", on: "timelinePosition", columns: ["itemID"])
+        }
+        migrator.registerMigration("v36: post links and reply times") { db in
+            try db.execute(sql: "CREATE INDEX item_on_postURL ON item(url) WHERE kind = 'post'")
+            // Keep the narrower source index for timeline reads. Only
+            // self-thread lookups also need the publication time.
+            try db.execute(sql: "CREATE INDEX item_on_sourceID_publishedAt ON item(sourceID, publishedAt) WHERE kind = 'post'")
+        }
         return migrator
     }
 }

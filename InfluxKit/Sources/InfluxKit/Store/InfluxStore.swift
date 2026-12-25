@@ -1361,7 +1361,8 @@ public final class InfluxStore: Sendable {
         return try await writer.read { db in
             guard try SavedView.exists(db, key: id) else { return nil }
             guard let marker = try LastReadMarker.fetchOne(db, key: id) else { return 0 }
-            let rows = try Self.rows(inView: id, db)
+            // Keep the marker second for ties and stored date precision.
+            let rows = try Self.rows(inView: id, from: marker.sortDate.addingTimeInterval(-1), db)
             guard let first = ReadingPosition.firstRow(after: marker, in: rows) else { return 0 }
             return rows.count - first
         }

@@ -110,28 +110,69 @@ extension InfluxStore {
     static func deskTally(_ db: Database) throws -> DeskTally {
         let markers = Dictionary(try LastReadMarker.fetchAll(db).map { ($0.viewID, $0) }, uniquingKeysWith: { a, _ in a })
         let allMarker = markers[SavedView.allID]
-        // Only the rows from the marker on are read: a reader who keeps up
-        // has a few hundred ahead of them in a library of many thousands,
-        // and this runs once for every view, service and source. The second
-        // before it covers dates stored to the millisecond; `firstRow`
-        // finds the exact row.
-        func count(_ viewID: String, after marker: LastReadMarker?) throws -> Int {
-            guard let marker else { return 0 }
-            let ahead = try rows(inView: viewID, from: marker.sortDate.addingTimeInterval(-1), db)
-            return ReadingPosition.firstRow(after: marker, in: ahead).map { ahead.count - $0 } ?? 0
+        let saved = try SavedView.fetchAll(db)
+        let sources = try Source.fetchAll(db).sorted { ($0.title.localizedLowercase, $0.id) < ($1.title.localizedLowercase, $1.id) }
+        let filters = try ContentFilter.filter(Column("isEnabled") == true).fetchAll(db)
+        var counts: [String: Int] = [:]
+        var targets: [String: [(view: String, marker: LastReadMarker)]] = [:]
+        var start: Date?
+
+        func include(_ viewID: String, sources: [String], after marker: LastReadMarker?) throws {
+            counts[viewID] = 0
+            guard let marker else { return }
+            if filters.contains(where: { $0.applies(in: viewID) }) {
+                // A filter tests the particular copy this view displays.
+                let ahead = try rows(inView: viewID, from: marker.sortDate.addingTimeInterval(-1), db)
+                counts[viewID] = ReadingPosition.firstRow(after: marker, in: ahead).map { ahead.count - $0 } ?? 0
+                return
+            }
+            for source in sources { targets[source, default: []].append((viewID, marker)) }
+            start = min(start ?? marker.sortDate, marker.sortDate)
         }
 
-        var views: [String: Int] = [SavedView.allID: try count(SavedView.allID, after: allMarker)]
-        for view in try SavedView.fetchAll(db) {
-            views[view.id] = try count(view.id, after: markers[view.id])
+        try include(SavedView.allID, sources: sources.map(\.id), after: allMarker)
+        for view in saved { try include(view.id, sources: view.sourceIDs, after: markers[view.id]) }
+        for source in sources {
+            let id = SavedView.sourceViewID(source.id)
+            try include(id, sources: [source.id], after: markers[id] ?? allMarker)
         }
+        for (service, members) in Dictionary(grouping: sources, by: { SourceService($0.kind) }) {
+            let id = SavedView.serviceViewID(service)
+            try include(id, sources: members.map(\.id), after: markers[id] ?? allMarker)
+        }
+
+        // Every copy shares one position. Walk positions in index order,
+        // counting each once per matching view without loading post bodies.
+        // The extra second covers date rounding at the marker.
+        if let start, !targets.isEmpty {
+            let rows = try Row.fetchCursor(db, sql: """
+                SELECT p.rowid AS positionID, p.sortDate, p.mergeKey, i.sourceID
+                FROM timelinePosition p CROSS JOIN item i ON i.mergeKey = p.mergeKey
+                WHERE p.sortDate >= ? AND i.onlyInBookmarks = 0
+                ORDER BY p.sortDate, p.mergeKey
+                """, arguments: [start.addingTimeInterval(-1)])
+            var last: [String: Int64] = [:]
+            while let row = try rows.next() {
+                guard let views = targets[row["sourceID"]] else { continue }
+                let position: Int64 = row["positionID"]
+                let date: Date = row["sortDate"]
+                let key: String = row["mergeKey"]
+                for (view, marker) in views where last[view] != position {
+                    if date > marker.sortDate || (date == marker.sortDate && marker.mergeKey.utf8.lexicographicallyPrecedes(key.utf8)) {
+                        counts[view, default: 0] += 1
+                        last[view] = position
+                    }
+                }
+            }
+        }
+        var views = [SavedView.allID: counts[SavedView.allID, default: 0]]
+        for view in saved { views[view.id] = counts[view.id] }
 
         // Each service and each source, counted along its own timeline's
         // rows: a post that several sources carry shows in each of their
         // timelines, though All shows one copy. The count runs from the
         // slice's own place once the reader has opened it, and from All's
         // until then.
-        let sources = try Source.fetchAll(db).sorted { ($0.title.localizedLowercase, $0.id) < ($1.title.localizedLowercase, $1.id) }
         var services: [SourceService: Int] = [:]
         var colors: [SourceService: Int] = [:]
         var entries: [SourceService: [DeskTally.Entry]] = [:]
@@ -144,11 +185,11 @@ extension InfluxStore {
             let service = SourceService(source.kind)
             entries[service, default: []].append(DeskTally.Entry(id: source.id, title: source.title, colorIndex: source.colorIndex))
             let viewID = SavedView.sourceViewID(source.id)
-            perSource[source.id] = try count(viewID, after: markers[viewID] ?? allMarker)
+            perSource[source.id] = counts[viewID]
         }
         for service in entries.keys {
             let viewID = SavedView.serviceViewID(service)
-            services[service] = try count(viewID, after: markers[viewID] ?? allMarker)
+            services[service] = counts[viewID]
         }
         return DeskTally(views: views, services: services, serviceColors: colors, serviceSources: entries, sources: perSource)
     }

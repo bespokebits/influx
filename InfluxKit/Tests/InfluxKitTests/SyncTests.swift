@@ -1345,3 +1345,26 @@ private struct Pair {
         #expect(try await pair.mac.readingPlace(viewID: "all")?.identity == ReadingPlace.Identity(move: 2, mergeKey: "post:a"))
     }
 }
+
+@Suite struct PendingSyncLookups {
+    @Test func emptyOutboxUsesItsIndexAndAllVersionsStillCount() async throws {
+        let store = try InfluxStore.inMemory()
+        try await store.writer.write { db in
+            var statement = ""
+            db.trace { event in
+                if case let .statement(query) = event, query.sql.contains("unreadSyncRecord") { statement = query.sql }
+            }
+            _ = try SyncLog.pending(db)
+            db.trace(nil)
+            let plan = try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN " + statement,
+                                        arguments: StatementArguments(Array(repeating: 0, count: statement.filter { $0 == "?" }.count)))
+            #expect(plan.contains { ($0["detail"] as String).contains("syncRecord_on_pending") })
+            for version in [Int64.min, 0, 1] {
+                let key = String(version)
+                try SyncRecordState(recordName: key, type: .source, key: key, modifiedAt: t0,
+                                    systemFields: nil, pending: version, isDeleted: false).insert(db)
+            }
+            #expect(try SyncLog.pending(db).map(\.name) == [String(Int64.min), "0", "1"])
+        }
+    }
+}

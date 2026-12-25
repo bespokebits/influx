@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import Testing
 @testable import InfluxKit
 
@@ -488,5 +489,42 @@ private func store(with sources: [Source] = [rss, mastodon, bluesky]) async thro
         let elapsed = try await Scaling.fastest { _ = try await store.rows() }
         // Generous for CI; launch has to show the cached feed in 300 ms.
         #expect(elapsed < .milliseconds(250))
+    }
+}
+
+@Suite struct StoreIndexes {
+    @Test func removingAnItemCanFindItsPositionsAfterUpgrade() throws {
+        let queue = try DatabaseQueue()
+        try Schema.migrator.migrate(queue, upTo: "v34: encrypted timeline history")
+        try queue.write { db in
+            try mastodon.insert(db)
+            var item = post("one", at: 1)
+            try item.insert(db)
+            try db.execute(sql: "INSERT INTO timelinePosition (mergeKey, sortDate, itemID) VALUES (?, ?, ?)",
+                           arguments: [item.mergeKey, item.sortDate, db.lastInsertedRowID])
+        }
+        try Schema.migrator.migrate(queue)
+        try queue.write { db in
+            let indexes = try db.indexes(on: "timelinePosition")
+            #expect(indexes.contains { $0.columns.first == "itemID" })
+            #expect(try Int.fetchOne(db, sql: "SELECT count(itemID) FROM timelinePosition") == 1)
+            try db.execute(sql: "DELETE FROM item")
+            #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM timelinePosition WHERE itemID IS NULL") == 1)
+        }
+    }
+
+    @Test func aPageFindsPostsByLinkAndBySourceAndDate() throws {
+        let queue = try DatabaseQueue()
+        try Schema.migrator.migrate(queue)
+        try queue.read { db in
+            func plan(_ sql: String, _ arguments: StatementArguments) throws -> [String] {
+                try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN " + sql, arguments: arguments).map { $0["detail"] }
+            }
+            let links = try plan("SELECT mergeKey FROM item WHERE kind = ? AND url IN (?, ?) ORDER BY id",
+                                 [Item.Kind.post.rawValue, "https://example.com/a", "https://example.com/b"])
+            #expect(links.contains { $0.contains("item_on_postURL") })
+            let replies = try plan("SELECT mergeKey FROM item WHERE sourceID = ? AND publishedAt = ? AND kind = 'post'", [mastodon.id, t0])
+            #expect(replies.contains { $0.contains("item_on_sourceID_publishedAt") })
+        }
     }
 }

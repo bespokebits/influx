@@ -145,7 +145,19 @@ struct SyncRecordState: Codable, Sendable, Hashable, FetchableRecord, Persistabl
     /// The timeline shows when a position was placed, and doesn't watch
     /// this table for it (`TimelineRegion`).
     func willSave(_ db: Database) throws {
-        if type == .timelinePosition { try TimelineRegion.notifyArrivals(db) }
+        guard type == .timelinePosition else { return }
+        // A later insert or move wakes the timeline itself. For a row
+        // already here, changes to tags or outbox state alone are invisible.
+        let affectsRows = try Bool.fetchOne(db, sql: """
+            SELECT EXISTS (
+                SELECT 1 FROM timelinePosition WHERE mergeKey = ?
+                AND NOT EXISTS (
+                    SELECT 1 FROM syncRecord
+                    WHERE recordName = ? AND modifiedAt = ? AND isDeleted = ?
+                )
+            )
+            """, arguments: [key, recordName, modifiedAt, isDeleted])
+        if affectsRows == true { try TimelineRegion.notifyArrivals(db) }
     }
 }
 
@@ -334,7 +346,9 @@ enum SyncLog {
     /// isn't listed until then (`UnreadSyncRecord.isNewer`).
     static func pending(_ db: Database, limit: Int? = nil) throws -> [PendingSyncChange] {
         var request = SyncRecordState
-            .filter(Column("pending") != nil)
+            // A range lets SQLite seek past NULLs in the pending index.
+            // Include every integer, even before version counters started.
+            .filter(Column("pending") >= Int64.min)
             .filter(sql: "recordName NOT IN (SELECT recordName FROM unreadSyncRecord WHERE isNewer)")
             .order((Column("type") == SyncRecordType.readingPlace.rawValue).desc, Column("pending"))
         if let limit { request = request.limit(max(0, limit)) }
