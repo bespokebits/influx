@@ -51,7 +51,7 @@ If a build was installed too soon, send an update of that app once the cache nam
 
 There are no attestation secrets: App Attest needs only Apple's public root, which is in `src/attest.ts`.
 
-The allowlist and the daily limit stand in for caller authentication until attestation is required. Once it is, the limit can rise.
+The issuer allowlist and daily limit also apply to attested callers.
 
 Until the key and its ID are both set, `/oauth/assertion` and `/oauth/jwks.json` answer 503 `{"error": "not_configured"}`.
 

@@ -337,7 +337,7 @@ function parseVersion(text: string): number[] {
 }
 
 /** Below zero when a is older than b; missing parts count as 0, so "1" equals "1.0". */
-function compareVersions(a: number[], b: number[]): number {
+export function compareVersions(a: number[], b: number[]): number {
   for (let i = 0; i < Math.max(a.length, b.length); i++) {
     const difference = (a[i] ?? 0) - (b[i] ?? 0);
     if (difference !== 0) return difference;

@@ -1,6 +1,6 @@
 // Response helpers shared by the routes and the Durable Objects.
 
-import { concat } from "./bytes.ts";
+import { concat, equal, sha256, utf8 } from "./bytes.ts";
 
 export function json(status: number, value: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(value), {
@@ -47,11 +47,8 @@ export async function hasReadKey(request: Request, key: string | undefined): Pro
   if (!key || key === "off") return false;
   const sent = /^Bearer (.+)$/.exec(request.headers.get("Authorization") ?? "")?.[1];
   if (!sent) return false;
-  const digest = async (text: string) => new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)));
-  const [a, b] = await Promise.all([digest(sent), digest(key)]);
-  let difference = 0;
-  for (let i = 0; i < a.length; i++) difference |= a[i] ^ b[i];
-  return difference === 0;
+  const [a, b] = await Promise.all([sha256(utf8(sent)), sha256(utf8(key))]);
+  return equal(a, b);
 }
 
 /** Requests here are small; anything bigger is refused before it is parsed. */

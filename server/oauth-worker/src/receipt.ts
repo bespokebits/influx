@@ -157,12 +157,6 @@ export interface ReceiptCheck {
   type: "ATTEST" | "RECEIPT";
 }
 
-/**
- * Checks a receipt as Apple's "Verify the receipt" says: Apple signed it,
- * under Root CA G3 by the App Attest receipt signer; it names this app and
- * this key; it is the expected kind; and it is no more than five minutes old.
- * Returns its fields. `root` is Root CA G3 everywhere but the tests.
- */
 /** The signed-data container's payload, certificates and signer infos, unverified. */
 function openContainer(receipt: Uint8Array): { payload: Uint8Array; certificateSet: Node; signerInfos: Node[] } {
   const { node: contentInfo, next } = readBer(receipt, 0, 0);
@@ -190,6 +184,12 @@ export function storedReceiptFields(receipt: Uint8Array): ReceiptFields {
   return readFields(openContainer(receipt).payload);
 }
 
+/**
+ * Checks a receipt as Apple's "Verify the receipt" says: Apple signed it,
+ * under Root CA G3 by the App Attest receipt signer; it names this app and
+ * this key; it is the expected kind; and it is no more than five minutes old.
+ * Returns its fields. `root` is Root CA G3 everywhere but the tests.
+ */
 export async function verifyReceipt(input: ReceiptCheck, root: Uint8Array, now = Date.now()): Promise<ReceiptFields> {
   const { payload, certificateSet, signerInfos } = openContainer(input.receipt);
 

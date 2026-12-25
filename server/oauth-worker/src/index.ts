@@ -157,8 +157,7 @@ async function assertion(request: Request, env: Env, origin: string, options: Op
   if (!body) return error(400, "invalid_request");
   const { aud, kid } = body;
   if (typeof aud !== "string" || !isPlainHttpsOrigin(aud)) return error(400, "invalid_aud");
-  // Until callers are attested, anyone can ask, so it signs only for
-  // the servers Influx is known to use.
+  // Sign only for the servers Influx is known to use (ADR 0033).
   if (!env.ALLOWED_ISSUERS?.split(/\s+/).includes(aud)) return error(400, "issuer_not_allowed");
   if (kid !== undefined && kid !== null && typeof kid !== "string") return error(400, "invalid_request");
   // A session must keep the key it started with; signing with another

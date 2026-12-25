@@ -22,8 +22,8 @@ run_worker_first = true
 # itself is the SIGNING_KEY_JWK secret.
 SIGNING_KID = "bN5nseMPifArqi70hZ6GF0tTM-yGsZnKirp6rLqwfvE"
 # The issuers it signs for, separated by spaces: bsky.social's entryway, which
-# is the issuer for every account hosted by Bluesky. Add self-hosted PDSes'
-# issuers here as needed, until App Attest makes the list unnecessary.
+# is the issuer for every account hosted by Bluesky. The allowlist
+# still applies to attested callers (ADR 0033).
 ALLOWED_ISSUERS = "https://bsky.social"
 # The Apple team whose App IDs (<team>.<bundle ID>) attested keys must name.
 APPLE_TEAM_ID = "KV99MN4F58"
@@ -37,7 +37,7 @@ REQUIRE_ATTESTATION = "true"
 # attested request, so check it when raising it.
 MIN_BUNDLE_VERSION = "0.1.0"
 # Assertions signed per UTC day, across all callers. Influx asks once per PAR,
-# token exchange and refresh. Can rise once callers are attested.
+# token exchange and refresh.
 DAILY_LIMIT = "2000"
 
 [[ratelimits]]

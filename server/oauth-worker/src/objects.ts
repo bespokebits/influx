@@ -710,7 +710,6 @@ export class Diagnostics {
         } satisfies StoredBatch;
         chunk = [];
         chunkBytes = 0;
-        chunkHour = -1;
       };
       for (const item of accepted) {
         const hour = Math.floor(item.atMs / HOUR_MS);
@@ -816,7 +815,7 @@ export class Diagnostics {
     // claim, so nothing older is ever listed even if no install asks again.
     const cutoff = Date.now() - DIAGNOSTICS_RETENTION_MS;
     const stale = [...waiting].filter(([, each]) => Date.parse(each.lastSeen) < cutoff).map(([name]) => name);
-    for (let i = 0; i < stale.length; i += 128) await storage.delete(stale.slice(i, i + 128));
+    await deleteAll(storage, stale);
     const installs = [...waiting]
       .filter(([, each]) => Date.parse(each.lastSeen) >= cutoff)
       .map(([key, each]) => ({ account: key.split(":")[1], ...each }));

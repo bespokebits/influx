@@ -6,6 +6,7 @@
 // send, and nothing about the request (its address or key) is kept.
 
 import { PREVIEW_APP } from "./attest.ts";
+import { base64url, sha256, utf8 } from "./bytes.ts";
 import { attestationRequired, attestedCaller, note, rateLimited, type Options } from "./callers.ts";
 import { bodyBytes, error, hasReadKey, json, jsonObject } from "./http.ts";
 import type { Env } from "./index.ts";
@@ -116,12 +117,12 @@ export interface Upload {
 }
 
 const UPLOAD_FIELDS = new Set(["install", "platform", "build", "os", "device", "lines"]);
-const UUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
-const DOTTED = /^\d+(\.\d+)*$/;
-const DEVICE = /^[A-Za-z0-9,]{1,24}$/;
+export const UUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
+export const DOTTED = /^\d+(\.\d+)*$/;
+export const DEVICE = /^[A-Za-z0-9,]{1,24}$/;
 const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
 
-function isObject(value: unknown): value is Record<string, unknown> {
+export function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -219,7 +220,7 @@ export function termsOf(line: Line): string[] {
 
 /** The pairing token's SHA-256, hex, as the store keeps it. */
 export async function tokenHash(token: string): Promise<string> {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)));
+  const digest = await sha256(utf8(token));
   return [...digest].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
@@ -381,8 +382,7 @@ export function validClaimant(value: unknown): Claimant | undefined {
 }
 
 function newToken(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(32));
-  return `dg_${btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
+  return `dg_${base64url(crypto.getRandomValues(new Uint8Array(32)))}`;
 }
 
 /**

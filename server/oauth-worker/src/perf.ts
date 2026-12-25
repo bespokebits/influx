@@ -5,8 +5,9 @@
 // the OS, the hardware model and the figures; nothing about the caller (its
 // address or key) is kept.
 
-import { PREVIEW_APP } from "./attest.ts";
+import { compareVersions, PREVIEW_APP } from "./attest.ts";
 import { attestationRequired, attestedCaller, note, rateLimited, type Options } from "./callers.ts";
+import { DEVICE, DOTTED, isObject, isTime, UUID } from "./diagnostics.ts";
 import { bodyBytes, error, hasReadKey, json, jsonObject } from "./http.ts";
 import type { Env } from "./index.ts";
 import { PERF_RETENTION_DAYS } from "./objects.ts";
@@ -116,23 +117,10 @@ const MEDIA_COUNTS = ["grants", "grantsRateLimited", "bytesRateLimited", "heldBa
 /** Counts a report may carry since ADR 0040, and an older build leaves out. */
 const DIRECT_COUNTS = ["direct", "fallbacks"] as const;
 const TIME_TO_IMAGE_PATHS = ["direct", "grant"] as const;
-const UUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
 const BUCKET_FIELDS = new Set(["startMs", "endMs", "count"]);
-const DOTTED = /^\d+(\.\d+)*$/;
-const DEVICE = /^[A-Za-z0-9,]{1,24}$/;
-const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
-
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 /** Whether `value` has no field outside `allowed`. */
 function onlyFields(value: Record<string, unknown>, allowed: Set<string>): boolean {
   return Object.keys(value).every((key) => allowed.has(key));
-}
-
-function isTime(value: unknown): value is string {
-  return typeof value === "string" && value.length <= 40 && RFC3339.test(value) && !Number.isNaN(Date.parse(value));
 }
 
 function isInteger(value: unknown, min: number, max: number): value is number {
@@ -425,13 +413,7 @@ function percentiles(histograms: Bucket[][]): Percentiles {
 
 /** Newer first when a is newer than b; dotted numbers compare part by part. */
 function newerBuild(a: string, b: string): number {
-  const x = a.split(".").map(Number);
-  const y = b.split(".").map(Number);
-  for (let i = 0; i < Math.max(x.length, y.length); i++) {
-    const difference = (y[i] ?? 0) - (x[i] ?? 0);
-    if (difference !== 0) return difference;
-  }
-  return 0;
+  return compareVersions(b.split(".").map(Number), a.split(".").map(Number));
 }
 
 function noMedia(): Required<MediaCounts> {
