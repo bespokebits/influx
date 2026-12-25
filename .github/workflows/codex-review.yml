@@ -5,7 +5,7 @@
 # push, a draft or a reopen it asks Codex with an `@codex review` comment, which needs
 # pull-requests: write. Make `codex-review` a required status check, with "all
 # conversations resolved" beside it.
-# The reusable job selects Ubicloud's managed runner for all callers.
+# The reusable workflow picks the runner.
 name: codex-review
 
 on:

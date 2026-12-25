@@ -53,12 +53,11 @@ concurrency:
   group: publication-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request_target' }}
 
-# Runner choice as in ci.yml: the managed runner in a private repository,
-# GitHub-hosted Ubuntu in a public one.
+# GitHub-hosted Ubuntu in both repositories, because the job holds the term list.
 jobs:
   publication:
     name: publication
-    runs-on: ${{ github.event.repository.private && 'ubicloud-standard-2' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: publication
     env:
