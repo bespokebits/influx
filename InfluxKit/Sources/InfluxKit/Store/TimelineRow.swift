@@ -274,6 +274,18 @@ extension TimelineRow {
     }
 }
 
+extension Item.Quote {
+    /// What a row lays out of the quoted post: its body without the space
+    /// around it, held to a row's own limits. The card shows six lines, and
+    /// measuring text costs by its whole length, which can be 100,000
+    /// characters (ADR 0031). `body` stays whole, for the quoted post's own
+    /// page, for search and for filters.
+    public var excerpt: String {
+        let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        return TimelineRow.bounded(text, []).0
+    }
+}
+
 extension TimelineRow: FetchableRecord {
     /// Boost names are joined with the unit separator, which no display
     /// name contains.

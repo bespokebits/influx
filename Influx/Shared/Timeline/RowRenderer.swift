@@ -172,8 +172,10 @@ enum RowRenderer {
 
         /// Draws `item`'s image, or its still for a gif or video, filling
         /// `frame`; paper until it has loaded, including while a failed
-        /// load waits to be tried again.
-        func picture(_ item: Item.Media, in frame: CGRect, overlays: (() -> Void)? = nil) {
+        /// load waits to be tried again. One too small to fill it at
+        /// `enlarging` points a pixel is drawn whole, on paper.
+        func picture(_ item: Item.Media, in frame: CGRect, enlarging: CGFloat = .infinity, overlays: (() -> Void)? = nil) {
+            let drawn = MediaGrid.drawn(item, in: frame, enlarging: enlarging)
             let url = item.kind == .image ? item.url : item.previewURL
             if let only {
                 guard let url else { return }
@@ -182,7 +184,7 @@ enum RowRenderer {
                 guard only.contains(request.key) else { return }
                 if let image = supplied[request.key] ?? media.image(for: request) {
                     fill(frame, Broadsheet.wash)
-                    draw(image, filling: frame, in: context)
+                    draw(image, filling: drawn, in: context)
                     overlays?()
                 } else {
                     missing.append(request)
@@ -194,7 +196,7 @@ enum RowRenderer {
                 let request = MediaRequest(url: url, pixels: MediaGrid.decodeSize(pixelWidth: item.width, pixelHeight: item.height,
                                                                                   filling: frame.size, scale: scale))
                 if let image = supplied[request.key] ?? media.image(for: request) {
-                    draw(image, filling: frame, in: context)
+                    draw(image, filling: drawn, in: context)
                 } else {
                     missing.append(request)
                 }
@@ -248,7 +250,7 @@ enum RowRenderer {
         }
 
         for (index, (item, frame)) in zip(row.media, geometry.media).enumerated() {
-            picture(item, in: frame) {
+            picture(item, in: frame, enlarging: MediaGrid.enlarging(item, inArticle: row.kind == .article)) {
                 switch item.kind {
                 case .image: break
                 case .video:
@@ -268,7 +270,7 @@ enum RowRenderer {
         }
 
         if let quote = row.quote, let image = quote.image, let imageFrame = geometry.quoteImage {
-            picture(image, in: imageFrame)
+            picture(image, in: imageFrame, enlarging: MediaGrid.enlarging(image))
         }
     }
 

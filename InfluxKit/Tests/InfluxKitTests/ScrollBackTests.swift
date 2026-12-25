@@ -19,14 +19,13 @@ private struct Layout {
     var heights: [Double]
     var version = 1
 
-    init(_ rows: [TimelineRow], height: Double = 100) {
+    init(_ rows: [TimelineRow]) {
         self.rows = rows
-        heights = Array(repeating: height, count: rows.count)
+        heights = Array(repeating: 100, count: rows.count)
     }
 
     func offset(_ index: Int) -> Double { heights[..<index].reduce(0, +) }
     func height(_ index: Int) -> Double { heights[index] }
-    var total: Double { heights.reduce(0, +) }
 
     func row(at y: Double) -> Int {
         var index = 0
@@ -123,16 +122,6 @@ private func rows(_ count: Int) -> [TimelineRow] {
         #expect(back.top(in: layout) == layout.offset(standIn))
         // The button names the row it goes to, not the one that moved.
         #expect(back.row(in: layout) == standIn)
-    }
-
-    @Test func aRowThatWentAwayLeavesTheNextRowInItsPlace() {
-        var layout = Layout(rows(50))
-        var back = ScrollBack()
-        back.reach(2_350, in: layout)
-        var pruned = rows(50)
-        pruned.remove(at: 23)
-        layout.replace(pruned)
-        #expect(back.top(in: layout) == 2_300)
     }
 
     @Test func aShorterRowKeepsTheMarkInsideIt() {

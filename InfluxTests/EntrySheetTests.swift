@@ -76,8 +76,15 @@ private struct SheetHost: View {
     }
     try await wait { window.attachedSheet != nil }
     let sheet = try #require(window.attachedSheet)
-    // Past the sheet's own opening animation.
-    try await Task.sleep(for: .seconds(1))
+    // Measure growth only after the opening animation has settled.
+    var lastHeight: CGFloat = 0
+    var stable = 0
+    try await wait {
+        stable = sheet.frame.height == lastHeight ? stable + 1 : 0
+        lastHeight = sheet.frame.height
+        return stable >= 2 && sheet.frame.width == 440 && sheet.firstResponder is NSTextView
+    }
+    try #require(stable >= 2)
 
     #expect(sheet.frame.width == 440)
     // A field being edited answers through its field editor.

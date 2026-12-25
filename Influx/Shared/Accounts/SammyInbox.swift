@@ -178,7 +178,7 @@ final class SammyInbox {
     func post(_ item: Item, isBookmarked: Bool) async -> String? {
         guard !isSample else { return nil }
         guard isBookmarked else {
-            await outbox.unbookmarked(key: item.mergeKey)
+            await outbox.unbookmarked(key: item.mergeKey, origin: item.sourceID)
             return nil
         }
         guard await isOnAnywhere() else { return nil }
@@ -190,13 +190,13 @@ final class SammyInbox {
                 from: from, bookmarkedAt: Date()
             )
         }
-        return await queue(capture)
+        return await queue(capture, origin: item.sourceID)
     }
 
     /// Queues and sends `capture`, and returns the notice. One that has to
     /// wait gets a pass scheduled for when its backoff is up.
-    private func queue(_ capture: Result<SammyCapture, SammyCapture.Refusal>) async -> String? {
-        let outcome = await outbox.bookmarked(capture)
+    private func queue(_ capture: Result<SammyCapture, SammyCapture.Refusal>, origin: String? = nil) async -> String? {
+        let outcome = await outbox.bookmarked(capture, origin: origin)
         if case .waiting = outcome { send() }
         return Self.notice(for: outcome)
     }

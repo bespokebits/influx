@@ -46,6 +46,16 @@ public protocol HTTPClient: Sendable {
     func sendRefusingRedirects(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
 }
 
+/// How long a read of a Mastodon or Bluesky account waits for its server to
+/// say anything, in seconds: half of what a request waits by default, so a
+/// server that has died holds the reader's refresh up half as long. Only
+/// reads are cut short. A reply or a token exchange given up on may have
+/// been carried out, so asking again could post it twice or spend a
+/// refresh token twice.
+enum AccountReads {
+    static let timeout: TimeInterval = 30
+}
+
 extension HTTPClient {
     /// Fails closed: a client that falls back on `send` would read a body
     /// of any length and follow every redirect, so one that doesn't say
@@ -144,15 +154,7 @@ extension URLSession: HTTPClient {
     }
 
     public func sendRefusingRedirects(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let data: Data, response: URLResponse
-        do {
-            (data, response) = try await self.data(for: request, delegate: RedirectFilter(allowed: { _ in false }))
-        } catch is URLError {
-            throw ConnectorError.offline
-        }
-        guard let http = response as? HTTPURLResponse else {
-            throw ConnectorError.badResponse("not an HTTP response")
-        }
+        let (data, http) = try await send(request, followingRedirectsOnlyTo: { _ in false })
         try HTTPRedirects.refuse(http)
         return (data, http)
     }

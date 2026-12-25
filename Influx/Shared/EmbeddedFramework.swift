@@ -1,7 +1,5 @@
-// Frameworks the app embeds but doesn't link, loaded on first use, so the
-// system frameworks they link stay out of launch: InfluxWebSignIn
-// (AuthenticationServices) and InfluxVideo (AVFoundation, AVKit). Each
-// exposes plain C entry points, found here by name.
+// Load embedded frameworks on first use to keep their system dependencies
+// out of launch. Each exposes C entry points looked up here by name.
 import Darwin
 import Foundation
 import os

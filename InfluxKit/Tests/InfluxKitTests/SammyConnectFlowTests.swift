@@ -116,9 +116,11 @@ private struct FailingAfterReads: SammyFlowSources {
 /// it runs.
 private struct SlowSources: SammyFlowSources {
     let inner: InfluxStore
+    let begun: AsyncStream<Void>.Continuation
     func allSources() async throws -> [Source] { try await inner.allSources() }
     func apply(adding sources: [Source], removing: [String]) async throws {
-        try await Task.sleep(for: .milliseconds(400))
+        begun.yield()
+        try await Task.sleep(for: .milliseconds(100))
         try await inner.apply(adding: sources, removing: removing)
     }
     func remove(sourceID: String) async throws { try await inner.remove(sourceID: sourceID) }
@@ -128,6 +130,7 @@ private struct SlowSources: SammyFlowSources {
 /// while it is being finished.
 private struct SlowListClient: HTTPClient {
     let inner: FakeHTTPClient
+    let begun: AsyncStream<Void>.Continuation
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) { try await inner.send(request) }
     func send(_ request: URLRequest, upTo limit: Int, at address: [UInt8]) async throws -> (Data, HTTPURLResponse) {
@@ -137,7 +140,10 @@ private struct SlowListClient: HTTPClient {
         try await inner.send(request, followingRedirectsOnlyTo: allowed)
     }
     func sendRefusingRedirects(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        if request.url?.path == "/api/v1/feeds" { try await Task.sleep(for: .milliseconds(400)) }
+        if request.url?.path == "/api/v1/feeds" {
+            begun.yield()
+            try await Task.sleep(for: .milliseconds(100))
+        }
         return try await inner.sendRefusingRedirects(request)
     }
 }
@@ -237,11 +243,12 @@ private struct Setup {
     }
 
     @Test func aCallbackFinishedAfterCancellingIsRevoked() async throws {
-        let setup = try Setup(client: { SlowListClient(inner: $0) })
+        let (begun, beginning) = AsyncStream.makeStream(of: Void.self)
+        let setup = try Setup(client: { SlowListClient(inner: $0, begun: beginning) })
         let page = try await setup.flow.begin(server: Files.origin)
         let callback = try Files.approved(for: page)
         let finishing = Task { try await setup.flow.complete(callbackURL: callback) }
-        try await Task.sleep(for: .milliseconds(100))
+        for await _ in begun { break }
         await setup.flow.cancel()
         await #expect(throws: CancellationError.self) { try await finishing.value }
         try Files.expectRecordedRevokes(setup.http)
@@ -286,10 +293,11 @@ private struct Setup {
     }
 
     @Test func cancellingWhileSavingDoesNotRevokeWhatTheSaveStores() async throws {
-        let setup = try Setup(sources: SlowSources(inner: try InfluxStore.inMemory()))
+        let (begun, beginning) = AsyncStream.makeStream(of: Void.self)
+        let setup = try Setup(sources: SlowSources(inner: try InfluxStore.inMemory(), begun: beginning))
         let offer = try await setup.connect()
         let saving = Task { try await setup.flow.save(selected: Set(offer.feeds.map(\.id))) }
-        try await Task.sleep(for: .milliseconds(100))
+        for await _ in begun { break }
         await setup.flow.cancel()
         _ = try await saving.value
         #expect(!setup.http.requests.contains { $0.url?.path == "/oauth/revoke" })
@@ -357,12 +365,13 @@ private struct Setup {
         #expect(try setup.stored == stored)
 
         // A callback finished after cancelling that grants it again too.
-        let slow = try Setup(client: { SlowListClient(inner: $0) })
+        let (begun, beginning) = AsyncStream.makeStream(of: Void.self)
+        let slow = try Setup(client: { SlowListClient(inner: $0, begun: beginning) })
         try slow.credentials.save(try #require(stored), for: Files.accountID)
         let page = try await slow.flow.begin(server: Files.origin)
         let callback = try Files.approved(for: page)
         let finishing = Task { try await slow.flow.complete(callbackURL: callback) }
-        try await Task.sleep(for: .milliseconds(100))
+        for await _ in begun { break }
         await slow.flow.cancel()
         await #expect(throws: CancellationError.self) { try await finishing.value }
         #expect(!slow.http.requests.contains { $0.url?.path == "/oauth/revoke" })
@@ -464,22 +473,6 @@ private struct Setup {
         let added = SammyConnectFlow.arrivals(accountID: account, listed: [x, threads], added: [x, threads], known: [x.id])
         #expect(added.adding.isEmpty)
         #expect(added.known == [x.id, threads.id])
-    }
-
-    @Test func aGoneFeedAndAnUnreadableOneEachShowTheirOwnProblem() async throws {
-        let setup = try Setup()
-        let offer = try await setup.connect()
-        let session = try await setup.flow.save(selected: Set(offer.feeds.map(\.id)))
-        let feeds = try await setup.sammySources().sorted { $0.id < $1.id }
-        setup.http.respond { request in
-            request.url?.path.hasSuffix("f001") == true ? .init(status: 404) : .init(text: "{\"not\": \"a feed\"}")
-        }
-        let account = SammyAccount(session: session, http: setup.http, credentials: setup.credentials)
-        let connector = SammyFeedConnector(account: account, http: setup.http, resolver: .testing(setup.http))
-        let refresher = Refresher(store: setup.store)
-        for feed in feeds { _ = try await refresher.refresh(feed, with: connector) }
-        #expect(try await setup.store.fetchState(sourceID: feeds[0].id)?.problem == .notFound)
-        #expect(try await setup.store.fetchState(sourceID: feeds[1].id)?.problem == .badResponse)
     }
 
     @Test func anAccountIsNamedForItsServer() throws {

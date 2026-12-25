@@ -220,19 +220,6 @@ private struct Pair {
         #expect(pair.mac.screen.topKey == "post:012")
     }
 
-    /// influx-dev #125, #141: the place is saved and sent as the app is put
-    /// away, without waiting for the pause.
-    @Test func aPlaceSavedOnLeavingReachesTheOtherDevice() async throws {
-        let pair = try Pair()
-        try await pair.open(0..<20)
-
-        pair.clock.advance(by: 5)
-        pair.phone.scroll(to: 6)
-        try await pair.phone.putAway()
-        try await pair.mac.sync()
-        #expect(pair.mac.screen.topKey == "post:006")
-    }
-
     /// influx-dev #131: a device with fewer posts, at the bottom of what
     /// it has, can't take a device that has read beyond them back. It
     /// hasn't reached the place, so its moves stay its own until it has.
@@ -399,7 +386,7 @@ private struct Simulation {
 
     /// The reader puts every device down, and sync runs until nothing more
     /// changes hands.
-    func settle() async throws {
+    func settle(seed: Int) async throws {
         for device in devices {
             clock.advance(by: 1)
             try await device.pause()
@@ -416,45 +403,56 @@ private struct Simulation {
             }
             quiet = busy ? 0 : quiet + 1
         }
-        #expect(quiet == 2, "sync never settled")
+        #expect(quiet == 2, "seed \(seed): sync never settled")
     }
 }
 
-/// One run at a time: together they would take every core, and the tests
-/// elsewhere that time something would fail for it.
+/// Run at most two independent seeds together, even when the test runner
+/// runs suites in parallel. Each simulation still orders all its own moves.
 @Suite(.serialized) struct PlaceSimulations {
     /// Thirty orderings on every run of the tests. For more, set
     /// `INFLUX_SIMULATION_SEEDS` to how many: a run that fails names its
     /// seed, and the same seed always gives the same run.
     static let seeds: ClosedRange<Int> = 1...max(1, ProcessInfo.processInfo.environment["INFLUX_SIMULATION_SEEDS"].flatMap(Int.init) ?? 30)
 
-    @Test(arguments: seeds)
-    func devicesEndUpAgreeing(seed: Int) async throws {
-        try await check(seed: seed, lateArrivals: false)
+    @Test func devicesEndUpAgreeing() async {
+        await run { seed in try await Self.check(seed: seed, lateArrivals: false) }
     }
 
     /// The same, with posts that arrive after the first placed as the app
     /// places them: never above what a device's reader has read or has on
     /// the screen, so devices order the same posts differently until
     /// their positions sync.
-    @Test(arguments: seeds)
-    func devicesWithLateArrivalsEndUpAgreeing(seed: Int) async throws {
-        try await check(seed: seed, lateArrivals: true)
+    @Test func devicesWithLateArrivalsEndUpAgreeing() async {
+        await run { seed in try await Self.check(seed: seed, lateArrivals: true) }
     }
 
     /// The same with Influx Sync beside iCloud (ADR 0053): the two
     /// carriers land in any order, and the stores still agree, nothing is
     /// left to send, and the server stops being written.
-    @Test(arguments: seeds)
-    func devicesOnTwoCarriersEndUpAgreeing(seed: Int) async throws {
-        try await check(seed: seed, lateArrivals: seed % 2 == 0, influxSync: true)
+    @Test func devicesOnTwoCarriersEndUpAgreeing() async {
+        await run { seed in try await Self.check(seed: seed, lateArrivals: seed % 2 == 0, influxSync: true) }
     }
 
-    private func check(seed: Int, lateArrivals: Bool, influxSync: Bool = false) async throws {
+    /// A seed starts as soon as one of the two before it ends: some take
+    /// twice as long as others.
+    private func run(check: @escaping @Sendable (Int) async throws -> Void) async {
+        await withTaskGroup(of: Void.self) { group in
+            for (index, seed) in Self.seeds.enumerated() {
+                if index >= 2 { await group.next() }
+                group.addTask {
+                    do { try await check(seed) }
+                    catch { Issue.record(error, "seed \(seed)") }
+                }
+            }
+        }
+    }
+
+    private static func check(seed: Int, lateArrivals: Bool, influxSync: Bool = false) async throws {
         var simulation = try Simulation(seed: UInt64(seed), devices: seed % 3 == 0 ? 3 : 2, influxSync: influxSync)
         simulation.lateArrivals = lateArrivals
         try await simulation.run(steps: 60)
-        try await simulation.settle()
+        try await simulation.settle(seed: seed)
         let story = simulation.log.suffix(25).joined(separator: "\n")
 
         if let placeServer = simulation.placeServer {

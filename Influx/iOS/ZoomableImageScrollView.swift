@@ -1,75 +1,7 @@
 // Full-screen pinch-to-zoom image view for iOS. Backed by UIScrollView so
 // pinching, panning with inertia, rubber-banding and double-tap zoom behave
-// natively without SwiftUI gesture fights.
-import SwiftUI
+// natively without SwiftUI gesture fights. Its pages are in PicturePages.
 import UIKit
-import InfluxKit
-
-/// Loads a full-resolution decoded image through `MediaImages` and displays it
-/// in a zoomable scroll view.
-struct ZoomableImageView: View {
-    let media: Item.Media
-    var close: () -> Void
-    @State private var image: CGImage?
-
-    init(media: Item.Media, close: @escaping () -> Void) {
-        self.media = media
-        self.close = close
-        _image = State(initialValue: Self.request(for: media).flatMap { MediaImages.shared.image(for: $0) })
-    }
-
-    private var aspect: CGFloat {
-        if let image, image.height > 0 {
-            return CGFloat(image.width) / CGFloat(image.height)
-        }
-        return CGFloat(media.aspect)
-    }
-
-    var body: some View {
-        ZoomableImageRepresentable(
-            image: image,
-            aspect: aspect,
-            accessibilityLabel: media.altText ?? (media.kind == .image ? "Image" : "Video"),
-            onClose: close
-        )
-        .task(id: media.url) {
-            guard let request = Self.request(for: media) else { return }
-            if let cached = MediaImages.shared.image(for: request) {
-                image = cached
-                return
-            }
-            image = nil
-            if let loaded = await MediaImages.shared.load(request) {
-                image = loaded
-            }
-        }
-    }
-
-    /// Decoded at the image's own size (within the decode budget), so text in
-    /// a screenshot stays sharp at full screen and when zoomed in.
-    static func request(for media: Item.Media) -> MediaRequest? {
-        guard let url = media.kind == .image ? media.url : media.previewURL else { return nil }
-        let pixels = MediaGrid.largestDecode(pixelWidth: media.width, pixelHeight: media.height)
-        return MediaRequest(url: url, pixels: pixels)
-    }
-}
-
-private struct ZoomableImageRepresentable: UIViewRepresentable {
-    let image: CGImage?
-    let aspect: CGFloat
-    let accessibilityLabel: String
-    let onClose: () -> Void
-
-    func makeUIView(context: Context) -> ZoomableImageScrollView {
-        let view = ZoomableImageScrollView()
-        view.configure(image: image, aspect: aspect, accessibilityLabel: accessibilityLabel, onClose: onClose)
-        return view
-    }
-
-    func updateUIView(_ view: ZoomableImageScrollView, context: Context) {
-        view.configure(image: image, aspect: aspect, accessibilityLabel: accessibilityLabel, onClose: onClose)
-    }
-}
 
 /// A `UIScrollView` that fits one image to its bounds at 1x and supports
 /// pinch-to-zoom, panning, double-tap zoom and single-tap dismissal when
@@ -208,6 +140,11 @@ final class ZoomableImageScrollView: UIScrollView, UIScrollViewDelegate {
 
     @objc private func handleDoubleTap(_ tap: UITapGestureRecognizer) {
         toggleDoubleTapZoom(at: tap.location(in: imageView), animated: true)
+    }
+
+    /// Shows the whole image again.
+    func zoomOut() {
+        setZoomScale(minimumZoomScale, animated: false)
     }
 
     func toggleDoubleTapZoom(at pointInImageView: CGPoint, animated: Bool) {

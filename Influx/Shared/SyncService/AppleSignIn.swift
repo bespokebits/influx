@@ -132,7 +132,7 @@ enum AppleSignInSheet {
 /// The system's Sign in with Apple button, made by the InfluxWebSignIn
 /// framework so AuthenticationServices stays out of launch. The framework
 /// loads a thousand system libraries with it (1.45 s of a simulator launch
-/// when it was linked), which would stall the Sources screen, so it is
+/// when it was linked), which would stall the Settings screen, so it is
 /// loaded off the main thread the first time the button is shown; until
 /// then a plain shape of the button's size holds its place. Black on a light
 /// screen, white on a dark one, 188 by 36 points, as round as the app's

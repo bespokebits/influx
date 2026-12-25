@@ -223,14 +223,14 @@ public actor SammyMediaGrants {
         }
     }
 
-    /// A grant being asked for, and how many callers wait for it; later
-    /// callers for the same attachment join it.
     /// An ask: for one grant, by one kind of caller.
     private struct AskKey: Hashable {
         var key: Key
         var kind: Kind
     }
 
+    /// A grant being asked for, and how many callers wait for it; later
+    /// callers for the same attachment join it.
     private struct Asking {
         var id: Int
         var task: Task<Grant, any Error>
@@ -287,10 +287,17 @@ public actor SammyMediaGrants {
     /// caller for one joins it rather than asking again.
     private var inFlight: [Key: Task<[String: SammyDirectAnswer]?, Never>] = [:]
     private var nextWaiter = 0
-    /// Until when the server is taken not to offer direct sources.
-    private var sourcesUnsupportedUntil: Date?
+    /// Until when the server is taken not to offer direct sources for a
+    /// feed. Kept by feed and thread: the server refuses one that is gone
+    /// with the same 404 as a route it doesn't have.
+    private var sourcesUnsupportedUntil: [BatchKey: Date] = [:]
     /// Media whose direct load failed: read through grants from now on.
     private var directFailed: Set<DirectKey> = []
+    /// How often in a row a source gave no answer while the grant's bytes
+    /// did arrive, so the network was there.
+    private var directUnanswered: [DirectKey: Int] = [:]
+    /// How many of those make a direct load a failed one.
+    private static let unansweredLimit = 2
     /// Videos read from a direct URL: every later range of the same
     /// playback reads the same file.
     private var playing: [Key: URL] = [:]
@@ -325,14 +332,18 @@ public actor SammyMediaGrants {
         guard reference.accountID == accountID else { throw ConnectorError.notFound }
         let started = ContinuousClock.now
         let answer = await withDeadline(timeout) { () async -> Result<(Data, SammyMediaTally.Path), ConnectorError>? in
+            var unanswered = false
             switch await self.directImage(reference, pixels: pixels, limit: limit, kind: kind) {
             case .loaded(let data): return .success((data, .direct))
             case .gone: return .failure(.notFound)
             case .cancelled: return .failure(.offline)
+            case .unanswered: unanswered = true
             case .unavailable: break
             }
             do {
-                return .success((try await self.read(reference, range: nil, limit: limit, kind: kind).data, .grant))
+                let data = try await self.read(reference, range: nil, limit: limit, kind: kind).data
+                if unanswered { await self.sourceDidNotAnswer(reference) }
+                return .success((data, .grant))
             } catch let error as ConnectorError {
                 return .failure(error)
             } catch {
@@ -395,6 +406,9 @@ public actor SammyMediaGrants {
         /// The caller stopped waiting (its row scrolled away): not the
         /// source's failure, so nothing falls back and nothing is counted.
         case cancelled
+        /// The source gave no answer, which may be this device's network:
+        /// read it through the grant, and try the source again next time.
+        case unanswered
         /// Read it through the grant.
         case unavailable
     }
@@ -417,17 +431,29 @@ public actor SammyMediaGrants {
         case .grant: return .unavailable
         case .direct(let source):
             guard let image = source.image(forPixels: pixels ?? .max, preview: reference.preview) else { return .unavailable }
-            let response = await direct.response(image.url, headers: ["Accept": "image/*"], upTo: limit, timeout: Self.directTimeout)
-            if let (data, http) = response, http.statusCode == 200, Self.isType(http, "image/"),
+            let page = await direct.page(image.url, headers: ["Accept": "image/*"], upTo: limit, timeout: Self.directTimeout)
+            if case .answered(let data, let http) = page, http.statusCode == 200, Self.isType(http, "image/"),
                let checked = try? Self.checked(data, http, range: nil, limit: limit) {
+                directUnanswered[failure] = nil
                 tally.record(.direct, kind)
                 return .loaded(checked.data)
             }
             if Task.isCancelled { return .cancelled }
-            directFailed.insert(failure)
             tally.record(.fallback, kind)
+            if case .unanswered = page { return .unanswered }
+            directFailed.insert(failure)
             return .unavailable
         }
+    }
+
+    /// The source of `reference` gave no answer, and its grant then did: the
+    /// source's failure, not the network's, once it happens again.
+    private func sourceDidNotAnswer(_ reference: SammyMediaReference) {
+        let failure = DirectKey(key: Key(reference), preview: reference.preview)
+        directUnanswered[failure, default: 0] += 1
+        guard directUnanswered[failure, default: 0] >= Self.unansweredLimit else { return }
+        directUnanswered[failure] = nil
+        directFailed.insert(failure)
     }
 
     private func directVideo(_ reference: SammyMediaReference, range: ClosedRange<Int>?, limit: Int, timeout: Duration,
@@ -455,6 +481,9 @@ public actor SammyMediaGrants {
                 return .loaded(response)
             }
             if Task.isCancelled { return .cancelled }
+            // Unlike an image, at once even when it gave no answer: the
+            // grant's file may be another, so the rest of this playback
+            // can't go back to the source.
             directFailed.insert(failure)
             tally.record(.fallback, kind)
             return .unavailable
@@ -483,10 +512,13 @@ public actor SammyMediaGrants {
     private func answer(for key: Key) async -> SammyDirectAnswer? {
         guard directSources else { return nil }
         let current = now()
-        if let until = sourcesUnsupportedUntil, current < until { return nil }
+        let batchKey = BatchKey(feedID: key.feedID, thread: key.thread)
+        // A thread's media goes by its feed's refusal too.
+        for refused in [batchKey, BatchKey(feedID: key.feedID)] {
+            if let until = sourcesUnsupportedUntil[refused], current < until { return nil }
+        }
         if let kept = answers[key], current < kept.until.addingTimeInterval(-Self.renewalMargin) { return kept.answer }
         if let asked = inFlight[key] { return await asked.value?[key.mediaID] }
-        let batchKey = BatchKey(feedID: key.feedID, thread: key.thread)
         nextWaiter += 1
         let waiter = nextWaiter
         return await withTaskCancellationHandler {
@@ -580,7 +612,7 @@ public actor SammyMediaGrants {
             return nil
         case 400, 403, 404, 405, 501:
             // A server without the route refuses it: read as before.
-            sourcesUnsupportedUntil = now().addingTimeInterval(Self.unsupportedWait)
+            sourcesUnsupportedUntil[batchKey] = now().addingTimeInterval(Self.unsupportedWait)
             return nil
         default:
             return nil
@@ -603,12 +635,6 @@ public actor SammyMediaGrants {
             }
             answers[key] = KeptAnswer(answer: answer, until: until)
         }
-    }
-
-    /// The grant for `reference`'s attachment: the one kept, while it has
-    /// more than `renewalMargin` left, else a new one.
-    func grant(for reference: SammyMediaReference, kind: Kind = .attachment) async throws -> Grant {
-        try await grant(Key(reference), kind: kind)
     }
 
     // MARK: Reading

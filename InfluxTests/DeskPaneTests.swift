@@ -22,9 +22,10 @@ import Testing
         controller.showDesk(spine: spine, openRowKey: nil)
         controller.view.layoutSubtreeIfNeeded()
         var rows: [TimelineRow] = []
-        for _ in 0..<100 where rows.count < 40 {
+        // Copies of a post merge. Forty sample items can make fewer rows.
+        try await SyncServiceTests.eventually {
             rows = try await app.store.rows()
-            try await Task.sleep(for: .milliseconds(50))
+            return rows.contains { $0.url != nil }
         }
         let row = try #require(rows.last { $0.url != nil })
         return (controller, window, desk, row)
@@ -127,12 +128,7 @@ import Testing
                               styleMask: [.titled, .resizable], backing: .buffered, defer: true)
         window.contentView = hosting
         func pane() -> NSView? {
-            var views: [NSView] = [hosting]
-            while let view = views.popLast() {
-                if view is NSHostingView<ReadingPaneContent> { return view }
-                views.append(contentsOf: view.subviews)
-            }
-            return nil
+            find(NSHostingView<ReadingPaneContent>.self, in: hosting)
         }
         func resize(_ width: Double) async throws {
             window.setContentSize(NSSize(width: width, height: 800))
@@ -191,25 +187,38 @@ import Testing
         window.setContentSize(NSSize(width: 640, height: 700))
         window.orderFront(nil)
         defer { window.close() }
-        func settle() async throws {
-            try await Task.sleep(for: .milliseconds(700))
-            window.contentView?.layoutSubtreeIfNeeded()
+        func settle(until ready: () -> Bool) async throws {
+            for _ in 0..<100 {
+                window.contentView?.layoutSubtreeIfNeeded()
+                if ready() { return }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            try #require(ready(), "the window did not reach the expected layout")
         }
         var rows: [TimelineRow] = []
-        for _ in 0..<100 where rows.count < 40 {
+        try await SyncServiceTests.eventually {
             rows = try await app.store.rows()
-            try await Task.sleep(for: .milliseconds(50))
+            return rows.contains { $0.url != nil }
         }
-        try await settle()
+        let content = try #require(window.contentView)
+        try await settle {
+            self.find(TimelineScrollView.self, in: content)?.documentView != nil
+        }
         let row = try #require(rows.last { $0.url != nil })
         let page = try article(row)
         let browsing = window.frame.width
         desk.window = window
         desk.show(page, rowKey: row.mergeKey)
-        try await settle()
+        var lastWidth: CGFloat?
+        try await settle {
+            guard desk.arrangement == .desk,
+                  let pane = self.find(NSHostingView<ReadingPaneContent>.self, in: content),
+                  pane.frame.width > 0 else { return false }
+            defer { lastWidth = pane.frame.width }
+            return lastWidth == pane.frame.width
+        }
         #expect(desk.arrangement == .desk)
 
-        let content = try #require(window.contentView)
         let feed = try #require(find(TimelineScrollView.self, in: content))
         let layout = try #require((feed.documentView as? NSCollectionView)?.collectionViewLayout as? PrecomputedLayout)
         func rowWidth() -> CGFloat? { layout.model.map { $0.frame(ofRow: 0).width } }
@@ -221,17 +230,21 @@ import Testing
 
         let open = window.frame
         let columns = (feed: feed.frame.width, pane: pane.frame.width)
-        let rowBefore = rowWidth()
+        try await settle { rowWidth() == feed.contentSize.width }
+        let rowBefore = try #require(rowWidth())
         handle.mouseDown(with: try mouse(.leftMouseDown, x: 700, in: window))
         handle.mouseDragged(with: try mouse(.leftMouseDragged, x: 650, in: window))
         handle.mouseDragged(with: try mouse(.leftMouseDragged, x: 600, in: window))
-        try await settle()
+        try await settle { pane.frame.width == columns.pane + 100 && feed.frame.width == columns.feed - 100 }
+        // Give an accidental, asynchronous row relayout time to arrive
+        // while the mouse is still down.
+        try await Task.sleep(for: .milliseconds(500))
         #expect(desk.dividerMoves)
         #expect(pane.frame.width == columns.pane + 100)
         #expect(feed.frame.width == columns.feed - 100)
         #expect(rowWidth() == rowBefore, "rows wait for the divider to stop")
         handle.mouseUp(with: try mouse(.leftMouseUp, x: 600, in: window))
-        try await settle()
+        try await settle { !desk.dividerMoves && rowWidth() == feed.contentSize.width }
         #expect(!desk.dividerMoves)
         #expect(rowWidth() == feed.contentSize.width)
         #expect(window.frame == open)
@@ -243,19 +256,24 @@ import Testing
             handle.mouseDown(with: try mouse(.leftMouseDown, x: 600, in: window))
             handle.mouseDragged(with: try mouse(.leftMouseDragged, x: x, in: window))
             handle.mouseUp(with: try mouse(.leftMouseUp, x: x, in: window))
-            try await settle()
+            try await settle { pane.frame.width == expected }
             #expect(pane.frame.width == expected)
         }
 
         // Closing gives back the browsing width, rows included, and the
         // next page opens as wide as this one was left.
         desk.close()
-        try await settle()
+        try await settle {
+            window.frame.width == browsing && feed.frame.width == columns.feed && rowWidth() == feed.contentSize.width
+        }
         #expect(window.frame.width == browsing)
         #expect(rowWidth() == feed.contentSize.width)
         #expect(feed.frame.width == columns.feed)
         desk.show(page, rowKey: row.mergeKey)
-        try await settle()
+        try await settle {
+            window.frame.width == browsing + narrowest
+                && self.find(NSHostingView<ReadingPaneContent>.self, in: content)?.frame.width == narrowest
+        }
         let again = try #require(find(NSHostingView<ReadingPaneContent>.self, in: content))
         #expect(again.frame.width == narrowest)
         #expect(window.frame.width == browsing + narrowest)
@@ -276,11 +294,11 @@ import Testing
         // Without its window the Desk can't make room, as in full screen.
         desk.window = nil
         desk.show(try article(row), rowKey: row.mergeKey)
-        func settle() async throws {
-            try await Task.sleep(for: .milliseconds(500))
+        try await SyncServiceTests.eventually {
             hosting.layoutSubtreeIfNeeded()
+            return self.find(NSHostingView<ReadingPaneContent>.self, in: hosting)?.frame.width == 640
+                && self.find(DividerHandleView.self, in: hosting) != nil
         }
-        try await settle()
         #expect(desk.arrangement == .folded)
         let pane = try #require(find(NSHostingView<ReadingPaneContent>.self, in: hosting))
         let handle = try #require(find(DividerHandleView.self, in: hosting))
@@ -288,7 +306,10 @@ import Testing
         handle.mouseDown(with: try mouse(.leftMouseDown, x: 460, in: window))
         handle.mouseDragged(with: try mouse(.leftMouseDragged, x: 260, in: window))
         handle.mouseUp(with: try mouse(.leftMouseUp, x: 260, in: window))
-        try await settle()
+        try await SyncServiceTests.eventually {
+            hosting.layoutSubtreeIfNeeded()
+            return pane.frame.width == 840
+        }
         #expect(pane.frame.width == 840)
         #expect(desk.overlayWidth == 840)
         #expect(desk.paneWidth == nil, "the width beside the timeline is its own")

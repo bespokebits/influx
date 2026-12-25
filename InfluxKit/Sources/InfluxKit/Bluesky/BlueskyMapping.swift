@@ -174,7 +174,6 @@ enum BlueskyMapping {
         return created
     }
 
-    /// The bsky.app address of a post, for opening and sharing.
     /// Where the post opens on the web: for a copy Bridgy Fed made of a
     /// fediverse post, the original on its own server, which is also the
     /// address the store joins the two copies on (ADR 0014); else bsky.app.

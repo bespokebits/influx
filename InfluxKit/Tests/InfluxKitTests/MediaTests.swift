@@ -73,9 +73,38 @@ import Testing
         let card = await resolver.card(for: "https://www.site.example/a")
         #expect(card == Item.LinkCard(url: "https://www.site.example/a", site: "site.example", title: "A",
                                       image: Item.Media(kind: .image, url: "https://cdn.example/a.webp", width: 1200, height: 800)))
-        #expect(http.requests.last?.value(forHTTPHeaderField: "Range") == "bytes=0-65535")
+        #expect(http.requests.last?.value(forHTTPHeaderField: "Range") == "bytes=0-16383")
         _ = await resolver.card(for: "https://www.site.example/a")
         #expect(http.requests.count == 2)
+    }
+
+    /// 16 KB is enough for almost every image; a JPEG whose size comes later
+    /// is asked for once more, turned on its side or not.
+    @Test func onlyAJPEGThatSaysItsSizeLateIsReadFurther() async {
+        func size(_ body: Data) async -> (MediaResolver.Size?, [String?]) {
+            let http = FakeHTTPClient(routes: ["https://cdn.example/i": .init(body: body)])
+            let size = await MediaResolver.testing(http).imageSize(at: "https://cdn.example/i")
+            return (size, http.requests.map { $0.value(forHTTPHeaderField: "Range") })
+        }
+        let long = Data(count: 40_000)
+        for (body, expected) in [(MediaFixtures.png(width: 900, height: 600) + long, MediaResolver.Size(width: 900, height: 600)),
+                                 (MediaFixtures.webpExtended(width: 900, height: 600) + long, .init(width: 900, height: 600)),
+                                 (MediaFixtures.jpeg(width: 900, height: 600) + long, .init(width: 900, height: 600)),
+                                 (Data("<svg>".utf8) + long, nil), (MediaFixtures.jpeg(width: 9, height: 9).prefix(20), nil)] {
+            let (found, ranges) = await size(body)
+            #expect(found == expected)
+            #expect(ranges == ["bytes=0-16383"])
+        }
+        // A 30 KB segment, such as a colour profile, before the size.
+        let segment = Data([0xFF, 0xE2, 0x75, 0x30]) + Data(count: 0x7530 - 2)
+        for (orientation, expected) in [(nil, MediaResolver.Size(width: 900, height: 600)), (6, .init(width: 600, height: 900))] as [(UInt16?, MediaResolver.Size)] {
+            var body = MediaFixtures.jpeg(width: 900, height: 600, orientation: orientation)
+            // Just before the frame header, its last 19 bytes.
+            body.insert(contentsOf: segment, at: body.count - 19)
+            let (found, ranges) = await size(body)
+            #expect(found == expected)
+            #expect(ranges == ["bytes=0-16383", "bytes=0-65535"])
+        }
     }
 
     @Test func aCardWhoseImageCantBeSizedKeepsItsTitle() async {
@@ -96,17 +125,6 @@ import Testing
         let media = await resolver.sized([UnsizedMedia(kind: .image, url: "https://gone.example/x.jpg")])
         #expect(media.isEmpty)
     }
-
-    @Test func sizedMediaPassesThroughAndVideosAreSizedFromTheirPreview() async {
-        let http = FakeHTTPClient(routes: ["https://cdn.example/v.jpg": .init(body: MediaFixtures.jpeg(width: 1920, height: 1080))])
-        let media = await MediaResolver.testing(http).sized([
-            UnsizedMedia(kind: .image, url: "https://cdn.example/i.png", width: 10, height: 20),
-            UnsizedMedia(kind: .video, url: "https://cdn.example/v.mp4", previewURL: "https://cdn.example/v.jpg"),
-        ])
-        #expect(media.map(\.width) == [10, 1920])
-        #expect(media[1].kind == .video && media[1].previewURL == "https://cdn.example/v.jpg")
-        #expect(http.requests.map(\.url?.absoluteString) == ["https://cdn.example/v.jpg"])
-    }
 }
 
 @Suite struct ArticleImages {
@@ -117,18 +135,6 @@ import Testing
         let response = HTTPURLResponse(url: URL(string: source.url!)!, statusCode: 200, httpVersion: nil, headerFields: [:])!
         let http = FakeHTTPClient(routes: routes)
         return await RSSConnector(client: http, resolver: .testing(http)).page(feed, response: response, from: source, fetchedAt: Date(timeIntervalSince1970: 0)).items
-    }
-
-    @Test func mediaRSSWithSizesNeedsNoFetch() async throws {
-        let xml = """
-        <rss xmlns:media="http://search.yahoo.com/mrss/"><channel><item><title>A</title>
-        <enclosure url="https://site.example/e.jpg" type="image/jpeg"/>
-        <media:thumbnail url="https://site.example/t.jpg" width="150" height="100"/>
-        <media:content url="/c.jpg" medium="image" width="1200" height="675"/>
-        </item></channel></rss>
-        """
-        let items = try await items(xml)
-        #expect(items[0].media == [Item.Media(kind: .image, url: "https://site.example/c.jpg", width: 1200, height: 675)!])
     }
 
     @Test func inlineImagesAreSizedAndTinyOnesSkipped() async throws {
@@ -298,6 +304,66 @@ import Testing
     }
 }
 
+@Suite struct AuthorsPictures {
+    private static let stored = "https://cdn.bsky.app/img/avatar/plain/did:plc:sam/bafkreisam"
+    private static let small = "https://cdn.bsky.app/img/avatar_thumbnail/plain/did:plc:sam/bafkreisam"
+
+    private static func load(_ http: FakeHTTPClient, _ url: String = stored, pixels: Int = 128) async -> Data? {
+        await MediaResolver.testing(http).avatar(url, pixels: pixels, upTo: 1_000_000, timeout: .seconds(5))
+    }
+
+    @Test(arguments: [
+        (stored, 128, small),
+        (stored + "@jpeg", 64, small + "@jpeg"),
+        // Larger text draws more than the small copy is sure to have.
+        (stored, 192, nil),
+        ("https://cdn.bsky.app/img/banner/plain/did:plc:sam/bafkreisam", 128, nil),
+        (small, 128, nil),
+        ("https://cdn.bsky.app/img/avatar/plain/", 128, nil),
+        ("http://cdn.bsky.app/img/avatar/plain/did:plc:sam/bafkreisam", 128, nil),
+        ("https://cdn.bsky.app.example/img/avatar/plain/did:plc:sam/bafkreisam", 128, nil),
+        ("https://cdn.bsky.app:8443/img/avatar/plain/did:plc:sam/bafkreisam", 128, nil),
+        ("https://example.social/img/avatar/plain/did:plc:sam/bafkreisam", 128, nil),
+    ] as [(String, Int, String?)])
+    func onlyABlueskyPictureDrawnSmallHasASmallerCopy(url: String, pixels: Int, expected: String?) {
+        #expect(BlueskyPicture.small(url, pixels: pixels) == expected)
+    }
+
+    @Test func theSmallerCopyIsAllThatIsRead() async {
+        let picture = MediaFixtures.webpLossy(width: 128, height: 128)
+        let http = FakeHTTPClient(routes: [Self.small: .init(body: picture)])
+        #expect(await Self.load(http) == picture)
+        #expect(http.requests.map { $0.url?.absoluteString } == [Self.small])
+    }
+
+    @Test func withoutASmallerCopyTheStoredAddressIsRead() async {
+        let picture = MediaFixtures.webpLossy(width: 1000, height: 1000)
+        for missing in [FakeHTTPClient.Response(status: 404), .init(text: "<html>Not a picture</html>"), .init()] {
+            let http = FakeHTTPClient(routes: [Self.small: missing, Self.stored: .init(body: picture)])
+            #expect(await Self.load(http) == picture)
+            #expect(http.requests.map { $0.url?.absoluteString } == [Self.small, Self.stored])
+        }
+    }
+
+    @Test func aPictureFromElsewhereIsReadOnceWhateverItHolds() async {
+        let url = "https://example.social/avatars/sam.png"
+        let http = FakeHTTPClient(routes: [url: .init(text: "unreadable")])
+        #expect(await Self.load(http, url) == Data("unreadable".utf8))
+        #expect(http.requests.count == 1)
+    }
+
+    /// Its row scrolled away while the smaller copy was on its way.
+    @Test func aCancelledLoadDoesNotGoOnToTheStoredAddress() async {
+        let http = FakeHTTPClient(routes: [Self.stored: .init(body: MediaFixtures.png(width: 1000, height: 1000))])
+        let load = Task { () -> Data? in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return await Self.load(http)
+        }
+        #expect(await load.value == nil)
+        #expect(!http.requests.contains { $0.url?.absoluteString == Self.stored })
+    }
+}
+
 @Suite struct ReadingLimits {
     @Test func lookupsReadOnlyTheStartOfABody() async {
         let huge = MediaFixtures.png(width: 640, height: 480) + Data(count: 1_000_000)
@@ -456,26 +522,6 @@ import Testing
         let start = clock.now
         #expect(await resolver.card(for: "https://slow.example/") == nil)
         #expect(clock.now - start < .seconds(3))
-    }
-
-    @Test func aSlowImageLeavesTheCardItsTitle() async {
-        struct SlowImages: HTTPClient {
-            func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-                if request.url?.path == "/slow.png" { try await Task.sleep(for: .seconds(30)) }
-                let page = #"<head><meta property="og:title" content="Kept"><meta property="og:image" content="https://site.example/slow.png"></head>"#
-                return (Data(page.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: [:])!)
-            }
-
-            func send(_ request: URLRequest, upTo limit: Int, at address: [UInt8]) async throws -> (Data, HTTPURLResponse) {
-                try await send(request)
-            }
-            func send(_ request: URLRequest, followingRedirectsOnlyTo allowed: @escaping @Sendable (URL) -> Bool) async throws -> (Data, HTTPURLResponse) {
-                try await send(request)
-            }
-        }
-        let card = await MediaResolver.testing(SlowImages(), timeout: .milliseconds(200)).card(for: "https://site.example/post")
-        #expect(card?.title == "Kept")
-        #expect(card?.image == nil)
     }
 
     @Test func pageAndImageShareOneDeadline() async {

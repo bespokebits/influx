@@ -82,6 +82,19 @@ private func message(_ event: String, payload: String) throws -> String {
         var instanceStatus = 200
         var streaming: String? = "wss://streaming.example.social"
         var homeRequests: [URLRequest] = []
+        /// When set, the whole home timeline by ID, oldest first, paged as
+        /// Mastodon does: `min_id` gets the 40 straight after it. `status`
+        /// makes each status's JSON, and a page after `failsFrom` requests
+        /// fails.
+        var timeline: [Int] = []
+        var status: @Sendable (Int) -> String = { _ in "{}" }
+        var failsFrom = Int.max
+
+        private func page(_ query: [URLQueryItem]) -> [String] {
+            let after = query.first { $0.name == "min_id" }?.value.flatMap { Int($0) }
+            let page = after.map { after in Array(timeline.filter { $0 > after }.prefix(40)) } ?? Array(timeline.suffix(40))
+            return page.reversed().map(status)
+        }
 
         lazy var http = FakeHTTPClient { [unowned self] request in
             lock.withLock {
@@ -91,6 +104,8 @@ private func message(_ event: String, payload: String) throws -> String {
                 case "/api/v1/timelines/home":
                     homeRequests.append(request)
                     let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+                    if homeRequests.count > failsFrom { return .init(status: 500) }
+                    if !timeline.isEmpty { return .init(text: "[" + page(query).joined(separator: ",") + "]") }
                     let page = query.contains { $0.name == "min_id" } ? newer : firstPage
                     return .init(text: "[" + page.joined(separator: ",") + "]")
                 default:
@@ -198,6 +213,129 @@ private func message(_ event: String, payload: String) throws -> String {
         _ = await running.value
     }
 
+    /// The reader has 10 posts and comes back after `missed` more. IDs are
+    /// 1001 on, a minute apart.
+    private func away(missing missed: Int) async throws -> (rig: Rig, last: Int) {
+        let rig = try Rig()
+        let template = try statusJSON()[4]
+        rig.server.status = { id in Self.status(id, from: template) }
+        rig.server.timeline = Array(1001...1010)
+        try await rig.store.save(sources: [home])
+        _ = try await Refresher(store: rig.store).refresh(home, with: rig.connector, now: fetchedAt)
+        #expect(try await rig.store.rows().count == 10)
+        rig.server.lock.withLock {
+            rig.server.homeRequests = []
+            rig.server.timeline = Array(1001...(1010 + missed))
+        }
+        return (rig, 1010 + missed)
+    }
+
+    private static func status(_ id: Int, from template: String) -> String {
+        var json = try! JSONSerialization.jsonObject(with: Data(template.utf8)) as! [String: Any]
+        json["id"] = String(id)
+        json["uri"] = "https://example.social/users/ana/statuses/\(id)"
+        json["url"] = "https://example.social/@ana/\(id)"
+        json["created_at"] = fetchedAt.addingTimeInterval(TimeInterval(id - 3000) * 60).ISO8601Format()
+        json["card"] = nil
+        return String(decoding: try! JSONSerialization.data(withJSONObject: json), as: UTF8.self)
+    }
+
+    /// The stream takes over only once everything before it is stored: the
+    /// first streamed post moves the cursor to itself, and nothing asks for
+    /// what is behind the cursor again.
+    @Test func everythingMissedIsReadBeforeTheStreamTakesOver() async throws {
+        let (rig, last) = try await away(missing: 120)
+        let stream = rig.stream()
+        let running = Task { await stream.run() }
+        let connection = try await rig.transport.connection(0)
+        connection.yield(.opened)
+        try await until { rig.log.all == ["gap", "live"] }
+        #expect(try await rig.store.rows().count == 130)
+        // Three full pages and the empty one that ends them.
+        #expect(rig.server.lock.withLock { rig.server.homeRequests.count } == 4)
+
+        let next = last + 1
+        rig.server.lock.withLock { rig.server.timeline.append(next) }
+        connection.yield(.message(try message("update", payload: rig.server.status(next))))
+        try await until { try await rig.store.rows().count == 131 }
+        #expect(try await rig.store.fetchState(sourceID: home.id)?.newerCursor == Cursor(rawValue: String(next)))
+        #expect(try await rig.store.remoteIDs(sourceID: home.id) == Set((1001...next).map(String.init)))
+        running.cancel()
+        _ = await running.value
+    }
+
+    /// Past the most pages one refresh reads, the cursor stays behind the
+    /// stream, and the next poll goes on from it.
+    @Test func moreThanOneRefreshReadsIsLeftToTheNextPoll() async throws {
+        let (rig, last) = try await away(missing: 40 * Refresher.maxNewerPages + 30)
+        let stream = rig.stream()
+        let running = Task { await stream.run() }
+        let connection = try await rig.transport.connection(0)
+        connection.yield(.opened)
+        // 800 posts to read, on a machine that may be busy.
+        try await until(within: .seconds(30)) { rig.log.all == ["gap", "live"] }
+        let cursor = try await rig.store.fetchState(sourceID: home.id)?.newerCursor
+        #expect(cursor == Cursor(rawValue: String(last - 30)))
+        let next = last + 1
+        rig.server.lock.withLock { rig.server.timeline.append(next) }
+        connection.yield(.message(try message("update", payload: rig.server.status(next))))
+        try await until { try await rig.store.remoteIDs(sourceID: home.id).contains(String(next)) }
+        #expect(try await rig.store.fetchState(sourceID: home.id)?.newerCursor == cursor)
+        #expect(try await Refresher(store: rig.store).refresh(home, with: rig.connector, now: fetchedAt) == .fetched(newItems: 30))
+        #expect(try await rig.store.remoteIDs(sourceID: home.id) == Set((1001...next).map(String.init)))
+        running.cancel()
+        _ = await running.value
+    }
+
+    /// A pass goes on to the next account once a source has had its time,
+    /// and the source is due again at once.
+    @Test func aLongCatchUpLetsTheOthersHaveTheirTurn() async throws {
+        let (rig, last) = try await away(missing: 100)
+        let refresher = Refresher(store: rig.store)
+        let first = try await refresher.refresh(home, with: rig.connector, now: fetchedAt, catchUpLimit: .zero)
+        #expect(first == .partly(newItems: 40))
+        #expect(rig.server.lock.withLock { rig.server.homeRequests.count } == 1)
+        var schedule = RefreshSchedule(jitter: { 1 })
+        schedule.finish(home.id, first, at: fetchedAt)
+        #expect(schedule.isDue(home.id, interval: RefreshCadence.slow, at: fetchedAt))
+        let rest = try await refresher.refresh(home, with: rig.connector, now: fetchedAt)
+        #expect(rest == .fetched(newItems: 60))
+        schedule.finish(home.id, rest, at: fetchedAt)
+        #expect(!schedule.isDue(home.id, interval: RefreshCadence.slow, at: fetchedAt))
+        #expect(try await rig.store.remoteIDs(sourceID: home.id) == Set((1001...last).map(String.init)))
+    }
+
+    /// Pages read before one that fails are kept, with their cursor.
+    @Test func aCatchUpThatFailsKeepsWhatItRead() async throws {
+        let (rig, last) = try await away(missing: 100)
+        rig.server.lock.withLock { rig.server.failsFrom = 2 }
+        guard case .failed = try await Refresher(store: rig.store).refresh(home, with: rig.connector, now: fetchedAt) else {
+            Issue.record("not failed")
+            return
+        }
+        #expect(try await rig.store.rows().count == 90)
+        #expect(try await rig.store.fetchState(sourceID: home.id)?.newerCursor == Cursor(rawValue: String(last - 20)))
+        rig.server.lock.withLock { rig.server.failsFrom = .max }
+        #expect(try await Refresher(store: rig.store).refresh(home, with: rig.connector, now: fetchedAt) == .fetched(newItems: 20))
+    }
+
+    /// A quiet timeline costs one request, and an instance that ignores
+    /// `min_id` isn't asked for ever.
+    @Test func aShortOrRepeatedPageEndsTheCatchUp() async throws {
+        let (rig, _) = try await away(missing: 5)
+        #expect(try await Refresher(store: rig.store).refresh(home, with: rig.connector, now: fetchedAt) == .fetched(newItems: 5))
+        #expect(rig.server.lock.withLock { rig.server.homeRequests.count } == 1)
+
+        let other = try await away(missing: 0).rig
+        let page = (0..<40).map { Self.status(1011 + $0, from: other.server.status(1010)) }
+        other.server.lock.withLock {
+            other.server.timeline = []
+            other.server.newer = page.reversed()
+        }
+        #expect(try await Refresher(store: other.store).refresh(home, with: other.connector, now: fetchedAt) == .fetched(newItems: 40))
+        #expect(other.server.lock.withLock { other.server.homeRequests.count } == 2)
+    }
+
     @Test func postsLeftToThePollKeepTheCursorBehindThem() async throws {
         let rig = try Rig()
         let statuses = try statusJSON()
@@ -293,9 +431,10 @@ private func message(_ event: String, payload: String) throws -> String {
     }
 }
 
-/// Polls `condition` until it holds, for at most two seconds.
-private func until(_ condition: () async throws -> Bool) async throws {
-    for _ in 0..<400 {
+/// Polls `condition` until it holds, for at most `limit`.
+private func until(within limit: Duration = .seconds(10), _ condition: () async throws -> Bool) async throws {
+    let deadline = ContinuousClock.now + limit
+    while ContinuousClock.now < deadline {
         if try await condition() { return }
         try await Task.sleep(for: .milliseconds(5))
     }

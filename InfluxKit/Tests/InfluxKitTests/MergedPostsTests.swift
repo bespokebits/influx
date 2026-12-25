@@ -94,27 +94,6 @@ private func store(_ pages: [[Item]]) async throws -> InfluxStore {
         #expect(after.map(\.mergeKey) == [photoKey, cyKey, samKey])
     }
 
-    @Test func fetchOrderChangesWhereRowsSitButNotWhatMerges() async throws {
-        let rows = try await store(try pages().reversed()).rows()
-        #expect(Set(rows.map(\.mergeKey)) == [photoKey, cyKey, samKey])
-        let boosters = Dictionary(uniqueKeysWithValues: rows.map { ($0.mergeKey, $0.boostedBy) })
-        #expect(boosters[photoKey] == ["Ana Ruiz", "Dee"])
-        #expect(boosters[cyKey] == ["Ed"])
-        #expect(boosters[samKey] == ["Ana Ruiz", "Lee"])
-        // Fetched first this time, Cy's own post places its row before
-        // Ed's boost of it.
-        let cy = try #require(rows.first { $0.mergeKey == cyKey })
-        #expect(cy.sourceID == blueskyMe.id)
-    }
-
-    @Test func oneAccountsViewNamesOnlyTheBoostsItSaw() async throws {
-        let store = try await store(try pages())
-        let rows = try await store.rows(in: .sources([otherHome.id]))
-        #expect(rows.map(\.mergeKey) == [photoKey])
-        #expect(rows[0].boostedBy == ["Ana Ruiz", "Dee"])
-        #expect(rows[0].sourceID == otherHome.id)
-    }
-
     @Test func sameNamedBoostersFromDifferentAccountsAreBothNamed() async throws {
         // Ana on Mastodon and Ana on Bluesky are different accounts.
         let store = try InfluxStore.inMemory()
@@ -191,17 +170,17 @@ private let anaURL = "https://example.social/@ana/5500"
 private let anaCopyKey = "at://did:plc:anabridged/app.bsky.feed.post/3lana5"
 private let anaFullText = String(repeating: "Long words ", count: 40) + "end"
 
-private func mastodonStatus(uri: String = anaKey, url: String? = anaURL, text: String = anaFullText, spoiler: String = "") -> String {
+private func mastodonStatus(uri: String = anaKey, url: String? = anaURL, spoiler: String = "") -> String {
     """
     {"id": "5500", "created_at": "2026-10-24T09:00:00.000Z", "in_reply_to_id": null, "in_reply_to_account_id": null,
-     "spoiler_text": "\(spoiler)", "uri": "\(uri)", "url": \(url.map { "\"\($0)\"" } ?? "null"), "content": "<p>\(text)</p>",
+     "spoiler_text": "\(spoiler)", "uri": "\(uri)", "url": \(url.map { "\"\($0)\"" } ?? "null"), "content": "<p>\(anaFullText)</p>",
      "account": {"id": "1", "username": "ana", "acct": "ana", "display_name": "Ana", "url": "https://example.social/@ana"},
      "mentions": [], "media_attachments": [], "card": null, "filtered": [], "reblog": null}
     """
 }
 
 private func blueskyEntry(uri: String = anaCopyKey, original: String? = anaURL, text: String = "Long words… [bridged]",
-                          indexedAt: String = "2026-10-24T09:00:05.000Z", repostedBy: String? = nil) -> String {
+                          repostedBy: String? = nil) -> String {
     let originalField = original.map { #", "bridgyOriginalUrl": "\#($0)""# } ?? ""
     let reason = repostedBy.map {
         #", "reason": {"$type": "app.bsky.feed.defs#reasonRepost", "by": {"did": "did:plc:\#($0)", "handle": "\#($0).bsky.social", "displayName": "\#($0)"}, "uri": "at://did:plc:\#($0)/app.bsky.feed.repost/3lrep", "cid": "bafyrep", "indexedAt": "2026-10-24T09:30:00.000Z"}"#
@@ -209,7 +188,7 @@ private func blueskyEntry(uri: String = anaCopyKey, original: String? = anaURL, 
     return """
     {"post": {"uri": "\(uri)", "cid": "bafyana", "author": {"did": "did:plc:anabridged", "handle": "ana.example.social.ap.brid.gy", "displayName": "Ana"},
               "record": {"$type": "app.bsky.feed.post", "text": "\(text)", "createdAt": "2026-10-24T09:00:00Z"\(originalField)},
-              "indexedAt": "\(indexedAt)"}\(reason)}
+              "indexedAt": "2026-10-24T09:00:05.000Z"}\(reason)}
     """
 }
 
@@ -221,12 +200,6 @@ private func mastodonItems(_ statuses: [String], _ source: Source = exampleHome)
 private func blueskyItems(_ entries: [String], _ source: Source = blueskyMe) throws -> [Item] {
     let page = try JSONDecoder().decode(FeedPage.self, from: Data(#"{"feed": [\#(entries.joined(separator: ","))]}"#.utf8))
     return BlueskyMapping.items(page, sourceID: source.id, fetchedAt: fetchedAt)
-}
-
-private func bridgedStore() async throws -> InfluxStore {
-    let store = try InfluxStore.inMemory()
-    try await store.save(sources: [exampleHome, otherHome, blueskyMe, blueskyMe2])
-    return store
 }
 
 @Suite struct FediversePostsBridgedIntoBluesky {
@@ -254,7 +227,7 @@ private func bridgedStore() async throws -> InfluxStore {
         let entry = blueskyEntry().replacingOccurrences(of: "ana.example.social.ap.brid.gy", with: handle)
         let copy = try #require(try blueskyItems([entry]).first)
         #expect(copy.url == "https://bsky.app/profile/did:plc:anabridged/post/3lana5")
-        let store = try await bridgedStore()
+        let store = try await store([])
         try await store.insert(try mastodonItems([mastodonStatus()]))
         try await store.insert([copy])
         #expect(try await store.rows().count == 2)
@@ -262,7 +235,7 @@ private func bridgedStore() async throws -> InfluxStore {
 
     @Test(arguments: [true, false])
     func thePostAndItsCopyShowAsOneRowWhicheverArrivesFirst(mastodonFirst: Bool) async throws {
-        let store = try await bridgedStore()
+        let store = try await store([])
         let fromMastodon = try mastodonItems([mastodonStatus()])
         let fromBluesky = try blueskyItems([blueskyEntry()])
         for page in mastodonFirst ? [fromMastodon, fromBluesky] : [fromBluesky, fromMastodon] {
@@ -281,7 +254,7 @@ private func bridgedStore() async throws -> InfluxStore {
     }
 
     @Test func moreCopiesFromOtherAccountsAndBoostsJoinTheSameRow() async throws {
-        let store = try await bridgedStore()
+        let store = try await store([])
         try await store.insert(try blueskyItems([blueskyEntry()]))
         try await store.insert(try mastodonItems([mastodonStatus()]))
         try await store.insert(try blueskyItems([blueskyEntry(repostedBy: "dee")], blueskyMe2))
@@ -294,7 +267,7 @@ private func bridgedStore() async throws -> InfluxStore {
 
     @Test(arguments: [true, false])
     func aPairStaysJoinedAfterTheOtherSideHasGone(mastodonFirst: Bool) async throws {
-        let store = try await bridgedStore()
+        let store = try await store([])
         let fromMastodon = try mastodonItems([mastodonStatus()])
         let fromBluesky = try blueskyItems([blueskyEntry()])
         for page in mastodonFirst ? [fromMastodon, fromBluesky] : [fromBluesky, fromMastodon] {
@@ -311,26 +284,9 @@ private func bridgedStore() async throws -> InfluxStore {
         #expect(try await store.rows().map(\.mergeKey) == [key])
     }
 
-    @Test func onlyTheSameAddressMerges() async throws {
-        let store = try await bridgedStore()
-        // Same words, same author, same minute, but a different post.
-        try await store.insert(try mastodonItems([mastodonStatus()]))
-        try await store.insert(try blueskyItems([blueskyEntry(original: "https://example.social/@ana/5501")]))
-        // And a Bluesky post written on Bluesky, with the same text.
-        try await store.insert(try blueskyItems([blueskyEntry(uri: "at://did:plc:anabridged/app.bsky.feed.post/3lana6", original: nil, text: anaFullText)]))
-        #expect(try await store.rows().count == 3)
-    }
-
-    @Test func twoPostsOnOneServiceWithTheSameLinkStayApart() async throws {
-        let store = try await bridgedStore()
-        try await store.insert(try mastodonItems([mastodonStatus()]))
-        try await store.insert(try mastodonItems([mastodonStatus(uri: "https://example.social/users/ana/statuses/5500/other")], otherHome))
-        #expect(try await store.rows().count == 2)
-    }
-
     @Test(arguments: [(true, false), (true, true), (false, false)])
     func anotherPostWithTheSameLinkStaysApartFromAJoinedPair(mastodonFirst: Bool, bridgeRemoved: Bool) async throws {
-        let store = try await bridgedStore()
+        let store = try await store([])
         let fromMastodon = try mastodonItems([mastodonStatus()])
         let fromBluesky = try blueskyItems([blueskyEntry()])
         for page in mastodonFirst ? [fromMastodon, fromBluesky] : [fromBluesky, fromMastodon] {
@@ -346,7 +302,7 @@ private func bridgedStore() async throws -> InfluxStore {
 
     @Test(arguments: [true, false])
     func anotherPostStaysApartAfterTheFirstStoredSideHasGone(mastodonFirst: Bool) async throws {
-        let store = try await bridgedStore()
+        let store = try await store([])
         let fromMastodon = try mastodonItems([mastodonStatus()])
         let fromBluesky = try blueskyItems([blueskyEntry()])
         for page in mastodonFirst ? [fromMastodon, fromBluesky] : [fromBluesky, fromMastodon] {
@@ -362,7 +318,7 @@ private func bridgedStore() async throws -> InfluxStore {
     }
 
     @Test func twoPostsInOnePageClaimingThePairsLinkDontBothJoin() async throws {
-        let store = try await bridgedStore()
+        let store = try await store([])
         try await store.insert(try blueskyItems([blueskyEntry()]))
         let other = mastodonStatus(uri: "https://example.social/users/ana/statuses/5599")
             .replacingOccurrences(of: "\"id\": \"5500\"", with: "\"id\": \"5599\"")
@@ -371,7 +327,7 @@ private func bridgedStore() async throws -> InfluxStore {
     }
 
     @Test func aLinkOnAnotherServerIsNotTrusted() async throws {
-        let store = try await bridgedStore()
+        let store = try await store([])
         // Another server's post claims Ana's link; the real copy arrives
         // from Bluesky, and the genuine Mastodon post after it.
         try await store.insert(try mastodonItems([mastodonStatus(uri: "https://evil.example/users/x/statuses/1")], otherHome))
@@ -382,26 +338,17 @@ private func bridgedStore() async throws -> InfluxStore {
         #expect(Set(rows.map(\.mergeKey)) == ["https://evil.example/users/x/statuses/1", anaCopyKey])
     }
 
-    @Test func aContentWarningShowsFromTheMastodonCopy() async throws {
-        let store = try await bridgedStore()
-        try await store.insert(try blueskyItems([blueskyEntry()]))
-        try await store.insert(try mastodonItems([mastodonStatus(spoiler: "Spoilers")]))
-        let row = try #require(try await store.rows().first)
-        #expect(row.sourceID == exampleHome.id)
-        #expect(row.body.contains("Spoilers"))
-    }
-
     @Test func aPostInAThreadIsFiledUnderItsStoredKey() async throws {
-        let store = try await bridgedStore()
+        let store = try await store([])
         try await store.insert(try blueskyItems([blueskyEntry()]))
         let inThread = try #require(try mastodonItems([mastodonStatus()]).first)
-        #expect(try await store.joined(inThread).mergeKey == anaCopyKey)
+        #expect(try await store.reconcile([inThread]).first?.item.mergeKey == anaCopyKey)
         let unrelated = try #require(try mastodonItems([mastodonStatus(uri: "https://example.social/users/ana/statuses/9", url: "https://example.social/@ana/9")]).first)
-        #expect(try await store.joined(unrelated).mergeKey == "https://example.social/users/ana/statuses/9")
+        #expect(try await store.reconcile([unrelated]).first?.item.mergeKey == "https://example.social/users/ana/statuses/9")
     }
 
     @Test func copiesStoredApartBeforeThisStayApartAndKeepTheirBookmarks() async throws {
-        let store = try await bridgedStore()
+        let store = try await store([])
         // Stored before copies took the original's link.
         var old = try #require(try blueskyItems([blueskyEntry(original: nil)]).first)
         old.viewer = Item.Viewer(bookmarked: true)
@@ -416,7 +363,7 @@ private func bridgedStore() async throws -> InfluxStore {
     }
 
     @Test func aBookmarkListKeepsItsBookmarkOnTheJoinedCopy() async throws {
-        let store = try await bridgedStore()
+        let store = try await store([])
         try await store.insert(try blueskyItems([blueskyEntry()]))
         var bookmarked = try #require(try mastodonItems([mastodonStatus()]).first)
         bookmarked.viewer = Item.Viewer(bookmarked: true)

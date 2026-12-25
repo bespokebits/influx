@@ -103,8 +103,10 @@ public actor SammyInboxOutbox {
     /// The reader bookmarked something on this device. `capture` is it, or
     /// why it can't go to Sammy. Queues it for every account with the
     /// switch on and sends it at once, waiting at most `limit` for the
-    /// answer.
-    public func bookmarked(_ made: Result<SammyCapture, SammyCapture.Refusal>, limit: Duration = SammyInboxOutbox.firstSendLimit) async -> Outcome {
+    /// answer. `origin` is the source it was bookmarked from: only that
+    /// account's copy of a post can say it is no longer bookmarked.
+    public func bookmarked(_ made: Result<SammyCapture, SammyCapture.Refusal>, origin: String? = nil,
+                           limit: Duration = SammyInboxOutbox.firstSendLimit) async -> Outcome {
         let accounts = (try? await store.sammyInboxAccounts()) ?? []
         guard !accounts.isEmpty else { return .off }
         let capture: SammyCapture
@@ -114,7 +116,7 @@ public actor SammyInboxOutbox {
         }
         let queued: [SammyOutboxEntry]
         do {
-            queued = try await store.queueCapture(capture, for: accounts, at: now())
+            queued = try await store.queueCapture(capture, for: accounts, origin: origin, at: now())
         } catch {
             return .waiting(.offline)
         }
@@ -133,9 +135,11 @@ public actor SammyInboxOutbox {
     }
 
     /// The reader removed the bookmark `key` on this device: it is not
-    /// sent where it still waits. Sent already, its task stays.
-    public func unbookmarked(key: String) async {
-        try? await store.cancelCaptures(key: key)
+    /// sent where it still waits. Sent already, its task stays. When
+    /// `origin` names the source whose bookmark was removed, captures from
+    /// another origin (or posts still bookmarked elsewhere) stay waiting.
+    public func unbookmarked(key: String, origin: String? = nil) async {
+        try? await store.cancelCaptures(key: key, origin: origin)
     }
 
     // MARK: Sending
@@ -193,7 +197,7 @@ public actor SammyInboxOutbox {
             try? await store.deleteWaitingCapture(key: entry.key, accountID: entry.accountID)
             return .off
         }
-        if (try? await store.isBookmarked(mergeKey: entry.key, kind: entry.kind)) == false {
+        if (try? await store.isBookmarked(mergeKey: entry.key, kind: entry.kind, originScope: entry.originScope)) == false {
             try? await store.deleteWaitingCapture(key: entry.key, accountID: entry.accountID)
             return .off
         }

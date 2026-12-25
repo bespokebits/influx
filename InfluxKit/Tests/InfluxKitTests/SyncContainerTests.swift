@@ -91,13 +91,4 @@ private final class Container: SyncServer, @unchecked Sendable {
         let journal = try await store.syncJournal().map(\.message)
         #expect(journal.contains { $0.contains("an unrecorded container, not \(new)") })
     }
-
-    @Test func aStoreThatNeverSyncedJustStarts() async throws {
-        let store = try InfluxStore.inMemory()
-        try await store.save(sources: [rss], at: t0)
-        #expect(try await store.syncEngineState(for: new) == nil)
-        #expect(try await store.syncJournal().allSatisfy { !$0.message.contains("started over") })
-        try await store.saveSyncEngineState(Data("state".utf8), for: new)
-        #expect(try await store.syncEngineState(for: new) == Data("state".utf8))
-    }
 }

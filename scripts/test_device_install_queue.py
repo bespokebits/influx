@@ -50,7 +50,7 @@ class QueueTest(unittest.TestCase):
             INFLUX_INSTALL_CMD=str(fake),
             # The phone is out of reach unless a test says otherwise.
             INFLUX_REACH_CMD="false",
-            INFLUX_INSTALL_RETRY_SECONDS="1",
+            INFLUX_INSTALL_RETRY_SECONDS="0.1",
             INSTALLS=str(self.installs),
             OUTCOME=str(self.outcome),
             QUEUE=str(SCRIPT),
@@ -88,19 +88,14 @@ class QueueTest(unittest.TestCase):
 
     def test_installs_the_queued_build_and_empties_the_queue(self) -> None:
         build = self.stage("a")
+        # Only the staged copy should be needed from here on.
+        subprocess.run(["rm", "-rf", str(self.tmp / "built")], check=True)
         run = self.run_queue("wait", DEVICE, INFLUX)
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("done: a is on the iPhone", run.stdout)
         self.assertEqual(self.installed(), ["a"])
         self.assertFalse((self.queue() / "current").exists())
         self.assertFalse((self.queue() / "builds" / build).exists())
-
-    def test_the_built_app_can_go_once_staged(self) -> None:
-        self.stage("a")
-        subprocess.run(["rm", "-rf", str(self.tmp / "built")], check=True)
-        run = self.run_queue("wait", DEVICE, INFLUX)
-        self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertEqual(self.installed(), ["a"])
 
     def test_an_unreachable_phone_keeps_the_build(self) -> None:
         build = self.stage("a")
@@ -147,10 +142,8 @@ class QueueTest(unittest.TestCase):
         self.stage("a")
         self.outcome.write_text("stage\n0\n")
         self.environ["INFLUX_INSTALL_RETRY_SECONDS"] = "600"
-        start = time.monotonic()
-        run = self.run_queue("wait", DEVICE, INFLUX, timeout=60)
+        run = self.run_queue("wait", DEVICE, INFLUX, timeout=30)
         self.assertEqual(run.returncode, 0, run.stderr)
-        self.assertLess(time.monotonic() - start, 30)
         self.assertEqual(self.installed(), ["a", "late"])
         self.assertFalse((self.queue() / "current").exists())
 
@@ -179,26 +172,6 @@ class QueueTest(unittest.TestCase):
         self.assertEqual(self.installed(), ["preview"])
         self.assertTrue((self.queue(INFLUX) / "current").exists())
 
-    def test_one_waiter_per_queue(self) -> None:
-        self.stage("a")
-        self.outcome.write_text("1\n" * 100)
-        self.environ["INFLUX_INSTALL_RETRY_SECONDS"] = "600"
-        first = subprocess.Popen(
-            ["bash", str(SCRIPT), "wait", DEVICE, INFLUX], env=self.environ, text=True,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
-        )
-        try:
-            deadline = time.monotonic() + 20
-            while not self.installed() and time.monotonic() < deadline:
-                time.sleep(0.1)
-            run = self.run_queue("wait", DEVICE, INFLUX)
-            self.assertEqual(run.returncode, 0, run.stderr)
-            self.assertIn("already installing", run.stdout)
-            self.assertEqual(self.installed(), ["a"])
-        finally:
-            os.killpg(first.pid, signal.SIGTERM)
-            first.communicate(timeout=10)
-
     def test_waiters_started_at_once_install_once(self) -> None:
         self.stage("a")
         self.outcome.write_text("1\n" * 100)
@@ -211,10 +184,22 @@ class QueueTest(unittest.TestCase):
             for _ in range(6)
         ]
         try:
-            time.sleep(5)
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                if self.installed() and sum(w.poll() is None for w in waiters) <= 1:
+                    break
+                time.sleep(0.05)
+            finished = [w for w in waiters if w.poll() is not None]
+            self.assertEqual(len(finished), 5)
+            for waiter in finished:
+                output, error = waiter.communicate()
+                self.assertEqual(waiter.returncode, 0, error)
+                self.assertIn("already installing", output)
+            # A later waiter must also leave the ongoing install alone.
+            late = self.run_queue("wait", DEVICE, INFLUX)
+            self.assertEqual(late.returncode, 0, late.stderr)
+            self.assertIn("already installing", late.stdout)
             self.assertEqual(self.installed(), ["a"])
-            left = sum(1 for w in waiters if w.poll() is not None)
-            self.assertEqual(left, 5)
         finally:
             for w in waiters:
                 if w.poll() is None:

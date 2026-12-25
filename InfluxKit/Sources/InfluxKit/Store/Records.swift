@@ -174,7 +174,9 @@ public struct Item: Codable, Sendable, Hashable, Identifiable, FetchableRecord, 
 
     /// When the complete bookmark list that last settled `viewer.bookmarked`
     /// began. It vouches for the bookmark only, so an older fetch still
-    /// brings its likes and boosts but keeps this bookmark.
+    /// brings its likes and boosts but keeps this bookmark. The account's
+    /// last list is kept apart, once for all its posts (`storeBookmarks`),
+    /// and this only where that can't say it.
     public var viewerBookmarkFetchedAt: Date?
 
     /// True for a post stored only because the account's bookmark list

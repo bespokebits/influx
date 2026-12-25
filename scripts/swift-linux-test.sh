@@ -102,9 +102,40 @@ docker run --rm -v "$repo:/repo:ro" ${work[@]+"${work[@]}"} -e PACKAGE_DIR="$pac
   rsync -rlpcR --delete --delete-missing-args --exclude=.build --exclude=.git $INPUTS /work/
   cd "/work/$PACKAGE_DIR"
   swift --version
+  # The tests spend most of their time in the database library, which a debug
+  # build compiles without optimizing. Build a copy of it that is optimized;
+  # our own code stays a debug build. The copy is made again when a pin
+  # changes: SwiftPM goes by the copy, whatever the pin says.
+  copy="$PWD/.build/optimized/GRDB.swift"
+  pins="$(sha256sum Package.resolved)"
+  if [ "$(cat "$copy.pins" 2>/dev/null || true)" != "$pins" ]; then
+    if [ -d "$copy" ]; then swift package unedit --force GRDB.swift; fi
+    swift package resolve
+    rm -rf "${copy:?}" "${copy:?}.pins"
+    mkdir -p "$copy"
+    tar -C .build/checkouts/GRDB.swift --exclude=.git --exclude=./SQLiteCustom/src -c . | tar -C "$copy" -x
+    cat >> "$copy/Package.swift" <<"SWIFT"
+
+for target in package.targets where target.type == .regular {
+    target.swiftSettings = (target.swiftSettings ?? []) + [.unsafeFlags(["-O"])]
+}
+SWIFT
+    swift package edit GRDB.swift --path "$copy"
+    printf "%s\n" "$pins" > "$copy.pins"
+  fi
   # Each CI job shares the machine and has two cores to build and test on.
   jobs="${BUILD_JOBS:-$(nproc)}"
-  swift build --jobs "$jobs" --build-tests --disable-index-store
+  # Without debug information, which only a debugger or the line numbers of a
+  # crash need: the build is an eighth shorter.
+  swift build --jobs "$jobs" --build-tests --disable-index-store -Xswiftc -gnone
+  # The system'"'"'s SQLite counts every allocation under one lock for the whole
+  # process, so tests with databases of their own wait for each other. Nothing
+  # reads the count: switch it off (9 is SQLITE_CONFIG_MEMSTATUS) as the tests
+  # load, before the first database opens.
+  printf "%s\n" "int sqlite3_config(int, ...);" \
+    "__attribute__((constructor)) static void uncounted(void) { sqlite3_config(9, 0); }" |
+    clang -x c - -shared -fPIC -o .build/sqlite-uncounted.so -lsqlite3
+  export LD_PRELOAD="$PWD/.build/sqlite-uncounted.so"
   if [ -z "$TIMED" ]; then
     # Keep wall-clock deadline and performance assertions independent of
     # unrelated test load on the hosted runner. Tests retain their own tasks.

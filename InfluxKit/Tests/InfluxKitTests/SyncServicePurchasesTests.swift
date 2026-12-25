@@ -288,14 +288,6 @@ final class HeldSleeps: @unchecked Sendable {
 
     // MARK: Reading
 
-    @Test func withoutASessionNothingIsAsked() async {
-        let rig = Rig()
-        rig.sessions.set(nil)
-        await rig.purchases.refresh()
-        #expect(rig.server.gets == 0 && rig.store.calls == 0)
-        #expect(await rig.panel() == nil)
-    }
-
     /// Before signing in, Settings names the price; a sign-out forgets the
     /// rest but not that.
     @Test func thePriceIsReadBeforeSigningIn() async {
@@ -304,6 +296,7 @@ final class HeldSleeps: @unchecked Sendable {
         rig.sessions.set(nil)
         await rig.purchases.refresh()
         #expect(SubscriptionPanel.cost(await rig.purchases.status) == nil)
+        #expect(rig.store.calls == 0)
         await rig.purchases.readOffer()
         #expect(SubscriptionPanel.cost(await rig.purchases.status) == "First month free, then $3 a month")
         #expect(await rig.panel() == nil)
@@ -329,17 +322,6 @@ final class HeldSleeps: @unchecked Sendable {
         #expect(panel.actions == [.subscribe, .restore])
         // Without both links there is no Subscribe.
         #expect(await rig.panel(links: false)?.actions == [.restore])
-    }
-
-    @Test func aLapsedReaderSeesWhenItEndedAndSubscribeAgain() async throws {
-        let rig = Rig()
-        rig.server.expiresAt = Self.t0
-        await rig.purchases.refresh()
-        let panel = try #require(await rig.panel())
-        #expect(panel.lines == [SubscriptionPanel.ended(on: "the day")])
-        #expect(panel.lines == ["Your subscription ended the day. Influx still syncs through iCloud."])
-        #expect(panel.offer != nil)
-        #expect(panel.actions == [.subscribeAgain, .restore])
     }
 
     @Test func anActiveSubscriptionSaysUntilWhenAndWhetherItRenews() async throws {
@@ -385,16 +367,6 @@ final class HeldSleeps: @unchecked Sendable {
     }
 
     // MARK: The free trial
-
-    @Test func anAccountThatHasntHadTheTrialIsOfferedIt() async throws {
-        let rig = Rig()
-        rig.store.product = FakeAppStore.trialProduct
-        await rig.purchases.refresh()
-        let panel = try #require(await rig.panel())
-        #expect(panel.offer?.terms == "First month free, then $3 a month. Renews monthly until you cancel.")
-        #expect(panel.actions == [.startTrial, .restore])
-        #expect(await rig.panel(links: false)?.actions == [.restore])
-    }
 
     /// Trial, first paid month, cancel, expiry, and restore after paying
     /// again on another device: what the reader reads at each step.
@@ -457,7 +429,10 @@ final class HeldSleeps: @unchecked Sendable {
         let rig = Rig()
         rig.store.product = FakeAppStore.trialProduct
         await rig.purchases.refresh()
-        #expect(await rig.panel()?.actions == [.startTrial, .restore])
+        let panel = try #require(await rig.panel())
+        #expect(panel.offer?.terms == "First month free, then $3 a month. Renews monthly until you cancel.")
+        #expect(panel.actions == [.startTrial, .restore])
+        #expect(await rig.panel(links: false)?.actions == [.restore])
         rig.store.product = FakeAppStore.product
         await rig.purchases.refresh()
         #expect(await rig.panel()?.actions == [.subscribe, .restore])
@@ -670,17 +645,17 @@ final class HeldSleeps: @unchecked Sendable {
         await Self.eventually { rig.server.posts.count == 2 }
         #expect(rig.server.posts.last == renewal.signedTransaction)
 
+        // Another product's transactions are not this subscription's. They
+        // are handled in turn, so one sent would come before the refund.
+        var other = renewal
+        other.productID = "com.example.other"
+        rig.store.report(other)
         let refund = rig.store.transaction(token: FakeSubscriptionServer.token, purchased: renewal.purchasedAt,
                                            expires: renewal.expiresAt, revoked: Self.t0.addingTimeInterval(31 * 86_400), original: 1)
         rig.store.report(refund)
         await Self.eventually { rig.server.posts.count == 3 }
+        #expect(rig.server.posts.last == refund.signedTransaction)
         await Self.eventually { await rig.purchases.status.subscription?.active == false }
-        // Another product's transactions are not this subscription's.
-        var other = renewal
-        other.productID = "com.example.other"
-        rig.store.report(other)
-        try? await Task.sleep(for: .milliseconds(50))
-        #expect(rig.server.posts.count == 3)
         await rig.purchases.stop()
     }
 

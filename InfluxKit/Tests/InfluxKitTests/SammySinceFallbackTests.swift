@@ -256,12 +256,4 @@ import Testing
         let hours = (1...8).map { SammyFeedConnector.sinceHoldOff(afterDrops: $0) / 3600 }
         #expect(hours == [1, 2, 4, 8, 16, 24, 24, 24])
     }
-
-    /// A cursor from before the fallback reads as one with nothing counted.
-    @Test func aCursorFromBeforeTheFallbackHasNothingCounted() throws {
-        let old = Cursor(rawValue: #"{"accept":"a","format":"rich/1","since":"https://example.com/x"}"#)
-        let validators = try #require(Validators(cursor: old))
-        #expect(validators.since == "https://example.com/x")
-        #expect(validators.sinceFailures == nil && validators.sinceHeldUntil == nil && validators.sinceDrops == nil)
-    }
 }

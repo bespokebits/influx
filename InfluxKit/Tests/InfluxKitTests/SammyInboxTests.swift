@@ -10,10 +10,11 @@ import Testing
 // sends it, and connecting again for `inbox:add`.
 
 private let t0 = Date(timeIntervalSince1970: 1_793_000_000)
-private let accountID = "sub42@sammy.example"
+private let issuer = URL(string: "https://example.com")!
+private let accountID = "sub42@example.com"
 
-private func capture(key: String = "https://example.com/a", title: String = "A title") -> SammyCapture {
-    SammyCapture(key: key, kind: .article, title: title, from: "River Notes", url: "https://example.com/a", bookmarkedAt: t0)
+private func capture(key: String = "https://example.com/a") -> SammyCapture {
+    SammyCapture(key: key, kind: .article, title: "A title", from: "River Notes", url: "https://example.com/a", bookmarkedAt: t0)
 }
 
 /// A Sammy account that answers each capture with what `answer` says, and
@@ -174,10 +175,20 @@ private struct Outbox {
 
     // MARK: The request and its answers
 
+    /// Every address written in this file is on example.com, the domain kept
+    /// for examples, so no test names a host that could be someone's.
+    @Test func everyFixtureHostIsExampleCom() throws {
+        let text = try String(contentsOf: URL(fileURLWithPath: #filePath), encoding: .utf8)
+        let hosts = text.components(separatedBy: "https:" + "//").dropFirst()
+            .map { String($0.prefix { $0.isLetter || $0.isNumber || $0 == "." || $0 == "-" }) }.filter { !$0.isEmpty }
+        #expect(hosts.count > 10)
+        #expect(Set(hosts.filter { $0 != "example.com" && !$0.hasSuffix(".example.com") }) == [])
+    }
+
     @Test func theRequestIsAJSONPostToCaptures() throws {
-        let request = capture().request(issuer: URL(string: "https://sammy.example")!)
+        let request = capture().request(issuer: issuer)
         #expect(request.httpMethod == "POST")
-        #expect(request.url?.absoluteString == "https://sammy.example/api/v1/captures")
+        #expect(request.url?.absoluteString == "https://example.com/api/v1/captures")
         #expect(request.value(forHTTPHeaderField: "Content-Type") == "application/json")
         let body = try #require(try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: String])
         #expect(body == [
@@ -189,7 +200,7 @@ private struct Outbox {
 
     @Test func eachAnswerMeansWhatTheDesignSays() {
         func result(_ status: Int, _ headers: [String: String] = [:]) -> SammyCaptureResult {
-            SammyCaptureResult(HTTPURLResponse(url: URL(string: "https://sammy.example/api/v1/captures")!, statusCode: status, httpVersion: nil, headerFields: headers)!, now: t0)
+            SammyCaptureResult(HTTPURLResponse(url: URL(string: "https://example.com/api/v1/captures")!, statusCode: status, httpVersion: nil, headerFields: headers)!, now: t0)
         }
         #expect(result(200) == .accepted)
         #expect(result(401) == .signedOut)
@@ -476,7 +487,10 @@ private final class RetryDates: @unchecked Sendable {
         #expect(await outbox.run() == t0.addingTimeInterval(SammyInboxOutbox.approvalRecheck))
         // When it fails, its backoff is recorded and reported, so the app
         // can run again then.
-        try await Task.sleep(for: .milliseconds(600))
+        let deadline = ContinuousClock.now + .seconds(2)
+        while retries.dates.isEmpty && ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
         #expect(try await store.waitingCaptures().first?.nextAttemptAt == t0.addingTimeInterval(60))
         #expect(retries.dates == [t0.addingTimeInterval(60)])
     }
@@ -535,10 +549,8 @@ private final class RetryDates: @unchecked Sendable {
 // MARK: SammyAccount as the real sender
 
 @Suite struct SammyAccountCaptureTests {
-    private let issuer = URL(string: "https://sammy.example")!
-
     private func session(_ token: String, scope: String = SammyOAuth.inboxScopes) -> SammySession {
-        SammySession(issuer: issuer, revocationEndpoint: URL(string: "https://sammy.example/oauth/revoke"), accessToken: token, scope: scope, subject: "sub42")
+        SammySession(issuer: issuer, revocationEndpoint: URL(string: "https://example.com/oauth/revoke"), accessToken: token, scope: scope, subject: "sub42")
     }
 
     @Test func aCaptureGoesWithTheBearerToTheAccountsServer() async throws {
@@ -551,7 +563,7 @@ private final class RetryDates: @unchecked Sendable {
         #expect(await account.mayAddToInbox())
         #expect(await account.sendCapture(capture(), now: t0) == .accepted)
         let sent = try #require(http.requests.first)
-        #expect(sent.url?.absoluteString == "https://sammy.example/api/v1/captures")
+        #expect(sent.url?.absoluteString == "https://example.com/api/v1/captures")
         #expect(sent.value(forHTTPHeaderField: "Authorization") == "Bearer sao_new")
     }
 

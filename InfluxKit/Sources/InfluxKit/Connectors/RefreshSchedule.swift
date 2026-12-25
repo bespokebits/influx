@@ -85,6 +85,11 @@ public struct RefreshSchedule: Sendable {
         var entry = entries[id] ?? Entry(fetchedAt: now, failures: 0, jitter: 1)
         entry.jitter = jitter()
         switch outcome {
+        case .partly:
+            // More is waiting: due again as soon as the others had their turn.
+            entry.fetchedAt = .distantPast
+            entry.failures = 0
+            entry.notBefore = nil
         case .fetched, .reachedOldest:
             entry.fetchedAt = now
             entry.failures = 0
@@ -115,9 +120,14 @@ public struct RefreshSchedule: Sendable {
         }
     }
 
-    /// Ends `ids`' fetches that never reported, such as a pass that threw.
-    public mutating func abandon(_ ids: some Sequence<String>) {
-        fetching.subtract(ids)
+    /// Ends those of `ids`' fetches that never reported. A pass that threw,
+    /// such as on a store that can't be written, backs off as any failure
+    /// does: with nothing recorded the source would be due again at once.
+    /// One that was `cancelled` is only ended.
+    public mutating func abandon(_ ids: some Sequence<String>, at now: Date, cancelled: Bool = false) {
+        for id in ids where fetching.contains(id) {
+            if cancelled { fetching.remove(id) } else { finish(id, .failed(.badResponse("no outcome")), at: now) }
+        }
     }
 
     /// Forgets every source not in `ids`: removed, or signed out.

@@ -123,10 +123,8 @@ extension SyncServiceClient {
     }
 }
 
-/// What this device knows of the reader's subscription, for
-/// `SyncServiceFeeds` and for Settings to say why the feeds are fetched on
-/// the device. Held in memory: after a launch the first read finds out
-/// again.
+/// This device's subscription state for `SyncServiceFeeds` and
+/// `SyncServicePlaces`. The first read after launch refreshes it in memory.
 ///
 /// When a served route answers `subscription_required`, the device fetches
 /// the reader's feeds itself, as it does with no session, and shows no

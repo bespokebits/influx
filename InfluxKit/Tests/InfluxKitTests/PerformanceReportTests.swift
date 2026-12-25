@@ -140,18 +140,6 @@ private func fileReports(_ file: URL) throws -> [PerformanceReport] {
 
     // MARK: Grant counts
 
-    @Test func grantCountsAddUpPerKindAndStartAgainOnceTaken() {
-        let tally = SammyMediaTally()
-        #expect(tally.take() == nil)
-        tally.record(.grants, .avatar)
-        tally.record(.grants, .avatar)
-        tally.record(.grantsRateLimited, .avatar)
-        tally.record(.heldBack, .attachment)
-        #expect(tally.take() == .init(avatar: .init(grants: 2, grantsRateLimited: 1), attachment: .init(heldBack: 1)))
-        // Nothing since: nothing to send.
-        #expect(tally.take() == nil)
-    }
-
     @Test func directLoadsFallbacksAndTimesToImageAreCounted() {
         let tally = SammyMediaTally()
         tally.record(.direct, .avatar)

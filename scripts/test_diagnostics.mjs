@@ -42,11 +42,13 @@ async function find(lines) {
     let output = "";
     child.stdout.setEncoding("utf8");
     child.stdout.on("data", (chunk) => (output += chunk));
-    child.stdout.pause();
     const status = new Promise((resolve) => child.on("close", resolve));
-    await hasAnswered;
-    await sleep(300);
-    child.stdout.resume();
+    if (lines.length) {
+      child.stdout.pause();
+      await hasAnswered;
+      await sleep(300);
+      child.stdout.resume();
+    }
     return { status: await status, output };
   } finally {
     server.close();

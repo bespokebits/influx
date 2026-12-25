@@ -1,7 +1,4 @@
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 
 /// A rich post's thread reference, as an item keeps it in `actionRef`
 /// (`thread:<ref>`): a rich post has no actions, so the field only ever
@@ -131,14 +128,22 @@ struct RichThread: Sendable, Hashable {
     /// `source` so they act, and open, through the same connector. The
     /// continuations follow the post as its replies, each one level in:
     /// the contract says they continue it, not which one answers which.
-    /// Every post's media, and its quote's, is granted by the thread.
+    /// Every post's media, and its quote's, is granted by the thread, but
+    /// for the focus's own while the feed holds it.
     /// The focus's long-form body is the thread's article, by its author.
     func postThread(feedID: String, source: Source, fetchedAt: Date) -> PostThread {
         let item = { (post: RichFeedPage.Post) in
             RichFeedMapper.item(from: post, feedID: feedID, source: source, fetchedAt: fetchedAt, thread: ref)
         }
+        // The feed serves the focus's media too while the post is in its
+        // window: named as its row names it, what the row loaded is shown
+        // at once. An older one, and the post it quotes, go by the thread.
+        let isInFeed = focus.publishedAt > fetchedAt.addingTimeInterval(-InfluxStore.postRetention)
+        var post = RichFeedMapper.item(from: focus, feedID: feedID, source: source, fetchedAt: fetchedAt, thread: isInFeed ? nil : ref)
+        post.quote = RichFeedMapper.quote(focus.quote, feedID: feedID, accountID: source.accountID,
+                                          authority: SammyPostKey.authority(ofAccountID: source.accountID), thread: ref)
         return PostThread(
-            ancestors: ancestors.map(item), post: item(focus),
+            ancestors: ancestors.map(item), post: post,
             replies: continuations.map { PostThread.Reply(item: item($0), depth: 1) }, gaps: gaps,
             article: longform.map { ReaderArticle.longform($0, byline: focus.authorName, published: focus.publishedAt) }
         )

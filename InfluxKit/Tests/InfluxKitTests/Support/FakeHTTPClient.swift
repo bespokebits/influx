@@ -27,6 +27,13 @@ final class FakeHTTPClient: HTTPClient, @unchecked Sendable {
     private var handler: @Sendable (URLRequest) throws -> Response
     private var _requests: [URLRequest] = []
     private var _addresses: [[UInt8]] = []
+    private var _silentHosts: Set<String> = []
+
+    /// Hosts that take a request and never answer it.
+    var silentHosts: Set<String> {
+        get { lock.withLock { _silentHosts } }
+        set { lock.withLock { _silentHosts = newValue } }
+    }
 
     /// The address each pinned request was sent to, oldest first.
     var addresses: [[UInt8]] {
@@ -58,17 +65,34 @@ final class FakeHTTPClient: HTTPClient, @unchecked Sendable {
             _requests.append(request)
             return self.handler
         }
+        try await silence(for: request)
         let response = try handler(request)
         let http = HTTPURLResponse(url: request.url!, statusCode: response.status, httpVersion: "HTTP/1.1", headerFields: response.headers)!
         return (response.body, http)
     }
 
+    private var _bodyLimits: [Int] = []
+
+    /// Byte limits passed to the transport, before any truncation by the caller.
+    var bodyLimits: [Int] {
+        lock.withLock { _bodyLimits }
+    }
+
     /// Fakes never follow redirects, so this only notes the address and
     /// cuts the body short.
     func send(_ request: URLRequest, upTo limit: Int, at address: [UInt8]) async throws -> (Data, HTTPURLResponse) {
-        lock.withLock { _addresses.append(address) }
+        lock.withLock {
+            _addresses.append(address)
+            _bodyLimits.append(limit)
+        }
         let (data, response) = try await send(request)
         return (data.prefix(limit), response)
+    }
+
+    /// Waits, for a host in `silentHosts`, until the caller gives up.
+    private func silence(for request: URLRequest) async throws {
+        guard let host = request.url?.host(), lock.withLock({ _silentHosts.contains(host) }) else { return }
+        try await Task.sleep(for: .seconds(60))
     }
 
     /// Follows redirects the way URLSession does for a feed: each one is

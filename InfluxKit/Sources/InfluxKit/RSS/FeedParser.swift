@@ -224,15 +224,15 @@ enum FeedParser {
         return [".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".heic"].contains { path.hasSuffix($0) }
     }
 
-    /// Whether the app plays it: a movie file, by its type or, without
-    /// one, its file extension. Not HLS, which the app only plays from
-    /// hosts it knows, nor WebM, Flash or audio.
     /// A MIME type as compared: trimmed, lowercased, without parameters
     /// such as `; codecs="avc1.42E01E"`.
     static func mimeType(_ type: String) -> String {
         (type.split(separator: ";", omittingEmptySubsequences: false).first.map(String.init) ?? "").trimmingCharacters(in: .whitespaces).lowercased()
     }
 
+    /// Whether the app plays it: a movie file, by its type or, without
+    /// one, its file extension. Not HLS, which the app only plays from
+    /// hosts it knows, nor WebM, Flash or audio.
     static func isPlayableVideo(type: String?, url: String) -> Bool {
         if let type = type.map(mimeType), !type.isEmpty {
             return ["video/mp4", "video/quicktime", "video/x-m4v", "video/mpeg4"].contains(type)
@@ -381,7 +381,6 @@ private final class Delegate: NSObject, XMLParserDelegate {
         let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
         text = ""
         let inEntry = entry != nil
-        // The element's parent: the channel, the feed, or the entry.
         let depthInParent = path.count
 
         switch format {
@@ -493,10 +492,7 @@ private final class Delegate: NSObject, XMLParserDelegate {
         default:
             return
         }
-        guard var url = attributes[urlKey]?.trimmingCharacters(in: .whitespaces), !url.isEmpty else { return }
-        if let base = bases.last ?? nil, let resolved = URL(string: url, relativeTo: base)?.absoluteURL {
-            url = resolved.absoluteString
-        }
+        guard let url = resolved(attributes[urlKey]) else { return }
         // More of one rank than an entry keeps in all can't be among its best.
         guard imagesByRank[rank].count < FeedParser.mediaPerEntry else { return }
         imagesByRank[rank].append(ParsedFeed.Image(url: url, width: FeedParser.statedSide(attributes["width"]), height: FeedParser.statedSide(attributes["height"])))

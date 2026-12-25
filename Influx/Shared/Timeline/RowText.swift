@@ -35,7 +35,7 @@ enum RowText {
     /// A rich feed's repost says nothing of when it was reposted, so one
     /// that came in later shows a rocket with no time, then the arrow, in
     /// the ordinary colour (#415): "Sun 10:28 AM 🚀 → 6:50 PM". A tap on
-    /// any of these times says why it shows (`RowHit.arrival`).
+    /// the time of a row with an arrow explains it (`RowHit.arrival`).
     /// `withLater` false leaves the boost and received times out, for a
     /// header too narrow to hold them: they then take a line of their own
     /// (`laterLine`).
@@ -136,7 +136,7 @@ enum RowText {
         if row.boostedBy.isEmpty {
             return row.replyToHandle.map { "Replying to \($0)" }
         }
-        let boosters = switch row.boostedBy.count {
+        return switch row.boostedBy.count {
         case 1:
             "Boosted by \(row.boostedBy[0])"
         case 2:
@@ -144,7 +144,6 @@ enum RowText {
         default:
             "Boosted by \(row.boostedBy[0]) and \(row.boostedBy.count - 1) others"
         }
-        return boosters
     }
 
     /// What VoiceOver reads for a row, since its text is only in a bitmap.
@@ -158,7 +157,7 @@ enum RowText {
         if let quote = row.quote, quote.isUnavailable {
             parts.append(quoteUnavailableLabel(quote))
         } else if let quote = row.quote {
-            let body = quote.body.trimmingCharacters(in: .whitespacesAndNewlines)
+            let body = quote.excerpt
             parts.append(body.isEmpty ? "Quoting \(quote.authorName)" : "Quoting \(quote.authorName): \(body)")
             if let image = quote.image { parts.append(mediaLabel(image)) }
         }
@@ -206,12 +205,9 @@ enum RowText {
     /// text's height, so a row measures the same with or without links.
     /// An article's body is its excerpt, set a little smaller than a post.
     static func body(_ row: TimelineRow, _ type: Typography) -> NSAttributedString {
-        body(row.body, links: row.links, font: row.kind == .article ? type.excerpt : type.body)
-    }
-
-    static func body(_ text: String, links: [Item.Link], font: PlatformFont) -> NSAttributedString {
-        let string = NSMutableAttributedString(string: text, attributes: attributes(font, Broadsheet.ink, lineSpacing: (font.pointSize * 0.2).rounded()))
-        for link in links {
+        let font = row.kind == .article ? type.excerpt : type.body
+        let string = NSMutableAttributedString(string: row.body, attributes: attributes(font, Broadsheet.ink, lineSpacing: (font.pointSize * 0.2).rounded()))
+        for link in row.links {
             guard let range = range(of: link, in: string) else { continue }
             string.addAttributes([
                 .underlineStyle: NSUnderlineStyle.single.rawValue,
@@ -314,7 +310,7 @@ enum RowText {
     }
 
     static func quoteBody(_ quote: Item.Quote, _ type: Typography) -> NSAttributedString? {
-        let body = quote.body.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = quote.excerpt
         guard !body.isEmpty else { return nil }
         return NSAttributedString(string: body, attributes: attributes(type.linkSummary, Broadsheet.ink))
     }

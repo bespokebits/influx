@@ -5,7 +5,6 @@ import Foundation
 /// sleep), so a failed image is tried again after a wait that doubles each
 /// time, up to `longestWait`, rather than given up on for the session.
 public struct LoadFailures: Sendable {
-    /// The wait after the first failure.
     public static let firstWait: Duration = .seconds(5)
     /// The wait never grows past this, so an image that comes back is shown
     /// within a few minutes.

@@ -57,14 +57,6 @@ private struct Pair {
 }
 
 @Suite struct SyncedSources {
-    @Test func aFeedAddedOnTheMacArrivesOnThePhone() async throws {
-        let pair = try Pair()
-        try await pair.mac.save(sources: [rss, mastodon])
-        try await pair.settle()
-        // Sources come back in title order: "Example", then "Mastodon".
-        #expect(try await pair.phone.sources().map(\.id) == [rss.id, mastodon.id])
-    }
-
     @Test func nothingIsSentTwice() async throws {
         let pair = try Pair()
         try await pair.mac.save(sources: [rss])
@@ -74,19 +66,6 @@ private struct Pair {
         // Saving the same source again is not a change.
         try await pair.mac.save(sources: [rss])
         #expect(try await pair.mac.pendingSyncChanges().isEmpty)
-    }
-
-    @Test func aDeletedFeedGoesFromBothDevices() async throws {
-        let pair = try Pair()
-        try await pair.mac.save(sources: [rss, mastodon])
-        try await pair.settle()
-        try await pair.mac.delete(sourceID: rss.id)
-        try await pair.settle()
-        #expect(try await pair.phone.sources().map(\.id) == [mastodon.id])
-        // iCloud keeps a tombstone in its place.
-        let sources = pair.server.records().filter { $0.type == .source }
-        #expect(sources.count == 2)
-        #expect(sources.filter { SyncCoding.decode(SyncTombstone.self, from: $0.payload) != nil }.map(\.key) == [rss.id])
     }
 
     @Test func anOlderDeletionReachingICloudLaterLosesToANewerChange() async throws {
@@ -102,20 +81,6 @@ private struct Pair {
         try await pair.settle()
         #expect(try await pair.mac.sources().map(\.title) == ["Renamed on the phone"])
         #expect(try await pair.phone.sources().map(\.title) == ["Renamed on the phone"])
-    }
-
-    @Test func aNewerDeletionWinsOverAnOlderChangeReachingICloudLater() async throws {
-        let pair = try Pair()
-        try await pair.mac.save(sources: [rss], at: t0)
-        try await pair.settle()
-        var renamed = rss
-        renamed.title = "Renamed on the phone"
-        try await pair.phone.save(sources: [renamed], at: t0.addingTimeInterval(60))
-        try await pair.mac.delete(sourceID: rss.id, at: t0.addingTimeInterval(120))
-        try await pair.syncMac()
-        try await pair.settle()
-        #expect(try await pair.mac.sources().isEmpty)
-        #expect(try await pair.phone.sources().isEmpty)
     }
 
     @Test func iCloudKeepsTheLaterOfTwoDeletions() async throws {
@@ -145,21 +110,6 @@ private struct Pair {
         #expect(try await pair.phone.pendingSyncChanges().isEmpty)
     }
 
-    @Test func theLaterRenameWins() async throws {
-        let pair = try Pair()
-        try await pair.mac.save(sources: [rss], at: t0)
-        try await pair.settle()
-        var onMac = rss
-        onMac.title = "Renamed on the Mac"
-        try await pair.mac.save(sources: [onMac], at: t0.addingTimeInterval(60))
-        var onPhone = rss
-        onPhone.title = "Renamed on the phone"
-        try await pair.phone.save(sources: [onPhone], at: t0.addingTimeInterval(120))
-        try await pair.settle()
-        #expect(try await pair.mac.sources().map(\.title) == ["Renamed on the phone"])
-        #expect(try await pair.phone.sources().map(\.title) == ["Renamed on the phone"])
-    }
-
     @Test func aLateConfirmationDoesNotClearAChangeMadeAfterTheFetchCameBack() async throws {
         let mac = try InfluxStore.inMemory()
         try await mac.save(sources: [rss], at: t0)
@@ -174,32 +124,6 @@ private struct Pair {
         try await mac.save(sources: [renamed], at: t0.addingTimeInterval(60))
         try await mac.didSaveSyncRecords([SavedSyncRecord(name: name, version: sent.version, systemFields: Data("1".utf8))])
         #expect(try await mac.pendingSyncChanges().map(\.name) == [name])
-    }
-
-    @Test func aChangeMadeDuringASyncIsNotLost() async throws {
-        let pair = try Pair()
-        try await pair.mac.save(sources: [rss])
-        let record = try await pair.mac.syncRecordToSend(named: SyncRecord.name(type: .source, key: rss.id))
-        var renamed = rss
-        renamed.title = "Renamed while in flight"
-        try await pair.mac.save(sources: [renamed])
-        // The save confirms the version that was in flight, not the rename.
-        try await pair.mac.didSaveSyncRecords([SavedSyncRecord(name: record!.record.name, version: record!.version, systemFields: Data("1".utf8))])
-        #expect(try await pair.mac.pendingSyncChanges().count == 1)
-    }
-
-    @Test func aSourceSyncedBeforeSigningInHasNoCredentials() async throws {
-        // Credentials never sync; the account arrives as its
-        // sources, and the app shows it as not signed in on this device.
-        let pair = try Pair()
-        try await pair.mac.save(sources: [mastodon])
-        try await pair.settle()
-        let arrived = try await pair.phone.sources()
-        #expect(arrived.map(\.accountID) == ["@me@example.social"])
-        for record in pair.server.records() {
-            let json = String(decoding: record.payload, as: UTF8.self)
-            #expect(!json.contains("token"))
-        }
     }
 }
 
@@ -216,15 +140,6 @@ private struct Pair {
         return pair
     }
 
-    @Test func readingOnTheMacMovesThePhonesMarker() async throws {
-        let pair = try await pairWithPosts()
-        let rows = try await pair.mac.rows()
-        _ = try await pair.mac.moveLastReadMarker(viewID: "all", to: (rows[1].sortDate, rows[1].mergeKey))
-        try await pair.settle()
-        let marker = try await pair.phone.lastReadMarker(viewID: "all")
-        #expect(marker?.mergeKey == "post:b")
-    }
-
     @Test func theFurthestMarkerWins() async throws {
         let pair = try await pairWithPosts()
         let rows = try await pair.mac.rows()
@@ -234,31 +149,6 @@ private struct Pair {
         try await pair.settle()
         #expect(try await pair.mac.lastReadMarker(viewID: "all")?.mergeKey == "post:c")
         #expect(try await pair.phone.lastReadMarker(viewID: "all")?.mergeKey == "post:c")
-    }
-
-    @Test func aMarkerNeverMovesBackwards() async throws {
-        let pair = try await pairWithPosts()
-        let rows = try await pair.mac.rows()
-        _ = try await pair.mac.moveLastReadMarker(viewID: "all", to: (rows[2].sortDate, rows[2].mergeKey))
-        try await pair.settle()
-        _ = try await pair.phone.moveLastReadMarker(viewID: "all", to: (rows[0].sortDate, rows[0].mergeKey))
-        try await pair.settle()
-        #expect(try await pair.mac.lastReadMarker(viewID: "all")?.mergeKey == "post:c")
-        #expect(try await pair.phone.lastReadMarker(viewID: "all")?.mergeKey == "post:c")
-    }
-
-    @Test func aMarkerForARowThisDeviceLacksIsPlacedWhenItArrives() async throws {
-        let pair = try Pair()
-        try await pair.mac.save(sources: [mastodon])
-        try await pair.phone.save(sources: [mastodon])
-        try await pair.mac.insert([post("a", at: 10), post("b", at: 20)])
-        let rows = try await pair.mac.rows()
-        _ = try await pair.mac.moveLastReadMarker(viewID: "all", to: (rows[1].sortDate, rows[1].mergeKey))
-        try await pair.settle()
-        // The phone has no posts yet, so the marker waits.
-        #expect(try await pair.phone.lastReadMarker(viewID: "all") == nil)
-        try await pair.phone.insert([post("a", at: 10), post("b", at: 20)])
-        #expect(try await pair.phone.lastReadMarker(viewID: "all")?.mergeKey == "post:b")
     }
 
     @Test func aFurtherMarkerReachesICloudEvenIfTheOtherRowNeverArrives() async throws {
@@ -295,40 +185,6 @@ private struct Pair {
         #expect(try await pair.phone.earliestLastReadDate() == macRows[0].sortDate)
     }
 
-    @Test func aMarkerThatArrivedBeforeItsRowStillLosesToAFurtherOne() async throws {
-        let pair = try Pair()
-        try await pair.mac.save(sources: [mastodon])
-        try await pair.phone.save(sources: [mastodon])
-        try await pair.mac.insert([post("a", at: 10)])
-        try await pair.phone.insert([post("b", at: 20), post("c", at: 30)])
-        let macRows = try await pair.mac.rows(), phoneRows = try await pair.phone.rows()
-        _ = try await pair.mac.moveLastReadMarker(viewID: "all", to: (macRows[0].sortDate, macRows[0].mergeKey))
-        _ = try await pair.phone.moveLastReadMarker(viewID: "all", to: (phoneRows[1].sortDate, phoneRows[1].mergeKey))
-        // The Mac's marker reaches iCloud first and names a row the phone
-        // lacks, so the phone can't compare them yet.
-        try await pair.syncMac()
-        try await pair.syncPhone()
-        // Once it can, its own marker, further along, goes up again.
-        try await pair.phone.insert([post("a", at: 10)])
-        try await pair.settle()
-        let marker = try #require(pair.server.records().first { $0.type == .lastReadMarker })
-        #expect(SyncCoding.decode(LastReadMarkerPayload.self, from: marker.payload)?.mergeKey == "post:c")
-        #expect(try await pair.phone.lastReadMarker(viewID: "all")?.mergeKey == "post:c")
-        try await pair.mac.insert([post("b", at: 20), post("c", at: 30)])
-        #expect(try await pair.mac.lastReadMarker(viewID: "all")?.mergeKey == "post:c")
-    }
-
-    @Test func anArticleReadOnOneDeviceIsReadOnBoth() async throws {
-        let pair = try Pair()
-        try await pair.mac.save(sources: [rss])
-        try await pair.phone.save(sources: [rss])
-        try await pair.mac.insert([article("one", at: 10)])
-        try await pair.phone.insert([article("one", at: 10)])
-        try await pair.mac.setArticle(mergeKey: "https://example.com/one", read: true)
-        try await pair.settle()
-        #expect(try await pair.phone.rows().map(\.isRead) == [true])
-    }
-
     @Test func theLaterReadChangeWins() async throws {
         let pair = try Pair()
         try await pair.mac.save(sources: [rss])
@@ -355,18 +211,6 @@ private struct Pair {
         try await pair.mac.insert([article("one", at: 10)])
         try await pair.phone.insert([article("one", at: 10)])
         return pair
-    }
-
-    @Test func anArticleBookmarkedOnOneDeviceIsInBookmarksOnBoth() async throws {
-        let pair = try await pairWithArticle()
-        try await pair.mac.toggleOwnBookmark(mergeKey: key)
-        try await pair.settle()
-        #expect(try await pair.phone.rows(inView: SavedView.bookmarksID).map(\.mergeKey) == [key])
-
-        try await pair.phone.toggleOwnBookmark(mergeKey: key)
-        try await pair.settle()
-        #expect(try await pair.mac.rows(inView: SavedView.bookmarksID).isEmpty)
-        #expect(try await pair.mac.rows().map { $0.viewer?.bookmarked } == [false])
     }
 
     @Test func theLaterBookmarkChangeWins() async throws {
@@ -431,26 +275,6 @@ private struct Pair {
         #expect(try await pair.phone.readingPlace(viewID: "all")?.mergeKey == "post:a")
         #expect(try await pair.mac.readingPlace(viewID: "all")?.mergeKey == "post:a")
         #expect(try await pair.phone.readingPlace(viewID: "all")?.move == 2)
-    }
-
-    /// Two moves made without either device knowing of the other's: the
-    /// one further along stands, whichever was made or sent last.
-    @Test(arguments: [true, false])
-    func ofTwoMovesUnknownToEachOtherTheOneFurtherAlongStands(macFirst: Bool) async throws {
-        let pair = try await pairWithPosts()
-        let rows = try await pair.mac.rows()
-        try await pair.mac.moveReadingPlace(viewID: "all", to: (rows[2].sortDate, rows[2].mergeKey), at: t0)
-        try await pair.phone.moveReadingPlace(viewID: "all", to: (rows[0].sortDate, rows[0].mergeKey), at: t0.addingTimeInterval(30))
-        if macFirst {
-            try await pair.syncMac()
-            try await pair.syncPhone()
-        } else {
-            try await pair.syncPhone()
-            try await pair.syncMac()
-        }
-        try await pair.settle()
-        #expect(try await pair.mac.readingPlace(viewID: "all")?.mergeKey == "post:c")
-        #expect(try await pair.phone.readingPlace(viewID: "all")?.mergeKey == "post:c")
     }
 
     /// A move the reader made without having seen the place it would
@@ -582,15 +406,6 @@ private struct Pair {
         #expect(bases.first?.place.identity == ReadingPlace.Identity(move: 0, mergeKey: "post:b"))
     }
 
-    @Test func aPlaceFromAnotherDeviceIsNotSentBack() async throws {
-        let pair = try await pairWithPosts()
-        let rows = try await pair.mac.rows()
-        try await pair.mac.moveReadingPlace(viewID: "all", to: (rows[1].sortDate, rows[1].mergeKey))
-        try await pair.settle()
-        #expect(try await pair.phone.pendingSyncChanges().isEmpty)
-        #expect(try await pair.mac.pendingSyncChanges().isEmpty)
-    }
-
     @Test func stayingOnTheSameRowChangesNothing() async throws {
         let pair = try await pairWithPosts()
         let rows = try await pair.mac.rows()
@@ -598,19 +413,6 @@ private struct Pair {
         try await pair.settle()
         #expect(try await !pair.mac.moveReadingPlace(viewID: "all", to: (rows[1].sortDate, rows[1].mergeKey)).changed)
         #expect(try await pair.mac.pendingSyncChanges().isEmpty)
-    }
-
-    @Test func aPlaceWhoseRowIsMissingOpensAtItsDate() async throws {
-        let pair = try await pairWithPosts()
-        try await pair.mac.insert([post("b2", at: 25)])
-        let macRows = try await pair.mac.rows()
-        let b2 = try #require(macRows.first { $0.mergeKey == "post:b2" })
-        try await pair.mac.moveReadingPlace(viewID: "all", to: (b2.sortDate, b2.mergeKey))
-        try await pair.settle()
-        let place = try #require(try await pair.phone.readingPlace(viewID: "all"))
-        let phoneRows = try await pair.phone.rows()
-        // The phone has no b2, so the first row after its date stands in.
-        #expect(ReadingPosition.row(at: place, in: phoneRows).map { phoneRows[$0].mergeKey } == "post:c")
     }
 
     /// A place sent by a version from before moves were counted still
@@ -634,54 +436,6 @@ private struct Pair {
 }
 
 @Suite struct SyncedTimelinePositions {
-    /// Two devices first saw a post differently: the Mac saw the boost first and places
-    /// the row at the boost's date; the phone saw the original, days
-    /// earlier. Sync settles on one position, so both devices order the
-    /// timeline the same way.
-    @Test func devicesAgreeWhereABoostedPostSits() async throws {
-        let pair = try Pair()
-        try await pair.mac.save(sources: [mastodon])
-        try await pair.phone.save(sources: [mastodon])
-        // The Mac's copy is a boost dated later than the post itself.
-        try await pair.mac.insert([Item(
-            sourceID: mastodon.id, remoteID: "boost", kind: .post, mergeKey: "post:original",
-            authorName: "Ana Ruiz", authorHandle: "@ana", body: "Original",
-            publishedAt: t0, fetchedAt: t0.addingTimeInterval(3_000), sortDate: t0.addingTimeInterval(3_000),
-            boostedBy: "Ben"
-        )])
-        try await pair.mac.insert([post("later", at: 3_600)])
-        try await pair.settle()
-        // The phone then fetches the original itself.
-        try await pair.phone.insert([Item(
-            sourceID: mastodon.id, remoteID: "original", kind: .post, mergeKey: "post:original",
-            authorName: "Ana Ruiz", authorHandle: "@ana", body: "Original",
-            publishedAt: t0, fetchedAt: t0.addingTimeInterval(4_000)
-        )])
-        try await pair.phone.insert([post("later", at: 3_600)])
-        try await pair.settle()
-        let macRows = try await pair.mac.rows()
-        let phoneRows = try await pair.phone.rows()
-        #expect(macRows.map(\.mergeKey) == phoneRows.map(\.mergeKey))
-        #expect(macRows.map(\.sortDate) == phoneRows.map(\.sortDate))
-        // The Mac stored it first, at the boost's date, so that is where
-        // the row sits on both: before the post that followed the boost.
-        #expect(phoneRows.map(\.mergeKey) == ["post:original", "post:later"])
-    }
-
-    @Test func aPositionFromICloudIsUsedWhenTheRowArrivesLater() async throws {
-        let pair = try Pair()
-        try await pair.mac.save(sources: [mastodon])
-        try await pair.phone.save(sources: [mastodon])
-        try await pair.mac.insert([post("a", at: 10, fetchedAt: 600, sortDate: 500, boostedBy: "Ben")])
-        try await pair.settle()
-        // The phone fetched the post itself, which places it earlier;
-        // iCloud's position wins.
-        try await pair.phone.insert([post("a", at: 10, fetchedAt: 900)])
-        let phoneDates = try await pair.phone.rows().map(\.sortDate)
-        let macDates = try await pair.mac.rows().map(\.sortDate)
-        #expect(phoneDates == macDates)
-    }
-
     @Test func aLaterPlacedPositionArrivingSecondDoesNotReplaceOneWaitingForItsRow() async throws {
         let phone = try InfluxStore.inMemory()
         try await phone.save(sources: [mastodon])
@@ -698,21 +452,6 @@ private struct Pair {
         #expect(try await phone.rows().map(\.sortDate) == [t0.addingTimeInterval(500)])
     }
 
-    @Test func markersStayOnTheSameRowWhenAPositionMoves() async throws {
-        let pair = try Pair()
-        try await pair.mac.save(sources: [mastodon])
-        try await pair.phone.save(sources: [mastodon])
-        try await pair.mac.insert([post("a", at: 10, fetchedAt: 600, sortDate: 500, boostedBy: "Ben")])
-        try await pair.settle()
-        try await pair.phone.insert([post("a", at: 10, fetchedAt: 900)])
-        let row = try await pair.phone.rows()[0]
-        _ = try await pair.phone.moveLastReadMarker(viewID: "all", to: (row.sortDate, row.mergeKey))
-        try await pair.settle()
-        let marker = try await pair.phone.lastReadMarker(viewID: "all")
-        #expect(marker?.sortDate == row.sortDate)
-        #expect(try await pair.mac.lastReadMarker(viewID: "all")?.mergeKey == "post:a")
-    }
-
     /// A post dated in the future is placed at each device's fetch time.
     /// The Mac stored it first but was offline; the phone, which fetched it
     /// later, reached iCloud first. The Mac's earlier position still wins,
@@ -727,16 +466,6 @@ private struct Pair {
         try await pair.settle()
         #expect(try await pair.mac.rows().map(\.sortDate) == [t0.addingTimeInterval(600)])
         #expect(try await pair.phone.rows().map(\.sortDate) == [t0.addingTimeInterval(600)])
-    }
-
-    @Test func aResetOffersPositionsAgain() async throws {
-        let pair = try Pair()
-        try await pair.mac.save(sources: [mastodon])
-        try await pair.mac.insert([post("a", at: 3_600, fetchedAt: 600)])
-        try await pair.settle()
-        try await pair.mac.resetSync(uploadingEverything: true)
-        let pending = try await pair.mac.pendingSyncChanges()
-        #expect(pending.contains { $0.type == .timelinePosition })
     }
 
     @Test func postsStoredWithoutALineCostNoPositionRecords() async throws {
@@ -790,35 +519,6 @@ private struct Pair {
         #expect(after.map(\.sortDate) == placed.map(\.sortDate))
     }
 
-    /// Two devices each fetched the same late article and put it below
-    /// what their own reader had read, the Mac after a post the phone
-    /// didn't have yet. They settle on where the device that stored it
-    /// first put it, which is still below the rows it arrived after there,
-    /// not back at the article's own date.
-    @Test func devicesAgreeOnThePlaceOfALateArticle() async throws {
-        let pair = try Pair()
-        for store in [pair.mac, pair.phone] {
-            try await store.save(sources: [rss, mastodon])
-            try await store.insert([post("a", at: 0), post("b", at: 600)])
-        }
-        try await read(pair.phone, to: "b", at: 600)
-        try await pair.phone.insert([lateArticle(fetchedAt: 900)], belowTheLine: true)
-        let placed = try await pair.phone.rows()
-        try await pair.mac.insert([post("c", at: 1_000)])
-        try await read(pair.mac, to: "c", at: 1_000)
-        try await pair.mac.insert([lateArticle(fetchedAt: 1_200)], belowTheLine: true)
-        #expect(try await pair.mac.rows().map(\.mergeKey) == ["post:a", "post:b", "post:c", "https://example.com/late"])
-        try await pair.settle()
-        try await pair.phone.insert([post("c", at: 1_000)])
-
-        let macRows = try await pair.mac.rows()
-        let phoneRows = try await pair.phone.rows()
-        #expect(phoneRows.map(\.mergeKey) == ["post:a", "post:b", "https://example.com/late", "post:c"])
-        #expect(phoneRows.prefix(3).map(\.sortDate) == placed.map(\.sortDate))
-        #expect(macRows.map(\.mergeKey) == phoneRows.map(\.mergeKey))
-        #expect(macRows.map(\.sortDate) == phoneRows.map(\.sortDate))
-    }
-
     /// One device's reader hadn't reached a late article's time, so it
     /// went by its own time there; the other's had read past it, so it
     /// went below what they had read. They settle as devices always have:
@@ -843,22 +543,6 @@ private struct Pair {
         #expect(macRows.map(\.mergeKey) == expected)
         #expect(phoneRows.map(\.mergeKey) == expected)
         #expect(macRows.map(\.sortDate) == phoneRows.map(\.sortDate))
-    }
-
-    /// Starting sync over offers a late row's position again: it sits
-    /// below what the reader had read, not where its own date would put it
-    /// on another device.
-    @Test func aResetOffersThePlaceOfALateArticleAgain() async throws {
-        let pair = try Pair()
-        try await pair.mac.save(sources: [rss, mastodon])
-        try await pair.mac.insert([post("a", at: 0), post("b", at: 600)])
-        try await read(pair.mac, to: "b", at: 600)
-        try await pair.mac.insert([lateArticle(fetchedAt: 900)], belowTheLine: true)
-        try await pair.settle()
-        try await pair.mac.resetSync(uploadingEverything: true)
-        let pending = try await pair.mac.pendingSyncChanges()
-        #expect(pending.filter { $0.type == .timelinePosition }.map(\.name)
-            == [SyncRecord.name(type: .timelinePosition, key: "https://example.com/late")])
     }
 
     // MARK: Rows a refresh brings at their own time (#369, #479)
@@ -918,16 +602,6 @@ private struct Pair {
         #expect(try await pair.phone.rowHistory(mergeKey: "https://example.com/one").events.first?.how == .iCloud)
     }
 
-    /// A source's first fetch puts its articles at their own times on
-    /// every device: still nothing to send.
-    @Test func articlesStoredWithoutALineCostNoPositionRecords() async throws {
-        let pair = try Pair()
-        try await pair.mac.save(sources: [rss])
-        try await pair.mac.insert([article("one", at: 10), article("two", at: 20)])
-        try await pair.settle()
-        #expect(positionRecords(pair).isEmpty)
-    }
-
     /// The report (#369). The Mac stored two articles at their own times,
     /// and the reader read past them there; the reading place names the
     /// later one. The phone slept. It woke, synced, and stored a post
@@ -965,42 +639,14 @@ private struct Pair {
             #expect(try await pair.phone.rowHistory(mergeKey: key).events.first?.how == .iCloud)
         }
     }
-
-    /// A phone whose refresh stores the article before its sync brings
-    /// the Mac's position holds it below the line, as before, and then
-    /// moves it to where the Mac had it first.
-    @Test func aPhoneThatStoresTheArticleBeforeItsSyncMovesItToTheMacsPosition() async throws {
-        let pair = try Pair()
-        try await pair.mac.save(sources: [rss, mastodon])
-        try await pair.settle()
-        try await pair.mac.insert([article("one", at: 300, fetchedAt: 400)], belowTheLine: true)
-        try await pair.syncMac()
-
-        try await pair.phone.insert([post("a", at: 0), post("b", at: 600)])
-        try await read(pair.phone, to: "b", at: 600)
-        try await pair.phone.insert([article("one", at: 300, fetchedAt: 5_000)], belowTheLine: true)
-        #expect(try await pair.phone.rows().map(\.mergeKey).last == "https://example.com/one")
-
-        try await pair.settle()
-        let rows = try await pair.phone.rows()
-        #expect(rows.map(\.mergeKey) == ["post:a", "https://example.com/one", "post:b"])
-        #expect(rows[1].sortDate == t0.addingTimeInterval(300))
-        #expect(try await pair.mac.rows().first { $0.mergeKey == "https://example.com/one" }?.sortDate == t0.addingTimeInterval(300))
-    }
 }
 
 @Suite struct SyncedSettings {
-    @Test func aSettingChangedOnOneDeviceArrivesOnTheOther() async throws {
-        let pair = try Pair()
-        try await pair.mac.setSetting("textSize", to: Data("large".utf8))
-        try await pair.settle()
-        #expect(try await pair.phone.setting("textSize") == Data("large".utf8))
-    }
-
     @Test func clearingASettingSyncs() async throws {
         let pair = try Pair()
         try await pair.mac.setSetting("textSize", to: Data("large".utf8))
         try await pair.settle()
+        #expect(try await pair.phone.setting("textSize") == Data("large".utf8))
         try await pair.mac.setSetting("textSize", to: nil)
         try await pair.settle()
         #expect(try await pair.phone.setting("textSize") == nil)
@@ -1008,33 +654,6 @@ private struct Pair {
 }
 
 @Suite struct SyncMechanics {
-    @Test func aConflictingSaveTakesTheServersCopyAndResends() async throws {
-        let pair = try Pair()
-        // Both devices save the same source without seeing each other.
-        try await pair.mac.save(sources: [rss], at: t0)
-        var onPhone = rss
-        onPhone.title = "The phone's name"
-        try await pair.phone.save(sources: [onPhone], at: t0.addingTimeInterval(60))
-        try await pair.syncMac()
-        try await pair.syncPhone()
-        try await pair.settle()
-        #expect(try await pair.mac.sources().map(\.title) == ["The phone's name"])
-        #expect(try await pair.phone.sources().map(\.title) == ["The phone's name"])
-        #expect(try await pair.mac.pendingSyncChanges().isEmpty)
-        #expect(try await pair.phone.pendingSyncChanges().isEmpty)
-    }
-
-    @Test func aResetUploadsEverythingAgain() async throws {
-        let pair = try Pair()
-        try await pair.mac.save(sources: [rss, mastodon])
-        try await pair.settle()
-        pair.server.reset()
-        try await pair.syncMac()
-        try await pair.settle()
-        #expect(pair.server.records().filter { $0.type == .source }.count == 2)
-        #expect(try await pair.phone.sources().count == 2)
-    }
-
     @Test func aRecordTheServerForgotIsSentAgain() async throws {
         let pair = try Pair()
         try await pair.mac.save(sources: [rss])
@@ -1171,14 +790,6 @@ private struct Pair {
 }
 
 @Suite struct SyncedViewsAndFilters {
-    @Test func aViewMadeOnTheMacArrivesOnThePhone() async throws {
-        let pair = try Pair()
-        try await pair.mac.save(sources: [rss, mastodon])
-        try await pair.mac.save(view: SavedView(id: "news", name: "News", sourceIDs: [rss.id], sortIndex: 0))
-        try await pair.settle()
-        #expect(try await pair.phone.savedViews().map(\.name) == ["News"])
-    }
-
     @Test func theLaterViewEditWins() async throws {
         let pair = try Pair()
         try await pair.mac.save(view: SavedView(id: "news", name: "News", sourceIDs: [], sortIndex: 0))

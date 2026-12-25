@@ -47,15 +47,11 @@ final class Sync {
     private let containerID: String
     /// Watches the store for changes to send.
     private var watching: Task<Void, Never>?
-    /// Asks for changes from other devices every `pollInterval` while the
-    /// app runs. iCloud's pushes usually say first, but a push can be
-    /// late, dropped, or held while the device is busy, and a Mac that
-    /// isn't the active app mostly gets none (influx-dev #140, which chose
-    /// to keep the poll for that reason). Short enough that a second open
-    /// device follows the reader's place within a few seconds; one
-    /// zone-changes fetch with nothing new is tiny.
+    /// Asks for changes from other devices while the app runs, as often as
+    /// `poll` says: every 5 seconds on screen, which influx-dev #140 chose
+    /// to keep beside iCloud's pushes, and every 5 minutes off it on the Mac.
     private var polling: Task<Void, Never>?
-    static let pollInterval: Duration = .seconds(5)
+    private(set) var poll = SyncPoll()
     private var didStart = false
     /// What the sync button shows.
     let status = SyncStatus()
@@ -159,7 +155,10 @@ final class Sync {
             note("iCloud sync couldn't start")
             return
         }
-        note("Influx \(BuildInfo.versionLine) started sync with \(containerID), \(state == nil ? "from the beginning" : "from its saved state")")
+        // Sync starts last at launch; how late shows whether that matters.
+        let sinceLaunch = LaunchClock.millisecondsSinceAppStart().map { ", \(Int($0)) ms after the app started" } ?? ""
+        note("Influx \(BuildInfo.versionLine) started sync with \(containerID), "
+            + "\(state == nil ? "from the beginning" : "from its saved state")\(sinceLaunch)")
         // Pushes from iCloud wake the engine when another device changes
         // something. Registered only now, after the first screen and
         // once sync is running, so launch stays as lean as before.
@@ -168,10 +167,10 @@ final class Sync {
         #else
         NSApplication.shared.registerForRemoteNotifications()
         #endif
-        polling = Task {
+        polling = Task { [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: Self.pollInterval)
-                Self.nudge()
+                try? await Task.sleep(for: SyncPoll.interval)
+                self?.pollIfDue()
             }
         }
         // A change made here, by the reader or a fetch, wakes the engine.
@@ -186,6 +185,21 @@ final class Sync {
                 // The observation ends only with the store; nothing to do.
             }
         }
+    }
+
+    private func pollIfDue() {
+        guard poll.isDue(at: .now, waiting: status.waiting, failed: lastFailure != nil) else { return }
+        Self.nudge()
+    }
+
+    /// Whether the reader can see the app, for how often iCloud is asked for
+    /// changes; coming on screen asks at once. Only the Mac's: iOS suspends
+    /// an app off screen, and until then the poll tries a last place that
+    /// didn't go up again.
+    func setOnScreen(_ onScreen: Bool) {
+        #if os(macOS)
+        if poll.setOnScreen(onScreen, at: .now), didStart { Self.nudge() }
+        #endif
     }
 
     /// Syncs now: for the reader's refresh, and for coming back to the

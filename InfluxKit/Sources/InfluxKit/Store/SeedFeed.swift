@@ -104,9 +104,18 @@ public enum SeedFeed {
         return Item.Viewer(liked: hash % 5 == 0, boosted: hash % 11 == 0, bookmarked: hash % 13 == 0)
     }
 
-    /// One sized image with a `seed:` URL, which loads nothing.
+    /// Sized images with `seed:` URLs, which load nothing. A third of the
+    /// posts with a picture have two, three, four or six, turned about so
+    /// their shapes differ, chosen from the ID, as the viewer state is.
     private static func seedMedia(id: String, aspect: Double) -> [Item.Media] {
-        [Item.Media(kind: .image, url: "seed:image/\(id)", width: 1200, height: Int((1200 / aspect).rounded()))].compactMap { $0 }
+        let hash = id.utf8.reduce(UInt64(5381)) { ($0 &* 33) ^ UInt64($1) }
+        let count = hash % 3 == 0 ? [2, 3, 4, 6][Int(hash / 3 % 4)] : 1
+        let long = 1200, short = Int((1200 / aspect).rounded())
+        return (0..<count).compactMap { index in
+            let turned = index % 2 == 1
+            return Item.Media(kind: .image, url: "seed:image/\(id)\(index == 0 ? "" : "-\(index + 1)")",
+                              width: turned ? short : long, height: turned ? long : short)
+        }
     }
 
     /// The same post seen again through another social source, boosted.

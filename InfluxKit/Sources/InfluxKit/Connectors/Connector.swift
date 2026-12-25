@@ -158,6 +158,14 @@ public struct FetchedPage: Sendable, Hashable {
     /// that join a row the timeline already has (`InfluxStore.record`). Nil
     /// for every other page, whose new items are all stored.
     public var catchUpFrom: Date?
+    /// Whether the service may hold more straight after a `.newer` page, so
+    /// `Refresher` asks for the next one at once. False from a connector
+    /// that reads until it reaches what it has by itself.
+    public var hasNewer = false
+    /// Set on a page a stream sent before any fetch has returned items. It
+    /// says nothing of what else the service holds, so the source's cursors
+    /// stay as they are and the next fetch is still its first.
+    var isBeforeFirstFetch = false
     /// Full content supplied inline by the feed, by remote ID. Kept outside timeline rows.
     var feedArticles: [String: ReaderArticle] = [:]
 

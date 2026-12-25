@@ -206,11 +206,9 @@ struct PlacementLine {
         var relisted = false
     }
 
-    /// Where a new row shown from `item` goes: its own time (or `ownDate`,
-    /// when a parent is nudged ahead of an already-stored reply), or directly
-    /// below its line when that is later, unless its feed listed it again.
-    mutating func position(of item: Item, at ownDate: Date? = nil) -> Position {
-        let own = ownDate ?? item.placement
+    /// Place the item at the supplied date or directly below its line
+    /// when that is later, unless its feed listed it again.
+    mutating func position(of item: Item, at own: Date) -> Position {
         guard let bound = line(of: item) else { return Position(date: own) }
         let line = bound.date
         let below = (lastBelow[line] ?? line).addingTimeInterval(0.001)

@@ -103,7 +103,8 @@ enum RowLayout {
     static let mediaMaxHeight = CGFloat.infinity
     #endif
     /// A link card's image goes across the top of the card when it is at
-    /// least this much wider than tall; squarer images stay a thumbnail.
+    /// least this much wider than tall; squarer images stay a thumbnail, and
+    /// so do small ones (`MediaGrid.leastCardWidth`).
     static let largeCardAspect: CGFloat = 1.2
     /// A large card's image is never narrower than this.
     static let largeCardMinWidth: CGFloat = 200
@@ -220,9 +221,10 @@ enum RowLayout {
             y += gap + 4
             let padding = linkPadding
             let cardTop = y
-            if let image = card.image, CGFloat(image.aspect) >= largeCardAspect, textWidth >= largeCardMinWidth {
+            if let image = card.image, CGFloat(image.aspect) >= largeCardAspect, image.width >= MediaGrid.leastCardWidth,
+               textWidth >= largeCardMinWidth {
                 // A large card: the picture across the top, the words below.
-                let imageHeight = min((textWidth / CGFloat(image.aspect)).rounded(), mediaMaxHeight)
+                let imageHeight = max(min((textWidth / CGFloat(image.aspect)).rounded(), mediaMaxHeight), MediaGrid.leastSide)
                 linkImage = CGRect(x: left, y: y, width: textWidth, height: imageHeight)
                 y += imageHeight + padding
                 let inner = textWidth - padding * 2
@@ -261,12 +263,10 @@ enum RowLayout {
         if !row.media.isEmpty {
             y += gap + 4
             let top = y
-            // An article's picture was sized from its file, so a small one
-            // can be kept small.
-            let keepSmall = row.kind == .article
-            media = MediaGrid.frames(for: row.media, width: textWidth, keepingSmallImagesSmall: keepSmall, maxHeight: mediaMaxHeight)
+            let enlarging = MediaGrid.enlarging(row.media[0], inArticle: row.kind == .article)
+            media = MediaGrid.frames(for: row.media, width: textWidth, enlarging: enlarging, maxHeight: mediaMaxHeight)
                 .map { $0.offsetBy(dx: left, dy: top) }
-            y += MediaGrid.height(for: row.media, width: textWidth, keepingSmallImagesSmall: keepSmall, maxHeight: mediaMaxHeight)
+            y += MediaGrid.height(for: row.media, width: textWidth, enlarging: enlarging, maxHeight: mediaMaxHeight)
         }
 
         var quote: CGRect?, quoteImage: CGRect?, quoteHeader: CGRect?, quoteBody: CGRect?, quoteSite: CGRect?
@@ -285,7 +285,9 @@ enum RowLayout {
                 y += line
             } else {
                 // The picture keeps its shape, like a single image in a post.
-                if let image = quoted.image, let frame = MediaGrid.frames(for: [image], width: textWidth, maxHeight: mediaMaxHeight).first {
+                if let image = quoted.image,
+                   let frame = MediaGrid.frames(for: [image], width: textWidth, enlarging: MediaGrid.enlarging(image),
+                                                maxHeight: mediaMaxHeight).first {
                     quoteImage = frame.offsetBy(dx: left, dy: y)
                     y += frame.height
                 }

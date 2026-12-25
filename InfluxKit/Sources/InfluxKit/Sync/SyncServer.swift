@@ -1,9 +1,7 @@
 import Foundation
 
-/// Where sync records are kept away from the device: iCloud in the app,
-/// `InMemorySyncServer` in tests. Everything above this is platform-free,
-/// so the whole of sync runs in `swift test` on Linux and the CloudKit
-/// adapter in the app has nothing to decide.
+/// The test sync server interface. `InMemorySyncServer` lets the merge
+/// rules run on Linux without CloudKit.
 public protocol SyncServer: Sendable {
     /// Saves records and deletes the named ones, in one request where the
     /// server allows it. A record saved with `systemFields` from an older

@@ -7,6 +7,10 @@
 // The test environment signs transactions with a local certificate, not the
 // App Store's, and marks them `Xcode`: a real server refuses them. So these
 // tests check what the device sends, not what a server makes of it.
+//
+// On iOS, run these with InfluxStoreKitSetup-iOS before them, as the scheme
+// does. Alone on a new or erased simulator, a purchase waits for a sign-in
+// and times out (StoreKitSetupTests.swift).
 import Foundation
 import StoreKitTest
 import Testing

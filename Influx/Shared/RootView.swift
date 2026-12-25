@@ -225,6 +225,12 @@ struct RootView: View {
             .overlay {
                 if find.showsResults {
                     FindResults(find: find)
+                        .overlay(alignment: .top) {
+                            TimelineTopEdgeView()
+                                .frame(height: TimelineTopEdge.height)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
                 }
             }
             #endif
@@ -377,12 +383,12 @@ struct RootView: View {
             .onChange(of: app.views.selectedID) { _, viewID in
                 find.cancel()
                 if viewID == SavedView.bookmarksID {
-                    Task { await app.accounts.refresh() }
+                    Task { await app.accounts.refreshBookmarks() }
                 }
             }
             #if os(iOS)
             .onChange(of: scenePhase, initial: true) { _, phase in
-                app.setOnScreen(phase == .active)
+                if let onScreen = phase.isOnScreen { app.setOnScreen(onScreen) }
                 // The first phase may already be active, or the app may
                 // have launched in the background without a phase change.
                 if phase == .active {
@@ -554,6 +560,23 @@ private struct StoreErrorView: View {
         .accessibilityIdentifier("store-error")
     }
 }
+
+#if os(iOS)
+extension ScenePhase {
+    /// Whether the reader can see the app in this phase, for how often its
+    /// sources are fetched (ADR 0036). Nil for an inactive scene, which
+    /// changes nothing: Control Centre, a notification or the app switcher
+    /// is in front of an app the reader has not left, and one starting up
+    /// hasn't been shown yet.
+    var isOnScreen: Bool? {
+        switch self {
+        case .active: true
+        case .background: false
+        default: nil
+        }
+    }
+}
+#endif
 
 /// What the sign-in notices follow: the accounts, and whether each needs
 /// signing in again, not every fetch's state change.

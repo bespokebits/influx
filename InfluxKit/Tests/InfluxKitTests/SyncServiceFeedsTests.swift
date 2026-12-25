@@ -866,6 +866,109 @@ private func eventually(_ condition: () async throws -> Bool) async throws {
         (start..<(start + count)).map { Rig.served("n\($0)", published: t0 + TimeInterval($0), arrived: t0 + TimeInterval($0) + 60, feed: feed) }
     }
 
+    /// A server with 40 articles, read one a page, that calls `atSecond` as
+    /// the second page is asked for. Later pages take a moment.
+    private func longRead(atSecond: @escaping @Sendable (FakeSyncServer) -> Void) async throws -> (FakeSyncServer, SyncServiceFeeds) {
+        let server = FakeSyncServer()
+        server.store((0..<40).map { Rig.served("a\($0)", published: Rig.t0 + Double($0), arrived: Rig.t0 + 300) })
+        server.beforeAnsweringGet {
+            // Runs before the request is counted.
+            switch server.gets.count {
+            case 0: break
+            case 1: atSecond(server)
+            default: Thread.sleep(forTimeInterval: 0.01)
+            }
+        }
+        let store = try await Rig.store()
+        try await store.setSyncServiceFeeds(on: true)
+        return (server, Rig.feeds(store, server: server, pageLimit: 1))
+    }
+
+    private final class Reader: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _task: Task<Int, any Error>?
+        var task: Task<Int, any Error>? {
+            get { lock.withLock { _task } }
+            set { lock.withLock { _task = newValue } }
+        }
+    }
+
+    @Test func aReadStopsWhenItsOnlyCallerIsCancelled() async throws {
+        let reader = Reader(), started = AsyncStream<Void>.makeStream()
+        let (server, feeds) = try await longRead { _ in
+            reader.task?.cancel()
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        reader.task = Task {
+            for await _ in started.stream { break }
+            return try await feeds.read()
+        }
+        started.continuation.yield()
+        let task = try #require(reader.task)
+        await #expect(throws: CancellationError.self) { try await task.value }
+        let asked = server.gets.count
+        #expect(asked < 40)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(server.gets.count == asked)
+        // What it left is read by the next one.
+        #expect(try await feeds.read() > 0)
+        #expect(try await feeds.store.rows().count == 40)
+    }
+
+    @Test func aReadGoesOnForTheCallerThatStays() async throws {
+        let reader = Reader(), other = Reader(), started = AsyncStream<Void>.makeStream()
+        let holder = FeedsBox()
+        let (_, feeds) = try await longRead { _ in
+            // Another caller joins the read, then the first one leaves.
+            other.task = Task { try await holder.feeds?.refresh(); return 0 }
+            Thread.sleep(forTimeInterval: 0.05)
+            reader.task?.cancel()
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        holder.feeds = feeds
+        reader.task = Task {
+            for await _ in started.stream { break }
+            return try await feeds.read()
+        }
+        started.continuation.yield()
+        _ = try? await reader.task?.value
+        _ = try await other.task?.value
+        #expect(try await feeds.store.rows().count == 40)
+    }
+
+    /// A request that is stopped fails as a network error does. The caller
+    /// that joined the read too late to keep it going must not hear of it.
+    @Test func aCallerThatJoinsAStoppedReadGetsOneOfItsOwn() async throws {
+        let reader = Reader(), other = Reader(), started = AsyncStream<Void>.makeStream()
+        let holder = FeedsBox()
+        let (_, feeds) = try await longRead { server in
+            reader.task?.cancel()
+            Thread.sleep(forTimeInterval: 0.05)
+            other.task = Task { try await holder.feeds?.refresh(); return 0 }
+            Thread.sleep(forTimeInterval: 0.05)
+            server.fail(afterGets: 1)
+            server.beforeAnsweringGet { server.fail(afterGets: nil) }
+        }
+        holder.feeds = feeds
+        reader.task = Task {
+            for await _ in started.stream { break }
+            return try await feeds.read()
+        }
+        started.continuation.yield()
+        _ = try? await reader.task?.value
+        _ = try await other.task?.value
+        #expect(try await feeds.store.rows().count == 40)
+    }
+
+    private final class FeedsBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _feeds: SyncServiceFeeds?
+        var feeds: SyncServiceFeeds? {
+            get { lock.withLock { _feeds } }
+            set { lock.withLock { _feeds = newValue } }
+        }
+    }
+
     @Test func defaultCatchUpFillsEachPageAndChecksForMore() async throws {
         let store = try await Rig.store()
         let server = FakeSyncServer()

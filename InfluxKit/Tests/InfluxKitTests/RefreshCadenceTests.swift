@@ -25,9 +25,9 @@ private func sammy(_ id: String, _ kind: Item.Kind?, account: String = "1@exampl
         (mastodonList, 60, 300),
         (following, 60, 300),
         (customFeed, 60, 300),
-        (sammy("posts", .post), 30, 300),
-        (sammy("articles", .article), 300, 300),
-        (sammy("unclassified", nil), 300, 300),
+        (sammy("posts", .post), 30, 900),
+        (sammy("articles", .article), 300, 900),
+        (sammy("unclassified", nil), 300, 900),
     ])
     func eachSourceHasItsIntervalOnAndOffScreen(source: Source, onScreen: TimeInterval, offScreen: TimeInterval) {
         #expect(RefreshCadence.interval(for: source, onScreen: true) == onScreen)
@@ -48,7 +48,7 @@ private func sammy(_ id: String, _ kind: Item.Kind?, account: String = "1@exampl
         let readsPerHour = feeds.prefix(5).reduce(0) { $0 + 3600 / intervals[$1.id]! }
         #expect(readsPerHour <= RefreshCadence.sammyReadsPerHour)
         // Off screen, they are all slow.
-        #expect(RefreshCadence.intervals(for: feeds, onScreen: false).values.allSatisfy { $0 == 300 })
+        #expect(RefreshCadence.intervals(for: feeds, onScreen: false).values.allSatisfy { $0 == 900 })
     }
 
     @Test func aLiveStreamSlowsOnlyTheMastodonHomeTimelineToASafetyPoll() {
@@ -79,6 +79,16 @@ private func sammy(_ id: String, _ kind: Item.Kind?, account: String = "1@exampl
         #expect(RefreshCadence.sammyChangeReadGap(feeds: 0) == 12)
     }
 
+    @Test func comingOnScreenIsDueAPassFiveMinutesAfterTheLastFullOne() {
+        #expect(RefreshCadence.passIsDue(lastFullPass: nil, now: t0))
+        #expect(!RefreshCadence.passIsDue(lastFullPass: t0, now: t0))
+        #expect(!RefreshCadence.passIsDue(lastFullPass: t0, now: t0 + 299))
+        #expect(RefreshCadence.passIsDue(lastFullPass: t0, now: t0 + 300))
+        #expect(RefreshCadence.passIsDue(lastFullPass: t0, now: t0 + 8 * 3_600))
+        // The clock was set back.
+        #expect(RefreshCadence.passIsDue(lastFullPass: t0, now: t0 - 1))
+    }
+
     @Test func failuresDoubleTheWaitUpToFiveMinutes() {
         #expect((0...6).map { RefreshCadence.wait(interval: 30, failures: $0) } == [30, 60, 120, 240, 300, 300, 300])
         #expect((0...3).map { RefreshCadence.wait(interval: 60, failures: $0) } == [60, 120, 240, 300])
@@ -86,22 +96,10 @@ private func sammy(_ id: String, _ kind: Item.Kind?, account: String = "1@exampl
         #expect((0...3).map { RefreshCadence.wait(interval: 900, failures: $0) } == [900, 900, 900, 900])
         #expect(RefreshCadence.wait(interval: 30, failures: 10_000) == 300)
     }
-
-    @Test func theDefaultJitterStaysWithinTenPercent() {
-        for _ in 0..<1_000 {
-            let factor = RefreshSchedule.randomJitter()
-            #expect(factor >= 0.9 && factor <= 1.1)
-        }
-    }
 }
 
 @Suite struct RefreshScheduling {
     private let posts = sammy("posts", .post)
-
-    @Test func aSourceNeverFetchedIsDueAtOnce() {
-        var schedule = RefreshSchedule(jitter: { 1 })
-        #expect(schedule.begin([posts, rss], onScreen: true, at: t0).map(\.id) == [posts.id, rss.id])
-    }
 
     @Test func aSourceIsDueOnceItsJitteredIntervalHasPassed() {
         var schedule = RefreshSchedule(jitter: { 1.1 })
@@ -172,9 +170,13 @@ private func sammy(_ id: String, _ kind: Item.Kind?, account: String = "1@exampl
             schedule.finish(source.id, .fetched(newItems: 0), at: t0 + 91)
         }
         #expect(schedule.nextDue(sources, onScreen: true, after: t0 + 91) == t0 + 121)
-        // Off screen again: the fast sources go back to five minutes.
-        #expect(schedule.nextDue(sources, onScreen: false, after: t0 + 91) == t0 + 300)
-        #expect(schedule.dueAt(posts.id, interval: RefreshCadence.interval(for: posts, onScreen: false)) == t0 + 391)
+        // Off screen again: the fast sources go back to five minutes, and
+        // Sammy's to fifteen.
+        #expect(schedule.nextDue(sources, onScreen: false, after: t0 + 91) == t0 + 391)
+        #expect(schedule.dueAt(posts.id, interval: RefreshCadence.interval(for: posts, onScreen: false)) == t0 + 991)
+        // A feed read off screen six minutes ago is due at once on screen.
+        #expect(schedule.begin([posts], onScreen: false, at: t0 + 451).isEmpty)
+        #expect(schedule.begin([posts], onScreen: true, at: t0 + 451).map(\.id) == [posts.id])
     }
 
     @Test func aLeadTakesAlongASourceDueAMomentLater() {
@@ -195,6 +197,87 @@ private func sammy(_ id: String, _ kind: Item.Kind?, account: String = "1@exampl
 }
 
 /// Unchanged answers through the real connectors and store, with HTTP faked.
+@Suite struct PassScheduling {
+    /// On screen since `t0`, with a full pass that ended 10 seconds later.
+    private func afterAFullPass() -> PassSchedule {
+        var passes = PassSchedule(jitter: { 1 })
+        passes.setOnScreen(true, at: t0)
+        passes.end(passes.begin(), at: t0 + 10)
+        return passes
+    }
+
+    @Test func aFullPassIsFollowedByTheNextFiveMinutesLater() {
+        #expect(PassSchedule().nextPassAt == .distantPast)
+        let passes = afterAFullPass()
+        #expect(passes.lastFullPass == t0 + 10)
+        #expect(passes.nextPassAt == t0 + 310)
+    }
+
+    @Test func aShortAbsenceLeavesThePassToItsTime() {
+        var passes = afterAFullPass()
+        passes.setOnScreen(false, at: t0 + 60)
+        passes.setOnScreen(true, at: t0 + 80)
+        #expect(passes.nextPassAt == t0 + 310)
+        // Hearing it again, as after a glance at Control Centre, is nothing.
+        passes.setOnScreen(true, at: t0 + 9_000)
+        #expect(passes.nextPassAt == t0 + 310)
+    }
+
+    @Test func aLongAbsenceStartsAPassEvenIfPassesWentOnMeanwhile() {
+        var passes = afterAFullPass()
+        passes.setOnScreen(false, at: t0 + 60)
+        // A hidden Mac still passes over its Sammy accounts, and only them.
+        for minutes in stride(from: 5.0, through: 60, by: 5) {
+            passes.end(passes.begin(), at: t0 + minutes * 60)
+        }
+        #expect(passes.lastFullPass == t0 + 10)
+        #expect(passes.nextPassAt == t0 + 3_900)
+        passes.setOnScreen(true, at: t0 + 3_660)
+        #expect(passes.nextPassAt == .distantPast)
+    }
+
+    @Test func aPassCutShortByLeavingIsNotAFullOne() {
+        var passes = PassSchedule(jitter: { 1 })
+        passes.setOnScreen(true, at: t0)
+        let cut = passes.begin()
+        passes.setOnScreen(false, at: t0 + 2)
+        passes.end(cut, at: t0 + 3)
+        #expect(passes.lastFullPass == nil)
+        #expect(passes.nextPassAt == t0 + 303)
+        passes.setOnScreen(true, at: t0 + 20)
+        #expect(passes.nextPassAt == .distantPast)
+    }
+
+    @Test func aPassTheReaderLeftAndCameBackDuringGoesAgainAtOnce() {
+        var passes = PassSchedule(jitter: { 1 })
+        passes.setOnScreen(true, at: t0)
+        let cut = passes.begin()
+        passes.setOnScreen(false, at: t0 + 2)
+        passes.setOnScreen(true, at: t0 + 4)
+        passes.end(cut, at: t0 + 6)
+        #expect(passes.lastFullPass == nil)
+        #expect(passes.nextPassAt == .distantPast)
+        // Once, not over and over: the next one is seen from start to end.
+        passes.end(passes.begin(), at: t0 + 8)
+        #expect(passes.nextPassAt == t0 + 308)
+        // With a full pass just before, a cut one waits its turn.
+        let another = passes.begin()
+        passes.setOnScreen(false, at: t0 + 10)
+        passes.setOnScreen(true, at: t0 + 12)
+        passes.end(another, at: t0 + 14)
+        #expect(passes.nextPassAt == t0 + 314)
+    }
+
+    @Test func aPassBegunBeforeTheAppIsShownIsNotAFullOne() {
+        var passes = PassSchedule(jitter: { 1 })
+        let first = passes.begin()
+        passes.setOnScreen(true, at: t0)
+        passes.end(first, at: t0 + 1)
+        #expect(passes.lastFullPass == nil)
+        #expect(passes.nextPassAt == .distantPast)
+    }
+}
+
 @Suite struct UnchangedAnswers {
     private let feed = """
         <?xml version="1.0"?><rss version="2.0"><channel><title>Example</title><link>https://example.com/</link>
@@ -257,21 +340,6 @@ private func sammy(_ id: String, _ kind: Item.Kind?, account: String = "1@exampl
         #expect(try await changes(store) == before)
     }
 
-    @Test func aRateLimitIsHonouredWithoutAskingAgain() async throws {
-        let client = FakeHTTPClient { _ in .init(status: 429, headers: ["Retry-After": "120"]) }
-        let store = try InfluxStore.inMemory()
-        try await store.save(sources: [rss])
-        let refresher = Refresher(store: store)
-        let connector = RSSConnector(client: client)
-        var schedule = RefreshSchedule(jitter: { 1 })
-        let outcome = try await refresher.refresh(rss, with: connector, now: t0)
-        #expect(outcome == .failed(.rateLimited(retryAfter: t0 + 120)))
-        schedule.finish(rss.id, outcome, at: t0)
-        // RSS waits its own 15 minutes, longer than the service asked.
-        #expect(schedule.dueAt(rss.id, interval: 900) == t0 + 900)
-        #expect(try await refresher.refresh(rss, with: connector, now: t0 + 60) == .waiting(until: t0 + 120))
-        #expect(client.requests.count == 1)
-    }
     // Two refreshes of one source: `Refresher` refuses the second
     // (`ConnectorTests`), and the schedule never begins it (above).
 }

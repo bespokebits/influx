@@ -58,9 +58,7 @@ enum MastodonHTML {
                 switch (name, isClosing) {
                 case ("br", _):
                     if !hidden { write("\n") }
-                case ("p", false), ("blockquote", false), ("li", false):
-                    newlines(2)
-                case ("p", true), ("blockquote", true), ("li", true):
+                case ("p", _), ("blockquote", _), ("li", _):
                     newlines(2)
                 case ("span", false):
                     let classes = attribute("class", in: tag)?.split(separator: " ") ?? []

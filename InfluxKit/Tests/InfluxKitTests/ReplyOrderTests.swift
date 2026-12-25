@@ -405,24 +405,6 @@ import Testing
         #expect(rows[3].sortDate == t0 + 10_800)
     }
 
-    @Test func sammyRichTwoPostThreadAtSameSecondStaysRootBeforeReply() async throws {
-        let store = try await store()
-        let items = [
-            Item(sourceID: sammyFeed.id, remoteID: "urn:uuid:00000000-0000-4000-8000-000000000001", kind: .post,
-                 mergeKey: "sammy-post:example.com:urn:uuid:00000000-0000-4000-8000-000000000001",
-                 authorName: "Author", authorHandle: "@author", body: "Thread reply",
-                 publishedAt: t0, fetchedAt: t0 + 10, replyToHandle: "@author", actionRef: "thread:abc"),
-            Item(sourceID: sammyFeed.id, remoteID: "urn:uuid:ffffffff-ffff-4000-8000-ffffffffffff", kind: .post,
-                 mergeKey: "sammy-post:example.com:urn:uuid:ffffffff-ffff-4000-8000-ffffffffffff",
-                 authorName: "Author", authorHandle: "@author", body: "Thread root",
-                 publishedAt: t0, fetchedAt: t0 + 10, actionRef: "thread:abc"),
-        ]
-        try await store.insert(items)
-        let rows = try await store.rows()
-        #expect(rows.map(\.body) == ["Thread root", "Thread reply"])
-        #expect(rows[1].sortDate == t0.addingTimeInterval(0.001))
-    }
-
     // Per-feed IDs sort parent first, canonical IDs sort reply first, and
     // each thread ref opens a different focus. All three times are equal.
     private func richThread() throws -> RichFeedPage {

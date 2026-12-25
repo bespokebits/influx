@@ -31,8 +31,9 @@ public struct MastodonConnector: Connector {
     }
 
     /// `.newer` without a cursor gets the newest page; with one it gets the
-    /// page straight after it (`min_id`), so catching up never skips a
-    /// status however long the reader was away. `.older` pages back with
+    /// page straight after it (`min_id`) and says whether more may follow
+    /// (`FetchedPage.hasNewer`), so catching up reads on until nothing is
+    /// left and skips no status. `.older` pages back with
     /// `max_id` until the retention window ends.
     public func fetch(_ request: FetchRequest, from source: Source) async throws -> FetchedPage {
         let page: MastodonClient.Page
@@ -66,7 +67,15 @@ public struct MastodonConnector: Connector {
         }
 
         let items = await self.items(from: result.statuses, sourceID: source.id, fetchedAt: request.now, stored: request.storedRemoteIDs)
-        return FetchedPage(items: items, newer: newer, older: older)
+        var fetched = FetchedPage(items: items, newer: newer, older: older)
+        if request.direction == .newer, let cursor = request.cursor, let newest {
+            // A quarter of a page, not a full one: some instances send at most
+            // 20, and drop deleted statuses after they cut the page. The newest
+            // must be past the cursor, or an instance that ignores `min_id`
+            // would be asked the same thing over and over.
+            fetched.hasNewer = ids.count * 4 >= MastodonClient.pageSize && Self.isOrdered(cursor.rawValue, newest)
+        }
+        return fetched
     }
 
     /// How many pages of bookmarks a fetch reads, 40 to a page. A longer
@@ -173,7 +182,11 @@ public struct MastodonConnector: Connector {
             for (index, (status, _)) in all.enumerated() {
                 group.addTask { [resolver] in
                     guard let item = map(status) else { return (index, nil) }
-                    return (index, await MastodonMapper.completing(item, from: status, with: resolver))
+                    let isOpened = index == context.ancestors.count
+                    let completed = await withDeadline(isOpened ? MediaResolver.timeout : MediaResolver.threadTimeout) {
+                        await MastodonMapper.completing(item, from: status, with: resolver, cardPictures: false)
+                    }
+                    return (index, completed ?? item)
                 }
             }
             var items = [Item?](repeating: nil, count: all.count)

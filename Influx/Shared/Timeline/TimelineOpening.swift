@@ -7,9 +7,6 @@ import CoreGraphics
 import Foundation
 import InfluxKit
 import os
-#if canImport(UIKit)
-import UIKit
-#endif
 
 struct TimelineOpening: Sendable {
     var marker: LastReadMarker?
@@ -72,15 +69,9 @@ struct TimelineOpening: Sendable {
     /// first, before the rest: enough to fill the screen and scroll a little.
     static let windowRadius = 40
 
-    /// The row a timeline opens with at the top of the screen; the rule is
-    /// InfluxKit's, with the rest of the reading place's.
-    static func openingRow(in rows: [TimelineRow], place: ReadingPlace?, marker: LastReadMarker?) -> Int? {
-        ReadingPosition.openingRow(in: rows, place: place, marker: marker)
-    }
-
     /// The rows shown first: those around the opening row, or the newest.
     static func window(in rows: [TimelineRow], place: ReadingPlace?, marker: LastReadMarker?) -> Range<Int> {
-        let center = openingRow(in: rows, place: place, marker: marker) ?? rows.count - 1
+        let center = ReadingPosition.openingRow(in: rows, place: place, marker: marker) ?? rows.count - 1
         return max(0, center - windowRadius)..<min(rows.count, center + windowRadius + 1)
     }
 
@@ -134,7 +125,7 @@ struct TimelineOpening: Sendable {
         let window = window(in: opening.rows, place: opening.place, marker: opening.marker)
         let rows = Array(opening.rows[window])
         let geometries = await RowLayout.geometries(for: rows, in: environment)
-        let start = openingRow(in: rows, place: opening.place, marker: opening.marker) ?? rows.count
+        let start = ReadingPosition.openingRow(in: rows, place: opening.place, marker: opening.marker) ?? rows.count
         var first: [Int] = []
         var height: CGFloat = 0
         var index = start

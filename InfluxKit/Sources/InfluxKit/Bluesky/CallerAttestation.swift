@@ -216,7 +216,15 @@ public actor CallerAttestation {
     /// hasn't registered yet; otherwise why the request has to go
     /// unattested.
     private func key(origin: URL, registered: inout Bool) async throws -> KeyLookup {
-        if let key = storedKey() { return .key(key) }
+        do {
+            if let key = try storedKey() { return .key(key) }
+        } catch {
+            // The keychain can't be read, as before the device's first
+            // unlock. There may be a key, so none is made in its place, and
+            // the next request looks again.
+            AuthLog.cannotAttest("key: \(type(of: error))")
+            return .none(reason: "register-paused")
+        }
         if cannotRegister { return .none(reason: registerFailure) }
         // This call registered and the key is gone again at once.
         guard !registered else { return .none(reason: "key-lost") }
@@ -268,9 +276,11 @@ public actor CallerAttestation {
         return .none(reason: failure)
     }
 
-    private func storedKey() -> String? {
+    /// Throws when `keys` can't be read, which says nothing of whether
+    /// there is a key.
+    private func storedKey() throws -> String? {
         if let cachedKey { return cachedKey }
-        let stored = (try? keys.data(for: Self.keyAccount)).flatMap { $0 }.map { String(decoding: $0, as: UTF8.self) }
+        let stored = try keys.data(for: Self.keyAccount).map { String(decoding: $0, as: UTF8.self) }
         cachedKey = .some(stored)
         return stored
     }
@@ -281,12 +291,14 @@ public actor CallerAttestation {
     }
 
     /// Whether a key the platform can't sign with may be replaced now: once
-    /// a run, and not within `replaceInterval` of the last replacement. A
+    /// a run, and not within `replaceInterval` of the last replacement, nor
+    /// while the date of that one can't be read. A
     /// date in the future (the clock moved back) doesn't block it.
     private func mayReplaceKey() -> Bool {
         guard !replacedThisRun else { return false }
-        guard let stored = (try? keys.data(for: Self.replacedAccount)).flatMap({ $0 }),
-              let last = TimeInterval(String(decoding: stored, as: UTF8.self))
+        let stored: Data?
+        do { stored = try keys.data(for: Self.replacedAccount) } catch { return false }
+        guard let stored, let last = TimeInterval(String(decoding: stored, as: UTF8.self))
         else { return true }
         let since = now().timeIntervalSince1970 - last
         return since < 0 || since >= Self.replaceInterval

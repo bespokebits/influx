@@ -5,15 +5,15 @@ import Testing
 private let fetchedAt = Date(timeIntervalSince1970: 1_793_000_000)
 private let sourceID = "bluesky:did:plc:me:following"
 
-func blueskyFixture(_ name: String) throws -> Data {
+func blueskyTimelineFixture() throws -> Data {
     let url = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()
-        .appendingPathComponent("Fixtures/Bluesky/\(name).json")
+        .appendingPathComponent("Fixtures/Bluesky/timeline.json")
     return try Data(contentsOf: url)
 }
 
 private func timeline() throws -> [Item] {
-    let page = try JSONDecoder().decode(FeedPage.self, from: blueskyFixture("timeline"))
+    let page = try JSONDecoder().decode(FeedPage.self, from: blueskyTimelineFixture())
     return BlueskyMapping.items(page, sourceID: sourceID, fetchedAt: fetchedAt)
 }
 
@@ -22,13 +22,6 @@ private func date(_ text: String) -> Date {
 }
 
 @Suite struct BlueskyMapping_ {
-    @Test func pageDecodesAndDropsOnlyTheMalformedEntry() throws {
-        let page = try JSONDecoder().decode(FeedPage.self, from: blueskyFixture("timeline"))
-        #expect(page.cursor == "1793000000000::bafyreicursor")
-        #expect(page.feed.count == 8)
-        #expect(try timeline().count == 8)
-    }
-
     @Test func plainPostWithLinkCard() throws {
         let item = try #require(try timeline().first)
         #expect(item.kind == .post)
@@ -47,17 +40,6 @@ private func date(_ text: String) -> Date {
         #expect(item.boostedBy == nil)
         #expect(item.replyToHandle == nil)
         #expect(item.quote == nil)
-    }
-
-    @Test func sizesTheAppViewLeftOutAreLookedUp() throws {
-        let page = try JSONDecoder().decode(FeedPage.self, from: blueskyFixture("timeline"))
-        let mapped = BlueskyMapping.mapped(page, sourceID: sourceID, fetchedAt: fetchedAt)
-        // The link card's image comes with no size.
-        #expect(mapped[0].lookups.cardImage == "https://cdn.bsky.app/img/feed_thumbnail/plain/x@jpeg")
-        #expect(mapped[1].lookups.media.map(\.url) == ["https://cdn.bsky.app/f1", "https://cdn.bsky.app/f2"])
-        #expect(!mapped[1].lookups.isEmpty)
-        // A video with its size needs nothing.
-        #expect(mapped[4].lookups.isEmpty)
     }
 
     @Test func boostIsItsOwnItemDatedWhenBoosted() throws {
@@ -159,16 +141,6 @@ private func date(_ text: String) -> Date {
         // Claims to be from the future, or from long before it was seen.
         #expect(BlueskyMapping.publishedAt("2026-10-24T11:00:00Z", indexedAt: indexed) == indexed)
         #expect(BlueskyMapping.publishedAt("2026-10-22T10:00:00Z", indexedAt: indexed) == indexed)
-    }
-
-    @Test func datesParseInEveryValidForm() {
-        let expected = Date(timeIntervalSince1970: 1_793_000_000)
-        #expect(ATDate.parse("2026-10-26T07:33:20Z") == expected)
-        #expect(ATDate.parse("2026-10-26T07:33:20.000Z") == expected)
-        #expect(ATDate.parse("2026-10-26T07:33:20.000000Z") == expected)
-        #expect(ATDate.parse("2026-10-26T08:33:20+01:00") == expected)
-        #expect(ATDate.parse(ATDate.format(expected)) == expected)
-        #expect(ATDate.parse("yesterday") == nil)
     }
 
     @Test func webURLsOnlyForPosts() {

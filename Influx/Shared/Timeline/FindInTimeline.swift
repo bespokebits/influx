@@ -12,7 +12,7 @@ import InfluxKit
 final class TimelineFind {
     /// Whether the search field shows.
     var isPresented = false {
-        didSet { if !isPresented, oldValue { clear() } }
+        didSet { if !isPresented, oldValue { query = "" } }
     }
     /// What the reader typed. Each change searches again, cancelling the
     /// search before.
@@ -62,15 +62,6 @@ final class TimelineFind {
         Task { [jumps] in
             jumps.timeline?.jump(toResult: key)
         }
-    }
-
-    private func clear() {
-        searching?.cancel()
-        searching = nil
-        if !query.isEmpty { query = "" }
-        results = []
-        words = []
-        isCurrent = true
     }
 
     private func search() {

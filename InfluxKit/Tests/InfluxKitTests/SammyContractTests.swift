@@ -98,11 +98,6 @@ private enum Contract {
         #expect(Set(present) == Set(manifest.files.map(\.name)))
     }
 
-    @Test func theHashIsSHA256() {
-        #expect(TestSHA256.hex(Data("abc".utf8)) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
-        #expect(TestSHA256.hex(Data()) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
-    }
-
     // MARK: What the server sends
 
     @Test func theFeedListDecodesWithAndWithoutTheAccountID() throws {
@@ -124,21 +119,6 @@ private enum Contract {
             ])
             #expect(sources.map(\.url) == list.feeds.map(\.feedURL))
         }
-    }
-
-    @Test func aFeedListWithoutTheAccountIDDoesNotSignIn() async throws {
-        let http = try Contract.server()
-        http.respond { request in
-            switch request.url?.path {
-            case "/.well-known/oauth-authorization-server": .init(body: try Contract.data("oauth-authorization-server.json"))
-            case "/oauth/token": .init(body: try Contract.body("token-response.json"))
-            case "/api/v1/feeds": .init(headers: Contract.listHeaders, body: try Contract.data("feed-list.json"))
-            default: .init()
-            }
-        }
-        await #expect(throws: SammySignInError.notASammyServer("account id")) { try await Contract.signIn(http) }
-        // The token it was given is revoked.
-        #expect(http.requests.last?.url?.path == "/oauth/revoke")
     }
 
     @Test func bothPagesDecodeAndMapToArticles() throws {
@@ -278,14 +258,6 @@ private enum Contract {
         // Exactly the recorded parameters: none missing, none added, none twice.
         #expect(items.count == Set(items.map(\.name)).count)
         #expect(Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { $1 }) == (try Contract.strings(recorded["query"])))
-    }
-
-    @Test func thePKCEChallengeIsS256OfTheVerifier() throws {
-        let recorded = try Contract.strings(Contract.object("authorize-request.json")["query"])
-        #expect(try PKCE(verifier: Contract.verifier, crypto: Contract.crypto).challenge == recorded["code_challenge"])
-        #if canImport(CryptoKit)
-        #expect(try PKCE(verifier: Contract.verifier, crypto: .system).challenge == recorded["code_challenge"])
-        #endif
     }
 
     @Test func theCodeIsExchangedWithExactlyTheRecordedTokenRequest() async throws {

@@ -188,11 +188,15 @@ public struct SammyFeedConnector: Connector {
            let since = validators.since.flatMap(sameOrigin) {
             return try await sinceRead(validators, at: since, feed, from: source, request: request)
         }
-        // A validator is only good for the representation it came with. Once
-        // a hold on since links is over, the top page is read whole, so its
-        // link is seen even when nothing above the stored posts has changed.
+        // A validator is only good for the representation it came with, so
+        // one saved in a format the feed is now known not to hold isn't
+        // sent. Once a hold on since links is over, the top page is read
+        // whole, so its link is seen even when nothing above the stored
+        // posts has changed.
         let holdIsOver = validators?.sinceHeldUntil.map { $0 <= request.now } ?? false
-        let etag = holdIsOver ? nil : validators.flatMap { $0.accept == feed.accept ? $0.etag : nil }
+        let etag = holdIsOver ? nil : validators.flatMap {
+            $0.accept == feed.accept && Self.mayHold($0.format, feed) ? $0.etag : nil
+        }
         return try await topRead(validators, etag: etag, feed, from: source, request: request)
     }
 
@@ -463,11 +467,6 @@ public struct SammyFeedConnector: Connector {
 
     // MARK: Responses
 
-    /// The page in a 200 response, by its `Content-Type` and its body. A
-    /// rich response must be a rich page of this version for this feed; an
-    /// article response must be JSON Feed with no `format`. A source known
-    /// to hold posts is never read as articles, nor one known to hold
-    /// articles as posts, and a response that is neither is refused.
     /// Whether a page saved in `format` can be the feed's, given what it is
     /// known to hold. An unknown format or kind rules nothing out.
     private static func mayHold(_ format: SammyPage.Format?, _ feed: Feed) -> Bool {
@@ -488,6 +487,11 @@ public struct SammyFeedConnector: Connector {
         }
     }
 
+    /// The page in a 200 response, by its `Content-Type` and its body. A
+    /// rich response must be a rich page of this version for this feed; an
+    /// article response must be JSON Feed with no `format`. A source known
+    /// to hold posts is never read as articles, nor one known to hold
+    /// articles as posts, and a response that is neither is refused.
     private func parse(_ data: Data, _ response: HTTPURLResponse, _ feed: Feed) throws -> SammyPage {
         switch SammyNegotiation.representation(of: response) {
         case .rich?:
@@ -872,8 +876,6 @@ struct SammyFeedList: Decodable, Sendable {
         }
         if representation == .rich {
             list.feeds = list.feeds.compactMap(\.classified)
-        } else {
-            for index in list.feeds.indices { list.feeds[index].itemKind = nil }
         }
         return list
     }

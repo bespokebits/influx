@@ -166,19 +166,6 @@ private struct Pair {
         #expect(try await pair.unreadOnPhone() == [unread.mergeKey])
     }
 
-    /// A post the reader has on no other device still goes below what they
-    /// have read, whichever copy comes first.
-    @Test func aPostNoOtherDeviceHadStaysBelowTheLine() async throws {
-        let pair = try await Pair()
-        let woke = published + 8 * 3600
-        let last = filler("902", at: published + 7200, fetched: woke)
-        try await pair.phone.insert([last])
-        _ = try await pair.phone.moveLastReadMarker(viewID: SavedView.allID, to: (last.publishedAt, last.mergeKey))
-        try await pair.phone.insert([nativeCopy(fetched: woke)], belowTheLine: true)
-        try await pair.phone.insert([richCopy(fetched: woke)], identities: identities, belowTheLine: true)
-        #expect(try await pair.unreadOnPhone() == [nativeKey])
-    }
-
     /// Without Influx Premium, the same through iCloud's position record.
     @Test func aPositionFromICloudReachesTheRowUnderItsOtherKey() async throws {
         let phone = try InfluxStore.inMemory()

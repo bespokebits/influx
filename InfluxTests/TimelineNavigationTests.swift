@@ -35,20 +35,12 @@ import Testing
     #expect(isNear(surface.viewportTop, bottom))
     timeline.jumpBack()
     #expect(isNear(surface.viewportTop, model.offsets[middle]))
-}
 
-@MainActor
-@Test func aJumpThatGoesNowhereKeepsThePlaceToGoBackTo() async throws {
-    let (timeline, surface, _) = try await openTimeline()
-    let model = timeline.model
-    surface.scroll(to: 0)
-    surface.scroll(to: model.offsets[model.count / 2])
+    // A jump that goes nowhere must preserve the way back.
     timeline.jumpToNewest()
-    // Already at the newest rows: nothing moves, and Jump Back still
-    // returns to the middle.
     timeline.jumpToNewest()
     timeline.jumpBack()
-    #expect(isNear(surface.viewportTop, model.offsets[model.count / 2]))
+    #expect(isNear(surface.viewportTop, model.offsets[middle]))
 }
 
 /// The iOS status bar goes to the marker when the reader is back above it,
@@ -839,11 +831,6 @@ func aPassiveMoveBeforeTheSaveKeepsTheLastReaderPosition(find: Bool) async throw
     #expect(isNear(surface.viewportTop, bottom))
 }
 
-// MARK: - Support
-
-
-/// Waits up to 10 s for `condition`, which the pause after scrolling or an
-/// update from the store makes true.
 // MARK: - Find in timeline
 
 /// A Find result is a jump that marks nothing read and leaves the reading
@@ -1060,21 +1047,6 @@ private func waitForPlace(_ key: String, in store: InfluxStore) async throws {
     #expect(saved?.mergeKey == key)
 }
 
-/// A switch a test flips while the timeline reads it.
-@MainActor
-private final class Flag {
-    var on: Bool
-    init(_ on: Bool) { self.on = on }
-}
-
-/// Which catch-up a test says is under way.
-@MainActor
-private final class Box {
-    var value: Int?
-    init(_ value: Int?) { self.value = value }
-}
-
-/// Within a point: holding a row in place adds heights up again.
 /// A post from the sample feed's first source, dated an hour before the
 /// timeline's first row and fetched now: a row that arrives late.
 private func latePost(_ id: String, in store: InfluxStore) async throws -> Item {
@@ -1489,6 +1461,8 @@ private func isNear(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 1 }
     #expect(TimelineController.visibleContent(in: store) == .drawing)
     surface.visibleRowsDrawn = true
     try await waitFor { TimelineController.visibleContent(in: store) != .drawing }
+    // A refresh under way doesn't keep a screen with posts covered.
+    #expect(TimelineController.visibleContent(in: store, isRefreshing: true) == TimelineController.visibleContent(in: store))
 }
 
 @MainActor
@@ -1503,6 +1477,8 @@ private func isNear(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 1 }
     timeline.start()
     timeline.use(RowEnvironment(width: 390, scale: 2, dark: false, typography: Typography()))
     try await waitFor { TimelineController.visibleContent(in: store) == .ready }
+    // With nothing to show, a refresh that may bring the first posts is waited for.
+    #expect(TimelineController.visibleContent(in: store, isRefreshing: true) == .loading)
     #expect(await TimelineController.placesPresented(in: store))
     withExtendedLifetime(surface) {}
 }
@@ -1510,9 +1486,9 @@ private func isNear(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 1 }
 
 /// Opens the sample timeline and waits until every row is in.
 @MainActor
-private func openTimeline(count: Int = 200, before: (InfluxStore) async throws -> Void = { _ in }) async throws -> (TimelineController, FakeSurface, InfluxStore) {
+private func openTimeline(before: (InfluxStore) async throws -> Void = { _ in }) async throws -> (TimelineController, FakeSurface, InfluxStore) {
     let store = try InfluxStore.inMemory()
-    try await SeedFeed.load(into: store, count: count)
+    try await SeedFeed.load(into: store, count: 200)
     try await before(store)
     let expected = try await store.rows(inView: SavedView.allID).count
     let timeline = TimelineController(store: store)

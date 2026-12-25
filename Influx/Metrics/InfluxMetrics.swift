@@ -50,8 +50,6 @@ public func influx_metrics_start(_ ready: @escaping Ready, _ deliver: @escaping 
     }
 }
 
-/// Whether the App Store's signed record of this install says it is a test
-/// build: TestFlight's or a development-signed one, not the App Store's.
 private func isTestBuild() async -> Bool {
     do {
         guard case let .verified(transaction) = try await AppTransaction.shared else {
@@ -75,10 +73,8 @@ private final class Subscriber: NSObject, MXMetricManagerSubscriber, Sendable {
     }
 
     func didReceive(_ payloads: [MXMetricPayload]) {
-        // TestFlight and development-signed installs both report
-        // (influx-dev#293); their build numbers tell them apart. A payload
-        // that spans an update mixes two builds' figures, which can't be
-        // told apart, so it is left out.
+        // A payload that spans an update mixes figures from two builds.
+        // The figures can't be separated, so leave that payload out.
         let kept = payloads.filter { !$0.includesMultipleApplicationVersions }
         guard !kept.isEmpty, let json = try? JSONEncoder().encode(kept.map(Measured.init)) else { return }
         deliver(json as NSData)

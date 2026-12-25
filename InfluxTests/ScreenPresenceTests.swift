@@ -20,13 +20,6 @@ import Testing
         return (presence, h)
     }
 
-    @Test func startingSaysWhatItIsNow() {
-        let (presence, h) = watching()
-        #expect(h.said == [true])
-        presence.start()
-        #expect(h.said == [true])
-    }
-
     @Test func aWindowCoveredOrMinimisedGoesOffScreenAndBack() {
         let (presence, h) = watching()
         h.visible = false
@@ -39,6 +32,7 @@ import Testing
 
     @Test func onlyAChangeIsSaid() {
         let (presence, h) = watching()
+        presence.start()
         for name in ScreenPresence.changes {
             h.center.post(name: name, object: nil)
         }

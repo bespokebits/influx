@@ -9,7 +9,6 @@ import Foundation
 // Every body is JSON coded by `SyncServiceCoding`, the one place that fixes
 // how dates and keys are written.
 
-/// Facts about the contract itself.
 public enum SyncServiceContract {
     /// The version of the paths: every path starts with `/v<version>/`.
     /// A later version of the document that only adds endpoints, events

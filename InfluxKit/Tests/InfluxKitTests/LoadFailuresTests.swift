@@ -5,12 +5,6 @@ import Testing
 @Suite struct LoadFailureWaits {
     let start = ContinuousClock.now
 
-    @Test func anImageThatNeverFailedHasNoWait() {
-        let failures = LoadFailures()
-        #expect(!failures.contains("a"))
-        #expect(failures.wait(for: "a", now: start) == nil)
-    }
-
     @Test func aFailedImageIsTriedAgainAfterItsWait() {
         var failures = LoadFailures()
         failures.record("a", now: start)

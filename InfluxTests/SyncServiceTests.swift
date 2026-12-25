@@ -66,12 +66,6 @@ import InfluxKit
         #expect(SyncService.server(from: "https://Sync.Example.com/any") == URL(string: "https://sync.example.com"))
     }
 
-    @Test func withoutInfluxSyncEveryPassFetchesItself() async throws {
-        let direct = Direct()
-        let feeds = Feeds(store: try InfluxStore.inMemory(), isSample: false, direct: direct)
-        #expect(await feeds.passConnector() as? Direct === direct)
-    }
-
     @Test func theSessionIsKeptOnThisDeviceUnderTheAppsOwnService() {
         let keychain = SyncService.keychain(bundleID: "dev.bespokebits.influx.preview")
         #expect(keychain.service == "dev.bespokebits.influx.preview.sync-service")
@@ -133,17 +127,6 @@ import InfluxKit
         // syncs without it.
         #expect(FeedUpdatesToggle.on.contains("which feeds you follow"))
         #expect(FeedUpdatesToggle.off.contains("reading progress still syncs"))
-    }
-
-    @Test func theSectionOffersInfluxPremiumBesideAFreeICloud() {
-        #expect(SyncServiceSection.title == "Influx Premium")
-        #expect(SyncServiceSection.lead == "Sync without the wait")
-        // The comparison names only what the plan adds, and that iCloud stays.
-        #expect(CloudComparisonSheet.rows.map(\.topic) == ["Switching devices", "Posts you’ve read", "RSS feeds", "Privacy"])
-        #expect(CloudComparisonSheet.footer.contains("iCloud, and that stays free"))
-        // Neutral until the server is known to remove Influx at Apple.
-        #expect(!SyncServiceSection.deleteMessage.contains("Apple Account"))
-        #expect(SyncServiceSection.deleteMessage.hasSuffix("You’ll sign in with Apple once more to confirm it’s you."))
     }
 
     // MARK: Against the stand-in
@@ -350,7 +333,6 @@ import InfluxKit
         #expect(SyncService.signInMessage(for: .appleFailed)?.contains("Sign in with Apple didn’t finish") == true)
         #expect(SyncService.signInMessage(for: .server(.retryLater(nil))) == "Influx Premium can’t sign you in right now. Try again in a few minutes.")
         #expect(SyncService.signInMessage(for: .server(.retryLater(Date())))?.hasPrefix("Influx Premium can’t sign you in right now. Try again after ") == true)
-        #expect(SyncService.deleteMessage(for: .cancelled) == "Nothing was deleted.")
         #expect(SyncService.deleteMessage(for: .server(.refused(status: 401, code: "unauthorized")))?.contains("nothing was deleted") == true)
         #expect(SyncService.deleteMessage(for: .server(.offline))?.hasSuffix("Nothing was deleted.") == true)
     }

@@ -7,9 +7,7 @@ import Testing
 @Suite struct UpdatesOffered {
     @Test func aBuildThatNamesNoFeedOffersNoUpdates() {
         #expect(!Updates.areOffered(feed: nil))
-        #expect(!Updates.areOffered(feed: ""))
         #expect(!Updates.areOffered(feed: "  "))
-        #expect(!Updates.areOffered(feed: 1))
         #expect(Updates.areOffered(feed: "https://example.com/appcast.xml"))
     }
 

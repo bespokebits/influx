@@ -7,8 +7,8 @@ import InfluxKit
 @Suite struct ReaderBoostLine {
     private let written = Date(timeIntervalSince1970: 1_800_000_000)
 
-    private func post(source: String = "m", boostedBy: String?, boostedAfter seconds: TimeInterval = 0) -> Item {
-        Item(sourceID: source, remoteID: "1", kind: .post, mergeKey: "https://example.social/1",
+    private func post(boostedBy: String?, boostedAfter seconds: TimeInterval = 0) -> Item {
+        Item(sourceID: "m", remoteID: "1", kind: .post, mergeKey: "https://example.social/1",
              authorName: "Ana", authorHandle: "@ana@example.social", body: "Hello",
              url: "https://example.social/@ana/1", publishedAt: written, fetchedAt: written.addingTimeInterval(7200),
              sortDate: written.addingTimeInterval(seconds), boostedBy: boostedBy)
@@ -26,10 +26,6 @@ import InfluxKit
         return try #require(rows.first)
     }
 
-    @Test func aPostNoOneBoostedHasNoLine() async throws {
-        #expect(ReaderBoost.line(for: try await row([post(boostedBy: nil)])) == nil)
-    }
-
     @Test func aBoostNamesItsBoosterAndWhenItWasBoosted() async throws {
         let row = try await row([post(boostedBy: "Mira Okonkwo", boostedAfter: 3600)])
         let line = try #require(ReaderBoost.line(for: row))
@@ -42,13 +38,11 @@ import InfluxKit
     @Test func aBoostWithoutItsOwnTimeNamesOnlyTheBooster() async throws {
         let row = try await row([post(boostedBy: "Mira Okonkwo", boostedAfter: 30)])
         #expect(ReaderBoost.line(for: row) == "Boosted by Mira Okonkwo")
-    }
-
-    /// A row joined from an unboosted copy and a boosted one is boosted,
-    /// whichever copy the Reader opens.
-    @Test func aJoinedRowKeepsTheBoostOfAnyCopy() async throws {
-        let row = try await row([post(source: "a", boostedBy: nil), post(source: "b", boostedBy: "Mira Okonkwo", boostedAfter: 3600)])
-        let line = try #require(ReaderBoost.line(for: row))
-        #expect(line.hasPrefix("Boosted by Mira Okonkwo"))
+        #expect(RowText.boostDate(row) == nil)
+        #expect(RowText.time(row, Typography(scale: 1)).string == " · \(written.formatted(.dateTime.weekday(.abbreviated).hour().minute()))")
+        var reply = post(boostedBy: nil)
+        #expect(ReaderBoost.line(for: try await self.row([reply])) == nil)
+        reply.replyToHandle = "@bo@example.social"
+        #expect(ReaderBoost.line(for: try await self.row([reply])) == nil)
     }
 }

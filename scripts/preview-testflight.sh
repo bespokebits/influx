@@ -74,7 +74,10 @@
 # every committed file does. The address is never written in the
 # repository: keep it in devices.conf or the environment. For Influx it
 # stands in for the Xcode Cloud workflow's variable of the same name, and
-# the run says only whether it is set.
+# the run says only whether it is set. INFLUX_PREMIUM=off, for Influx only,
+# builds it with no server and no subscription, whatever devices.conf says:
+# the app then has no Influx Premium and never mentions it, as the Mac
+# download (ADR 0062).
 #
 # Its subscription (ADR 0051) is named the same way, for each app on its own,
 # so that Influx Preview can sell it before Influx does. The product is
@@ -123,6 +126,16 @@ env_sync_product="${!product_name:-}" env_sync_terms="${INFLUX_SYNC_TERMS:-}" en
 [[ -f "$devices_env" ]] && source "$devices_env"
 read -r -a xcodebuild_cmd <<<"${env_xcodebuild:-${INFLUX_XCODEBUILD:-${INFLUX_LOCAL_XCODEBUILD:-xcodebuild}}}"
 sync_server="${env_sync_server:-${INFLUX_SYNC_SERVER:-}}"
+case "${INFLUX_PREMIUM:-}" in
+  "") ;;
+  off)
+    if [[ "$app" != influx ]]; then
+      echo "$me: INFLUX_PREMIUM=off is for Influx; Influx Preview has a switch in Settings" >&2
+      exit 2
+    fi
+    sync_server="" ;;
+  *) echo "$me: INFLUX_PREMIUM can only be off" >&2; exit 2 ;;
+esac
 # An https origin and nothing else: a dotted host of letters, digits and
 # hyphens, an optional port, no path, query or user.
 if [[ -n "$sync_server" && ! "$sync_server" =~ ^https://[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+(:[0-9]{1,5})?$ ]]; then
@@ -135,6 +148,8 @@ sync_setting=()
 sync_product="${env_sync_product:-${!product_name:-}}"
 sync_terms="${env_sync_terms:-${INFLUX_SYNC_TERMS:-}}"
 sync_privacy="${env_sync_privacy:-${INFLUX_SYNC_PRIVACY:-}}"
+# With no server there is nothing to sell.
+if [[ "${INFLUX_PREMIUM:-}" == off ]]; then sync_product=""; fi
 if [[ -n "$sync_product" ]]; then
   if [[ ! "$sync_product" =~ ^[A-Za-z0-9._]{1,100}$ ]]; then
     echo "$me: $product_name must be an App Store product ID, such as com.example.app.monthly" >&2

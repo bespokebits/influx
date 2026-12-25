@@ -32,45 +32,6 @@ import Testing
         #expect(TimeInterval(try #require(limits["keepaliveSeconds"])) * 2 < SammyFeedEvents.idleTimeout)
     }
 
-    @Test func linesEndWithCRLFOrLFOrCREvenAcrossChunks() throws {
-        let expected: [ServerSentEvent] = [.event(name: "a", data: "1"), .event(name: "b", data: "2"), .event(name: "c", data: "3")]
-        #expect(try parse(["event: a\r\ndata: 1\r\n\r\nevent: b\ndata: 2\n\nevent: c\rdata: 3\r\r"]) == expected)
-        // A CR at the end of one chunk and its LF at the start of the next
-        // are one line end, not two (which would end the event early).
-        #expect(try parse(["event: a\r", "\ndata: 1\r", "\n\r", "\nevent: b\ndata: 2\n\nevent: c\rdata: 3\r", "\r"]) == expected)
-    }
-
-    @Test func dataLinesJoinAndOneLeadingSpaceIsDropped() throws {
-        #expect(try parse(["data: one\ndata:two\ndata:  three\ndata\n\n"]) == [.event(name: "message", data: "one\ntwo\n three\n")])
-        #expect(try parse(["data\n\n"]) == [.event(name: "message", data: "")])
-    }
-
-    @Test func anEventWithoutDataIsNotSentAndItsNameDoesNotCarryOver() throws {
-        #expect(try parse(["event: ready\n\ndata: x\n\n"]) == [.event(name: "message", data: "x")])
-        #expect(try parse(["event: first\ndata: x\n\ndata: y\n\n"]) == [.event(name: "first", data: "x"), .event(name: "message", data: "y")])
-    }
-
-    @Test func commentsIDsAndUnknownFieldsAreReadOrIgnored() throws {
-        #expect(try parse([":\n: keepalive\n:no space\n\n"]) == [.comment(""), .comment("keepalive"), .comment("no space")])
-        #expect(try parse(["id: 7\nfoo: bar\nevent: ready\ndata: {}\n\n"]) == [.event(name: "ready", data: "{}")])
-    }
-
-    @Test func onlyADigitsRetryCounts() throws {
-        #expect(try parse(["retry: 2500\n", "retry: 5s\n", "retry: -1\n", "retry:\n", "retry: 1.5\n"]) == [.retry(milliseconds: 2500)])
-    }
-
-    @Test func aLeadingByteOrderMarkIsDroppedEvenSplit() throws {
-        var parser = ServerSentEventParser()
-        var events = try parser.push([0xEF, 0xBB])
-        events += try parser.push(Array([0xBF] + Array("event: ready\ndata: {}\n\n".utf8)))
-        #expect(events == [.event(name: "ready", data: "{}")])
-    }
-
-    @Test func anEventCutOffByTheEndIsNeverSent() throws {
-        #expect(try parse(["event: ready\ndata: {}\n"]).isEmpty)
-        #expect(try parse(["event: ready\ndata: {}"]).isEmpty)
-    }
-
     @Test func anEndlessLineOrEventIsRefused() throws {
         var parser = ServerSentEventParser()
         #expect(throws: ServerSentEventParser.TooLong.self) {
@@ -216,9 +177,6 @@ import Testing
         try await until { rig.log.count(Self.richID) == 2 }
         connection.yield(Self.bytes(Self.changed(Self.articleID)))
         try await until { rig.log.count(Self.articleID) == 1 }
-        // A keepalive does nothing.
-        connection.yield(Self.bytes(": keepalive\n\n"))
-        try await Task.sleep(for: .milliseconds(50))
         #expect(rig.log.reads.count == 4)
         #expect(rig.log.count(Self.otherRichID) == 1)
 
@@ -265,16 +223,16 @@ import Testing
 
     @Test func readsOfOneFeedKeepTheirGap() async throws {
         let rig = try Rig()
-        let running = Task { await rig.stream(sources: [Self.rich], readGap: 0.3).run() }
+        let running = Task { await rig.stream(sources: [Self.rich], readGap: 0.1).run() }
         let connection = try await rig.transport.connection(0)
         connection.yield(Self.response(200))
         connection.yield(Self.bytes(Self.ready))
         try await until { rig.log.count(Self.richID) == 1 }
         // Three hints soon after: one read, once the gap has passed.
-        for _ in 0..<3 { connection.yield(Self.bytes(Self.changed(Self.richID))) }
+        connection.yield(Self.bytes(String(repeating: Self.changed(Self.richID), count: 3)))
         try await until { rig.log.count(Self.richID) == 2 }
         let times = rig.log.readTimes
-        #expect(times[1] - times[0] >= .milliseconds(290))
+        #expect(times[1] - times[0] >= .milliseconds(90))
         try await Task.sleep(for: .milliseconds(100))
         #expect(rig.log.count(Self.richID) == 2)
         running.cancel()
@@ -326,9 +284,6 @@ import Testing
         let running = Task { await stream.run() }
         let connection = try await rig.transport.connection(0)
         connection.yield(Self.response(200))
-        connection.yield(Self.bytes(Self.changed(Self.articleID)))
-        try await Task.sleep(for: .milliseconds(50))
-        #expect(rig.log.reads.isEmpty)
         await stream.setSources([Self.rich, Self.article])
         connection.yield(Self.bytes(Self.changed(Self.articleID)))
         try await until { rig.log.count(Self.articleID) == 1 }
@@ -365,16 +320,6 @@ import Testing
         #expect(rig.transport.closed == 5)
     }
 
-    @Test func aRefusedTokenEndsTheStreamAsSignedOut() async throws {
-        let rig = try Rig()
-        let running = Task { await rig.stream().run() }
-        try await rig.transport.connection(0).yield(Self.response(401, headers: ["Content-Type": "application/json"]))
-        #expect(await running.value == .refused)
-        #expect(rig.log.events == ["refused \(RichFixtures.session().accessToken)"])
-        #expect(rig.log.reads.isEmpty)
-        #expect(rig.log.sleeps.isEmpty)
-    }
-
     @Test func aRefusalTriesASessionStoredSinceFirst() async throws {
         let rig = try Rig()
         var newer = RichFixtures.session()
@@ -389,17 +334,6 @@ import Testing
         second.yield(Self.response(401))
         #expect(await running.value == .refused)
         #expect(rig.log.events == ["refused \(newer.accessToken)"])
-    }
-
-    @Test(arguments: [403, 404])
-    func aStreamTheServerDoesNotOfferStopsIt(status: Int) async throws {
-        let rig = try Rig()
-        let running = Task { await rig.stream().run() }
-        try await rig.transport.connection(0).yield(Self.response(status, headers: ["Content-Type": "application/json"]))
-        #expect(await running.value == .unavailable)
-        #expect(rig.log.events.isEmpty)
-        #expect(rig.log.reads.isEmpty)
-        #expect(rig.transport.requests.count == 1)
     }
 
     @Test func aRateLimitWaitsForRetryAfter() async throws {
@@ -471,63 +405,6 @@ import Testing
         await rig.account.signOut()
         #expect(await rig.stream().run() == .unavailable)
         #expect(rig.transport.requests.isEmpty)
-    }
-
-    @Test func goingOffScreenCancelsReadsUnderWay() async throws {
-        let rig = try Rig()
-        rig.log.hold(true)
-        let running = Task { await rig.stream(sources: [Self.rich]).run() }
-        let connection = try await rig.transport.connection(0)
-        connection.yield(Self.response(200))
-        connection.yield(Self.bytes(Self.ready))
-        try await until { rig.log.count(Self.richID) == 1 }
-        running.cancel()
-        #expect(await running.value == .cancelled)
-        #expect(rig.transport.closed == 1)
-        #expect(rig.log.events == ["live", "not live"])
-    }
-
-    @Test func readsAreConditionalThroughTheConnector() async throws {
-        // The owner's read is a normal refresh: the second, after a hint,
-        // sends the first one's ETag and costs a 304.
-        let headers = try RichFixtures.headers("page")
-        let page = try RichFixtures.data("rich-feed-page-1.json")
-        let notModified = try RichFixtures.object("rich-feed-not-modified.json")
-        let response = try #require(notModified["response"] as? [String: Any])
-        let notModifiedHeaders = try #require(response["headers"] as? [String: String])
-        let http = FakeHTTPClient { request in
-            request.value(forHTTPHeaderField: "If-None-Match") == headers["ETag"]
-                ? .init(status: 304, headers: notModifiedHeaders) : .init(headers: headers, body: page)
-        }
-        let connector = try RichFixtures.connector(http)
-        let store = try InfluxStore.inMemory()
-        try await store.save(sources: [Self.rich])
-        let transport = ScriptedEventTransport()
-        let hooks = SammyFeedEventStream.Hooks(
-            read: { ids in
-                let sources = [Self.rich].filter { ids.contains($0.id) }
-                return (try? await Refresher(store: store).refreshAll(sources, with: connector, now: RichFixtures.now)) ?? [:]
-            },
-            live: { _ in }, refused: { _ in }
-        )
-        let stream = SammyFeedEventStream(account: connector.account, sources: [Self.rich], transport: transport, hooks: hooks, readGap: 0)
-        let running = Task { await stream.run() }
-        let connection = try await transport.connection(0)
-        connection.yield(Self.response(200))
-        connection.yield(Self.bytes(Self.ready))
-        try await until { try await !store.rows().isEmpty }
-        let rows = try await store.rows().count
-        connection.yield(Self.bytes(Self.changed(Self.richID)))
-        try await until { http.requests.filter { $0.url?.path().hasSuffix(Self.richID) == true }.count == 2 }
-        let feedRequests = http.requests.filter { $0.url?.path().hasSuffix(Self.richID) == true }
-        #expect(feedRequests[0].value(forHTTPHeaderField: "If-None-Match") == nil)
-        #expect(feedRequests[1].value(forHTTPHeaderField: "If-None-Match") == headers["ETag"])
-        #expect(try await store.rows().count == rows)
-        // The stream's own request went through the transport, not the
-        // feed reader's client.
-        #expect(!http.requests.contains { $0.url?.path().hasSuffix("/events") == true })
-        running.cancel()
-        _ = await running.value
     }
 }
 

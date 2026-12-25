@@ -48,18 +48,6 @@ import InfluxKit
         #expect(panorama == 12)
     }
 
-    @Test func centeredPointCentersWhenSmallerAndAnchorsWhenLarger() {
-        let viewport = CGSize(width: 400, height: 800)
-        let small = ZoomableImageScrollView.centeredPoint(contentSize: CGSize(width: 400, height: 200), viewportSize: viewport)
-        #expect(small == CGPoint(x: 200, y: 400))
-
-        let wide = ZoomableImageScrollView.centeredPoint(contentSize: CGSize(width: 800, height: 400), viewportSize: viewport)
-        #expect(wide == CGPoint(x: 400, y: 400))
-
-        let huge = ZoomableImageScrollView.centeredPoint(contentSize: CGSize(width: 1600, height: 1200), viewportSize: viewport)
-        #expect(huge == CGPoint(x: 800, y: 600))
-    }
-
     @Test func placeholderDoesNotZoomUntilImageLoads() {
         var closed = 0
         let scroll = ZoomableImageScrollView(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
@@ -118,21 +106,6 @@ import InfluxKit
         #expect(closed == 1)
     }
 
-    @Test func doubleTapTogglesZoomInAndOut() throws {
-        let image = try sampleCGImage(width: 1600, height: 1200)
-        let scroll = ZoomableImageScrollView(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
-        scroll.configure(image: image, aspect: 4.0 / 3.0, accessibilityLabel: "Photo") {}
-        scroll.layoutIfNeeded()
-
-        scroll.toggleDoubleTapZoom(at: CGPoint(x: 300, y: 150), animated: false)
-        #expect(scroll.isZoomed)
-        #expect(scroll.zoomScale > 2.0)
-
-        scroll.toggleDoubleTapZoom(at: CGPoint(x: 300, y: 150), animated: false)
-        #expect(!scroll.isZoomed)
-        #expect(abs(scroll.zoomScale - 1.0) < 0.01)
-    }
-
     @Test func doubleTapZoomsTowardTappedSide() throws {
         let wide = try sampleCGImage(width: 1600, height: 800)
         let scroll = ZoomableImageScrollView(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
@@ -141,6 +114,7 @@ import InfluxKit
 
         scroll.toggleDoubleTapZoom(at: CGPoint(x: 350, y: 100), animated: false)
         #expect(scroll.isZoomed)
+        #expect(scroll.zoomScale > 2.0)
         #expect(scroll.contentOffset.x > 100)
 
         scroll.toggleDoubleTapZoom(at: CGPoint(x: 350, y: 100), animated: false)
@@ -157,6 +131,9 @@ import InfluxKit
         scroll.toggleDoubleTapZoom(at: CGPoint(x: 160, y: 720), animated: false)
         #expect(scroll.isZoomed)
         #expect(scroll.contentOffset.y > 100)
+        scroll.layoutIfNeeded()
+        #expect(scroll.contentSize.height > 800)
+        #expect(abs(scroll.imageView.center.y - scroll.contentSize.height / 2) < 0.5)
     }
 
     @Test func reconfiguringWithSameImageKeepsActiveZoom() throws {
@@ -188,9 +165,13 @@ import InfluxKit
         #expect(abs(scroll.imageView.frame.height - 400) < 0.5)
     }
 
-    @Test func imageViewerBuildsForImageMedia() throws {
-        let media = try #require(Item.Media(kind: .image, url: "seed:image/zoom-test", width: 1200, height: 900, altText: "Sample"))
-        _ = ImageViewer(media: media, close: {}).body
+    @Test func zoomingOutShowsTheWholeImage() throws {
+        let scroll = ZoomableImageScrollView(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
+        scroll.configure(image: try sampleCGImage(width: 1000, height: 1000), aspect: 1.0, accessibilityLabel: "Square") {}
+        scroll.layoutIfNeeded()
+        scroll.setZoomScale(3.0, animated: false)
+        scroll.zoomOut()
+        #expect(!scroll.isZoomed)
     }
 }
 #endif

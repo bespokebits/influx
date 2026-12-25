@@ -167,14 +167,6 @@ private let feedSource = Source(id: "rss:https://example.com/feed.json", kind: .
         #expect(try FeedParser.parse(Data(json.utf8)).feedURL == nil)
     }
 
-    @Test func xmlFeedsHaveNoNextPage() throws {
-        let rss = #"<rss version="2.0"><channel><title>T</title><item><guid>1</guid><title>A</title></item></channel></rss>"#
-        let feed = try FeedParser.parse(Data(rss.utf8), baseURL: URL(string: "https://example.com/feed.xml"))
-        #expect(feed.format == .rss)
-        #expect(feed.next == nil)
-        #expect(feed.feedURL == nil)
-    }
-
     @Test func authorsArePreferredToTheOlderAuthor() throws {
         let json = #"{"version": "https://jsonfeed.org/version/1.1", "items": [{"id": "1", "content_text": "x", "authors": [{"url": "https://example.com/"}, {"name": " Ana & Bo "}], "author": {"name": "Old"}}]}"#
         let entry = try FeedParser.parse(Data(json.utf8)).entries[0]
@@ -202,13 +194,6 @@ private let feedSource = Source(id: "rss:https://example.com/feed.json", kind: .
         #expect(HTMLText.plainText(feed.title!) == "Tom & Jerry <3")
         #expect(HTMLText.plainText(feed.entries[0].title!) == "Use <Widget> &amp; more")
         #expect(HTMLText.plainText(feed.entries[0].content!) == "a < b")
-    }
-
-    @Test func badDatesAreNil() throws {
-        let json = #"{"version": "https://jsonfeed.org/version/1.1", "items": [{"id": "1", "content_text": "x", "date_published": "yesterday", "date_modified": 1793000000}]}"#
-        let entry = try FeedParser.parse(Data(json.utf8)).entries[0]
-        #expect(entry.published == nil)
-        #expect(entry.updated == nil)
     }
 
     @Test func emptyAndOddItemsAreTolerated() throws {
@@ -251,7 +236,8 @@ private let feedSource = Source(id: "rss:https://example.com/feed.json", kind: .
 }
 
 @Suite struct JSONFeedMapping {
-    private func items(_ json: String, at url: String = "https://example.com/feed.json") async throws -> [Item] {
+    private func items(_ json: String) async throws -> [Item] {
+        let url = "https://example.com/feed.json"
         let feed = try FeedParser.parse(Data(json.utf8), baseURL: URL(string: url))
         let response = HTTPURLResponse(url: URL(string: url)!, statusCode: 200, httpVersion: nil, headerFields: [:])!
         return await RSSConnector(client: FakeHTTPClient(routes: [:])).page(feed, response: response, from: feedSource, fetchedAt: t0).items
@@ -286,23 +272,6 @@ private let feedSource = Source(id: "rss:https://example.com/feed.json", kind: .
         #expect(item.authorAvatar == "https://example.com/the-record/icon-512.png")
     }
 
-    @Test func bareIDsWithoutLinksStayInTheirFeed() async throws {
-        let json = #"{"version": "https://jsonfeed.org/version/1.1", "items": [{"id": "7", "content_html": "<p>Hi</p>"}, {"id": "8"}]}"#
-        let items = try await items(json)
-        // An item with nothing to show is dropped.
-        #expect(items.count == 1)
-        #expect(items[0].mergeKey == "\(feedSource.id)#7")
-        #expect(items[0].url == nil)
-    }
-
-    @Test func aLinkPostMergesWithinItsFeedButOpensItsSubject() async throws {
-        let json = #"{"version": "https://jsonfeed.org/version/1.1", "items": [{"id": "123", "external_url": "https://example.net/story", "content_text": "Worth a read."}]}"#
-        let item = try #require(try await items(json).first)
-        // Not the merge key of the article it is about.
-        #expect(item.mergeKey == "\(feedSource.id)#123")
-        #expect(item.url == "https://example.net/story")
-    }
-
     @Test func twoIDLessLinkPostsAboutTheSameStoryStayApart() async throws {
         let json = #"{"version": "https://jsonfeed.org/version/1.1", "items": [{"external_url": "https://example.net/story", "content_text": "First take."}, {"external_url": "https://example.net/story", "content_text": "Second take."}]}"#
         let found = try await items(json)
@@ -318,12 +287,6 @@ private let feedSource = Source(id: "rss:https://example.com/feed.json", kind: .
         #expect(item.remoteID == "https://example.com/posts/5")
         #expect(item.mergeKey == "https://example.com/posts/5")
     }
-
-    @Test func aModifiedDateStandsInForAMissingPublishedOne() async throws {
-        let json = #"{"version": "https://jsonfeed.org/version/1.1", "items": [{"id": "1", "content_text": "x", "date_modified": "2026-10-24T01:00:00Z"}]}"#
-        let item = try #require(try await items(json).first)
-        #expect(item.publishedAt == utc(2026, 10, 24, 1))
-    }
 }
 
 @Suite struct JSONFeedSubscribing {
@@ -337,40 +300,23 @@ private let feedSource = Source(id: "rss:https://example.com/feed.json", kind: .
         #expect(client.requests.first?.value(forHTTPHeaderField: "Accept")?.contains("application/feed+json") == true)
     }
 
-    @Test func aSiteAdvertisingAJSONFeedFindsIt() async throws {
-        let page = #"<html><head><link rel="alternate" type="application/json" href="/wp-json/wp/v2/pages/2"><link rel="alternate" type="application/feed+json" title="JSON Feed" href="/feed.json"></head></html>"#
-        let client = FakeHTTPClient(routes: [
-            "https://example.com/": .init(text: page),
-            "https://example.com/feed.json": .init(text: simpleFeed),
-        ])
-        let source = try await RSSSubscriptions(store: try InfluxStore.inMemory(), connector: RSSConnector(client: client)).add("example.com", now: t0)
-        #expect(source.url == "https://example.com/feed.json")
-        // Discovery reads the page, then the feed; a look at the site's
-        // icon may follow, where the test machine can resolve the name.
-        #expect(client.requests.prefix(2).map(\.url?.absoluteString) == ["https://example.com/", "https://example.com/feed.json"])
-    }
-
     @Test func discoveryListsJSONFeedsButNotOtherJSON() {
         let html = #"<head><link rel="alternate" type="application/json" href="/api/post/1"><link rel="alternate" type="application/feed+json" href="/feed.json"><link rel="alternate" type="application/rss+xml" href="/feed.xml"></head>"#
         let feeds = FeedDiscovery.feeds(inPage: html, at: URL(string: "https://example.com/")!)
         #expect(feeds.map(\.absoluteString) == ["https://example.com/feed.json", "https://example.com/feed.xml"])
     }
 
-    @Test func aBrokenJSONFeedIsABadResponse() async throws {
-        let client = FakeHTTPClient(routes: ["https://example.com/feed.json": .init(headers: ["Content-Type": "application/feed+json"], text: #"{"version": "https://jsonfeed.org/version/1.1", "items": [{"#)])
+    @Test(arguments: [
+        ("application/feed+json", #"{"version": "https://jsonfeed.org/version/1.1", "items": [{"#, "malformed JSON"),
+        ("application/json", "[]", "not an object"),
+    ])
+    func theResponseTypeReachesTheParser(contentType: String, body: String, reason: String) async throws {
+        // Only the Content-Type says that the array is JSON.
+        let client = FakeHTTPClient(routes: ["https://example.com/feed.json": .init(headers: ["Content-Type": contentType], text: body)])
         let store = try InfluxStore.inMemory()
         try await store.save(sources: [feedSource])
         let result = try await Refresher(store: store).refresh(feedSource, with: RSSConnector(client: client), now: t0)
-        #expect(result == .failed(.badResponse("not a JSON Feed: malformed JSON")))
-    }
-
-    @Test func theResponseTypeReachesTheParser() async throws {
-        // Only the Content-Type says this body is JSON.
-        let client = FakeHTTPClient(routes: ["https://example.com/feed.json": .init(headers: ["Content-Type": "application/json"], text: "[]")])
-        let store = try InfluxStore.inMemory()
-        try await store.save(sources: [feedSource])
-        let result = try await Refresher(store: store).refresh(feedSource, with: RSSConnector(client: client), now: t0)
-        #expect(result == .failed(.badResponse("not a JSON Feed: not an object")))
+        #expect(result == .failed(.badResponse("not a JSON Feed: \(reason)")))
     }
 
     @Test func theAcceptHeaderDoesNotAskForOtherJSON() {

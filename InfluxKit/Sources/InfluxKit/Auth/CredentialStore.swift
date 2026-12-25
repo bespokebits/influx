@@ -57,11 +57,9 @@ public final class InMemoryCredentialStore: CredentialStore {
 /// Credentials kept in two stores, by account: for an app that shares
 /// another app's sign-ins but must keep some to itself (ADR 0042).
 ///
-/// Influx Preview reads the production app's keychain group, so the two apps
-/// share the sign-ins whose tokens never rotate. A Bluesky session can't be
-/// shared: its refresh tokens are single-use, and a second app spending one
-/// ends the session for both (ADR 0017). So those accounts go to `own`, a
-/// store the other app never reads, and each app signs them in by itself.
+/// Influx Preview reads the production app's keychain group for Sammy.
+/// Mastodon and Bluesky use each app's own store. Spending a single-use
+/// Bluesky refresh token in both apps ends the session for both (ADR 0017).
 public struct RoutedCredentialStore: CredentialStore {
     public let shared: any CredentialStore
     public let own: any CredentialStore
@@ -107,13 +105,11 @@ public struct RoutedCredentialStore: CredentialStore {
 /// on this device only, moves to iCloud Keychain the first time it's read.
 /// Without it (tests), items stay on this device.
 ///
-/// `syncsAccount` keeps some accounts on this device even then: those whose
-/// refresh tokens rotate (Bluesky). A spent refresh token used again
-/// is a replay, and the service ends the whole session for it, so two
-/// devices sharing one session sign each other out. Each device signs
-/// those accounts in by itself instead. An item of theirs an earlier
-/// Influx put in iCloud Keychain is claimed by the first device to read it:
-/// copied here and deleted from iCloud, so the others sign in afresh.
+/// `syncsAccount` keeps Mastodon and Bluesky accounts on this device.
+/// Sharing a Bluesky refresh token would let a second device spend it
+/// again, ending the session for both. The first device to read an older
+/// item for a local account copies it here and deletes it from iCloud
+/// Keychain. Other devices sign in afresh.
 ///
 /// It uses the data-protection keychain. A Mac build that isn't signed with
 /// a team (local and test builds) isn't allowed

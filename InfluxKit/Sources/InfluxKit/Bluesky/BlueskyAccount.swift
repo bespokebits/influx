@@ -205,10 +205,7 @@ public actor BlueskyAccount {
     }
 
     /// Any JSON body, or none; procedures whose answer Influx doesn't read.
-    struct Empty: Decodable, Sendable {
-        init() {}
-        init(from decoder: any Decoder) throws {}
-    }
+    struct Empty: Decodable, Sendable {}
 
     // MARK: Requests
 
@@ -217,6 +214,7 @@ public actor BlueskyAccount {
         let items = parameters.compactMap { name, value in value.map { URLQueryItem(name: name, value: $0) } }
         parts.queryItems = items.isEmpty ? nil : items
         var request = URLRequest(url: parts.url!)
+        request.timeoutInterval = AccountReads.timeout
         // The PDS forwards app.bsky calls to this app view.
         if viaAppView { request.setValue(Self.appView, forHTTPHeaderField: "atproto-proxy") }
         return try await call(method, request)
@@ -358,7 +356,7 @@ public actor BlueskyAccount {
 
     /// Replaces the session with a refreshed one, sharing a refresh already
     /// under way. Throws `ConnectorError.unauthorized` once the session has
-    /// ended, and then forgets the stored credentials. Throws `FetchPutOff`
+    /// ended, leaving the stored credentials in place. Throws `FetchPutOff`
     /// while the app's conditions don't allow a refresh to start.
     func refresh() async throws {
         // After sign-out, a refresh would store a new session again.

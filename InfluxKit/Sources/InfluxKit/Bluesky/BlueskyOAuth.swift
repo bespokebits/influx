@@ -53,7 +53,7 @@ public struct BlueskyClientConfiguration: Sendable {
     static let fluxClientID = "https://flux.bespokebits.dev/oauth/client-metadata.json"
     static let influxScope = "atproto transition:generic"
 
-    /// Influx as a public client, as tests and previews use it.
+    /// Influx as a public client, as tests use it.
     public static let influxPublic = BlueskyClientConfiguration(
         clientID: influxClientID,
         redirectURI: "dev.bespokebits.influx:/oauth/callback",
@@ -441,18 +441,28 @@ public struct BlueskyOAuth: Sendable {
                 ("token_type_hint", "refresh_token"),
                 ("client_id", client.clientID),
             ],
-            client: client, issuer: session.issuer, clientKeyID: session.clientKeyID, key: key, nonce: nonce
+            client: client, issuer: session.issuer, clientKeyID: session.clientKeyID, key: key, nonce: nonce, repeats: false
         )
         guard response.statusCode == 200 else { throw Self.failure(data, response) }
     }
 
     /// Posts a form to the authorization server with a DPoP proof and, for a
     /// confidential `client`, a client assertion from its signing service.
-    /// Each attempt gets a fresh assertion, because a server refuses one it
-    /// has already seen.
+    ///
+    /// The nonce kept from last time is stale by the next refresh, so the
+    /// first attempt is refused with `use_dpop_nonce` nearly every time. The
+    /// server checks the nonce before it reads the assertion, so the retry
+    /// sends the same assertion again, as Bluesky's own client does, rather
+    /// than ask the signing service twice. Should a server count it as seen
+    /// after all, it says `invalid_grant`, just as for a spent refresh token,
+    /// so that answer to a repeated assertion is never final: the form goes
+    /// once more with a fresh one, and only the answer to that one counts.
+    ///
+    /// Pass `repeats` false where the server hides such a refusal, as
+    /// revocation does: then each attempt gets a fresh assertion.
     private func sendForm(
         _ url: URL, _ fields: [(String, String)], client: BlueskyClientConfiguration,
-        issuer: String, clientKeyID: String?, key: any DPoPKey, nonce: String?
+        issuer: String, clientKeyID: String?, key: any DPoPKey, nonce: String?, repeats: Bool = true
     ) async throws -> (Data, HTTPURLResponse, nonce: String?, clientKeyID: String?) {
         guard case .signed(let signer) = client.authentication else {
             let (data, response, nonce) = try await DPoPRequest.send(
@@ -461,18 +471,48 @@ public struct BlueskyOAuth: Sendable {
             return (data, response, nonce, nil)
         }
         var usedKey = clientKeyID
-        let (data, response, nonce) = try await DPoPRequest.send(
-            {
-                let assertion = try await signer.assertion(for: issuer, keyID: usedKey)
-                usedKey = assertion.keyID
-                return .form(url, fields + [
-                    ("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"),
-                    ("client_assertion", assertion.jwt),
-                ])
-            },
-            key: key, accessToken: nil, nonce: nonce, http: http, crypto: crypto, now: now()
-        )
-        return (data, response, nonce, usedKey)
+        var held: (assertion: ClientAssertion, since: Date)?
+        var repeated = false
+        func attempt(nonce: String?) async throws -> (Data, HTTPURLResponse, nonce: String?) {
+            try await DPoPRequest.send(
+                {
+                    let assertion: ClientAssertion
+                    if repeats, let last = held, (0..<Self.assertionReuse).contains(now().timeIntervalSince(last.since)) {
+                        assertion = last.assertion
+                        repeated = true
+                    } else {
+                        assertion = try await signer.assertion(for: issuer, keyID: usedKey)
+                        held = (assertion, now())
+                        repeated = false
+                    }
+                    usedKey = assertion.keyID
+                    return .form(url, fields + [
+                        ("client_assertion_type", "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"),
+                        ("client_assertion", assertion.jwt),
+                    ])
+                },
+                key: key, accessToken: nil, nonce: nonce, http: http, crypto: crypto, now: now()
+            )
+        }
+        var (data, response, latest) = try await attempt(nonce: nonce)
+        if repeated, Self.mayRefuseAssertion(data, response) {
+            held = nil
+            (data, response, latest) = try await attempt(nonce: latest)
+        }
+        return (data, response, latest, usedKey)
+    }
+
+    /// How long after it was signed an assertion may be sent again. It is
+    /// good for 60 seconds.
+    static let assertionReuse: TimeInterval = 30
+
+    /// Whether a refusal may be of the client assertion rather than of what
+    /// the form asks: the server says `invalid_grant` for one already seen
+    /// and `invalid_client` for one it can't accept.
+    private static func mayRefuseAssertion(_ data: Data, _ response: HTTPURLResponse) -> Bool {
+        guard response.statusCode == 400 || response.statusCode == 401 else { return false }
+        let error = (try? JSONDecoder().decode(OAuthErrorBody.self, from: data))?.error
+        return error == "invalid_grant" || error == "invalid_client"
     }
 
     private static func check(_ tokens: TokenResponse) throws {

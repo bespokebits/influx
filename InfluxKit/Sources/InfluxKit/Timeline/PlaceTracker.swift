@@ -127,6 +127,10 @@ public final class PlaceTracker {
     /// Whether the place the timeline opens on came from another device
     /// after this one had read its own.
     private var openingPlaceArrived = false
+    /// The place that a move still being written replaces, when the
+    /// timeline opens on that move. The store's first delivery can be from
+    /// before the write, and then says nothing new.
+    private var replacedByMove: ReadingPlace.Identity?
     /// The last shared place whose row was on this screen, or that the
     /// reader set here. A move made from it was made knowing it.
     public private(set) var seen: ReadingPlace.Identity?
@@ -171,13 +175,38 @@ public final class PlaceTracker {
     // MARK: Opening
 
     /// Takes the place the store held when the timeline was read. One the
-    /// store delivered since may have replaced it.
-    public func begin(with stored: ReadingPlace?) {
+    /// store delivered since may have replaced it. `writing` is a move made
+    /// on this device that the store is still writing: the timeline opens
+    /// there, unless the store has delivered another place since the read.
+    public func begin(with stored: ReadingPlace?, writing: ReadingPlace? = nil) {
         // A conflict can settle on a move with a lower count when this
         // device's unsent moves lost. The store has already decided.
-        let opened = place ?? stored
+        var opened = place ?? stored
+        if let writing, opened?.identity == stored?.identity || opened?.identity == writing.identity,
+           stored.map(writing.supersedes) ?? true {
+            replacedByMove = stored?.identity
+            openingPlaceArrived = false
+            opened = writing
+        }
         openingPlace = opened
         place = opened
+    }
+
+    /// The store didn't let `move` stand, or couldn't write it. Returns
+    /// whether this timeline opened on it and still holds it, and so has to
+    /// be given the place the store holds instead.
+    public func holdsFallen(_ move: ReadingPlace) -> Bool {
+        guard place?.identity == move.identity else { return false }
+        replacedByMove = nil
+        return true
+    }
+
+    /// Whether `stored` is the place this timeline's opening move replaced,
+    /// read before the move was written. Only the first delivery can be:
+    /// the store can settle on that place again later.
+    private func isFromBeforeTheMove(_ stored: ReadingPlace) -> Bool {
+        defer { replacedByMove = nil }
+        return stored.identity == replacedByMove && stored.mergeKey != place?.mergeKey
     }
 
     /// Opens the screen on the reading place, or on the first row after
@@ -323,6 +352,7 @@ public final class PlaceTracker {
     /// Takes a reading place the store now holds, before the timeline has
     /// shown its first rows: it opens there instead.
     public func arrivedBeforeOpening(_ stored: ReadingPlace) {
+        guard !isFromBeforeTheMove(stored) else { return }
         if let place, place.mergeKey == stored.mergeKey {
             take(stored)
             openingPlace = stored
@@ -340,6 +370,7 @@ public final class PlaceTracker {
     /// moved and not yet paused: where they stop is then weighed against
     /// it, by the rule.
     public func arrived(_ stored: ReadingPlace, on screen: some PlaceScreen) -> PlaceArrival {
+        guard !isFromBeforeTheMove(stored) else { return .ignored }
         if let place, place.mergeKey == stored.mergeKey {
             take(stored)
             return .ignored
@@ -472,13 +503,5 @@ public final class PlaceTracker {
         guard screen.shows(row: index) else { return false }
         if screen.rows[index].mergeKey == place.mergeKey { return true }
         return ReadingPosition.find(place, in: screen.rows).map { $0.index == index && $0.standing == .movedBack } ?? false
-    }
-
-    /// Whichever of two places stands over the other, as the store would
-    /// have it.
-    public static func standing(_ a: ReadingPlace?, _ b: ReadingPlace?) -> ReadingPlace? {
-        guard let a else { return b }
-        guard let b else { return a }
-        return b.supersedes(a) ? b : a
     }
 }

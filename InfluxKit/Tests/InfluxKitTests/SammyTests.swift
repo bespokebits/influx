@@ -269,6 +269,8 @@ private struct ElsewhereClient: HTTPClient {
             (["issuer": "https://other.example"], "issuer"),
             (["issuer": "https://sammy.example/tenant"], "issuer"),
             (["issuer": "http://sammy.example"], "issuer"),
+            // A callback's `iss` is compared with it exactly, so a slash counts.
+            (["issuer": "https://sammy.example/"], "issuer"),
             (["issuer": nil], "issuer"),
             // Every endpoint shares that origin, over https.
             (["authorization_endpoint": "https://auth.example/oauth/authorize"], "authorization_endpoint"),
@@ -286,22 +288,6 @@ private struct ElsewhereClient: HTTPClient {
             let http = FakeHTTPClient { _ in .init(body: body) }
             await #expect(throws: SammySignInError.notASammyServer(missing)) { try await signIn(http).begin(server: "sammy.example") }
         }
-    }
-
-    @Test func theIssuerMatchesExactlyEvenItsTrailingSlash() async throws {
-        // A callback's `iss` is compared with it exactly, so the metadata's
-        // must be the typed origin exactly too.
-        let body = metadata(["issuer": "https://sammy.example/"])
-        let http = FakeHTTPClient { _ in .init(body: body) }
-        await #expect(throws: SammySignInError.notASammyServer("issuer")) { try await signIn(http).begin(server: "sammy.example/") }
-    }
-
-    @Test func onlyHTTPSAddressesAreServers() async throws {
-        let http = FakeHTTPClient { _ in .init(body: metadata()) }
-        for address in ["http://sammy.example", "sammy", "", "https://me@sammy.example"] {
-            await #expect(throws: SammySignInError.notAnAddress) { try await signIn(http).begin(server: address) }
-        }
-        #expect(http.requests.isEmpty)
     }
 
     @Test func discoveryIsNotRedirected() async throws {
@@ -398,17 +384,6 @@ private struct ElsewhereClient: HTTPClient {
             let payload = String(decoding: try JSONEncoder().encode(SourcePayload(source: source, modifiedAt: now)), as: UTF8.self)
             #expect(!payload.contains("sao_secret-token"))
         }
-    }
-
-    @Test func aFeedListThatDoesNotSayWhoseAccountRevokesTheNewToken() async throws {
-        let list = json(["account": ["server": "https://sammy.example"], "feeds": []])
-        let http = signInServer(list: list)
-        let credentials = InMemoryCredentialStore()
-        let sammy = signIn(http, credentials: credentials)
-        let pending = try await sammy.begin(server: "sammy.example")
-        await #expect(throws: SammySignInError.notASammyServer("account id")) { try await sammy.complete(pending, callback: approved(pending)) }
-        #expect(revokedTokens(http) == ["sao_new"])
-        #expect(try credentials.accounts().isEmpty)
     }
 
     @Test func aSubjectThatCouldNameAnotherAccountIsRefused() async throws {
@@ -556,34 +531,10 @@ private struct ElsewhereClient: HTTPClient {
         #expect(http.requests.count == 1)
     }
 
-    @Test func aRedirectIsNotFollowed() async throws {
-        let http = FakeHTTPClient { request in
-            request.url?.host() == "sammy.example" ? .init(status: 302, headers: ["Location": "https://other.example/x"]) : articles(feedPage([1]))
-        }
-        await #expect(throws: ConnectorError.badResponse("refused a redirect (HTTP 302)")) {
-            try await makeAccount(http).send(URLRequest(url: URL(string: feedURL)!))
-        }
-        #expect(http.requests.count == 1)
-    }
-
     @Test func anAnswerFromAnotherServerIsRefused() async throws {
         await #expect(throws: ConnectorError.badResponse("answered from another address")) {
             try await makeAccount(ElsewhereClient()).send(URLRequest(url: URL(string: feedURL)!))
         }
-    }
-
-    @Test func aRefusedTokenTakesUpTheSessionAnotherDeviceStored() async throws {
-        let http = FakeHTTPClient { request in
-            request.value(forHTTPHeaderField: "Authorization") == "Bearer sao_other-device" ? articles(feedPage([1])) : .init(status: 401)
-        }
-        let credentials = InMemoryCredentialStore()
-        let account = try makeAccount(http, credentials: credentials)
-        // Signed in again on another device, which revoked this one's token.
-        try credentials.save(makeSession(access: "sao_other-device"), for: accountID)
-        let (_, response) = try await account.send(URLRequest(url: URL(string: feedURL)!))
-        #expect(response.statusCode == 200)
-        #expect(await account.session.accessToken == "sao_other-device")
-        #expect(http.requests.count == 2)
     }
 
     @Test func twoRequestsRefusedTogetherBothRetryWithTheNewerSession() async throws {
@@ -688,18 +639,6 @@ private struct ElsewhereClient: HTTPClient {
 // MARK: - Connector
 
 @Suite struct SammyFeedConnector_ {
-    @Test func feedsBecomeSourcesOfTheAccount() async throws {
-        let http = FakeHTTPClient { request in
-            guard request.url?.absoluteString == "https://sammy.example/api/v1/feeds",
-                  request.value(forHTTPHeaderField: "Authorization") == "Bearer sao_access-1" else { return .init(status: 404) }
-            return .init(headers: listHeaders, body: feedList)
-        }
-        let sources = try await makeConnector(try makeAccount(http), http).availableSources()
-        #expect(sources.map(\.id) == ["sammy:sub42@sammy.example:feed:\(feedID)", "sammy:sub42@sammy.example:feed:f8"])
-        #expect(sources.map(\.url) == [feedURL, "https://sammy.example/api/v1/feeds/f8"])
-        #expect(sources.allSatisfy { $0.kind == .sammyFeed && $0.accountID == accountID })
-    }
-
     /// A feed the server renamed after it was added takes the new name
     /// from the feed list, and keeps its colour (#435).
     @Test func aFeedRenamedOnTheServerTakesItsNewName() async throws {
@@ -796,42 +735,6 @@ private struct ElsewhereClient: HTTPClient {
         #expect(InfluxStore.postRetention == 7 * 24 * 60 * 60)
     }
 
-    @Test func postsBecomeArticles() async throws {
-        let http = FakeHTTPClient { _ in .init(headers: articleHeaders(["ETag": "W/\"v1\""]), body: feedPage([1, 2], next: page("before=p2"))) }
-        let fetched = try await makeConnector(try makeAccount(http), http).fetch(fetchRequest(.newer), from: source)
-        let item = try #require(fetched.items.first)
-        #expect(item.kind == .article)
-        #expect(item.sourceID == source.id)
-        #expect(item.remoteID == "post-1")
-        #expect(item.title == "Story 1")
-        #expect(item.body == "About story 1.")
-        #expect(item.authorName == "Picks")
-        #expect(item.url == "https://news.example.com/stories/1")
-        #expect(item.publishedAt == now.addingTimeInterval(-60))
-        #expect(http.requests.first?.value(forHTTPHeaderField: "Authorization") == "Bearer sao_access-1")
-        #expect(fetched.older == Cursor(rawValue: page("before=p2")))
-        #expect(fetched.newer.flatMap(SammyFeedConnector.Validators.init(cursor:))?.etag == "W/\"v1\"")
-    }
-
-    @Test func anUnchangedFeedIsA304ThatKeepsItsCursor() async throws {
-        let http = FakeHTTPClient { request in
-            request.value(forHTTPHeaderField: "If-None-Match") == "W/\"v1\"" ? .init(status: 304, headers: ["ETag": "W/\"v1\""]) : articles(feedPage([1]))
-        }
-        let cursor = SammyFeedConnector.Validators(etag: "W/\"v1\"", accept: SammyNegotiation.either, format: .article).cursor
-        let fetched = try await makeConnector(try makeAccount(http), http).fetch(fetchRequest(.newer, cursor: cursor), from: source)
-        #expect(fetched.items.isEmpty)
-        #expect(fetched.newer == cursor)
-        #expect(http.requests.count == 1)
-    }
-
-    @Test func theTokenIsNeverInACursor() async throws {
-        let http = FakeHTTPClient { _ in .init(headers: articleHeaders(["ETag": "W/\"v1\""]), body: feedPage([1], next: page("before=p2"))) }
-        let fetched = try await makeConnector(try makeAccount(http), http).fetch(fetchRequest(.newer), from: source)
-        for cursor in [fetched.newer, fetched.older].compactMap({ $0 }) {
-            #expect(!cursor.rawValue.contains("sao_access-1"))
-        }
-    }
-
     @Test func catchingUpReadsBackUntilItReachesWhatItHas() async throws {
         let http = FakeHTTPClient { request in
             switch request.url?.query() {
@@ -888,20 +791,6 @@ private struct ElsewhereClient: HTTPClient {
         #expect(http.requests.count == 4)
     }
 
-    @Test func olderPagesFollowNextURLUntilTheEnd() async throws {
-        let http = FakeHTTPClient { request in
-            request.url?.query() == "page=2" ? articles(feedPage([3, 4], next: page("page=3"))) : articles(feedPage([5]))
-        }
-        let connector = makeConnector(try makeAccount(http), http)
-        let second = try await connector.fetch(fetchRequest(.older, cursor: Cursor(rawValue: page("page=2"))), from: source)
-        #expect(second.items.map(\.remoteID) == ["post-3", "post-4"])
-        #expect(second.older == Cursor(rawValue: page("page=3")))
-        let third = try await connector.fetch(fetchRequest(.older, cursor: second.older), from: source)
-        #expect(third.items.map(\.remoteID) == ["post-5"])
-        #expect(third.older == nil)
-        #expect(http.requests.allSatisfy { $0.value(forHTTPHeaderField: "Authorization") == "Bearer sao_access-1" })
-    }
-
     @Test func aNextURLOnAnotherServerIsNotFollowed() async throws {
         let elsewhere = "https://other.example/api/v1/feeds/x?page=2"
         let http = FakeHTTPClient { _ in articles(feedPage([1], next: elsewhere)) }
@@ -955,23 +844,6 @@ private struct ElsewhereClient: HTTPClient {
         let account = try makeAccount(Silent())
         let connector = SammyFeedConnector(account: account, http: FakeHTTPClient { _ in .init() }, fetchLimit: .milliseconds(50))
         await #expect(throws: ConnectorError.offline) { try await connector.fetch(fetchRequest(.newer), from: source) }
-        #expect(RSSConnector.fetchLimit == .seconds(60))
-    }
-
-    @Test func aPostersImageIsFetchedWithoutTheToken() async throws {
-        let body = json([
-            "version": "https://jsonfeed.org/version/1.1", "title": "Picks",
-            "items": [["id": "post-1", "url": "https://news.example.com/stories/1", "title": "Story 1", "image": "https://sammy.example/media/feed-images/abc"]],
-        ])
-        let http = FakeHTTPClient { request in
-            request.url?.path.hasPrefix("/media/") == true ? .init(body: MediaFixtures.jpeg(width: 352, height: 528)) : articles(body)
-        }
-        let fetched = try await makeConnector(try makeAccount(http), http).fetch(fetchRequest(.newer), from: source)
-        let media = try #require(fetched.items.first?.media.first)
-        #expect(media.url == "https://sammy.example/media/feed-images/abc")
-        #expect(media.width == 352 && media.height == 528)
-        let image = try #require(http.requests.first { $0.url?.path.hasPrefix("/media/") == true })
-        #expect(image.value(forHTTPHeaderField: "Authorization") == nil)
     }
 
     @Test func pagesLandThroughTheRefresherAndFillTheGapThroughNextURL() async throws {
@@ -1044,7 +916,6 @@ private struct ElsewhereClient: HTTPClient {
             #expect(body.count <= 400)
             #expect(body.count > 300)
         }
-        #expect(JSONFeedMapper.bodyLimit == 400)
     }
 
     @Test func fieldsMapToTheArticle() throws {

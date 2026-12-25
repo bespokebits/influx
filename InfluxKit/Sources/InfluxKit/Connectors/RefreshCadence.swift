@@ -6,12 +6,12 @@ import Foundation
 ///
 /// | Source                                  | On screen | Off screen |
 /// | --------------------------------------- | --------- | ---------- |
-/// | Sammy feed of posts (rich)              | 30 s      | 5 min      |
+/// | Sammy feed of posts (rich)              | 30 s      | 15 min     |
 /// | Sammy feed of posts, change stream live | 5 min     | 5 min      |
 /// | Bluesky Following, custom feeds         | 60 s      | 5 min      |
 /// | Mastodon home, lists                    | 60 s      | 5 min      |
 /// | Mastodon home, stream live              | 5 min     | 5 min      |
-/// | Sammy feed of articles                  | 5 min     | 5 min      |
+/// | Sammy feed of articles                  | 5 min     | 15 min     |
 /// | RSS feed                                | 15 min    | 15 min     |
 ///
 /// A Sammy account's post feeds share its token's allowance, so with more
@@ -24,8 +24,12 @@ public enum RefreshCadence {
     public static let sammyPosts: TimeInterval = 30
     /// A Bluesky or Mastodon source, on screen.
     public static let social: TimeInterval = 60
-    /// Every account's source off screen, and a Sammy article feed always.
+    /// A Mastodon or Bluesky source off screen, and a Sammy article feed on
+    /// screen.
     public static let slow: TimeInterval = 5 * 60
+    /// A Sammy feed off screen: a Mac whose window can't be seen goes on
+    /// fetching, and coming on screen reads every feed at once anyway.
+    public static let sammyOffScreen: TimeInterval = 15 * 60
     /// An RSS feed, on screen or off.
     public static let feeds: TimeInterval = 15 * 60
     /// The longest a failing source waits between tries, unless its
@@ -52,7 +56,11 @@ public enum RefreshCadence {
         case .rss:
             feeds
         case .sammyFeed:
-            onScreen && source.itemKind == .post ? sammyPostFeedInterval(feeds: sammyPostFeeds) : slow
+            if !onScreen {
+                sammyOffScreen
+            } else {
+                source.itemKind == .post ? sammyPostFeedInterval(feeds: sammyPostFeeds) : slow
+            }
         case .mastodonHome, .mastodonList, .blueskyFollowing, .blueskyFeed:
             onScreen ? social : slow
         }
@@ -86,6 +94,17 @@ public enum RefreshCadence {
                                             streaming: streaming.contains(source.id))
         }
         return intervals
+    }
+
+    /// Whether coming on screen makes the pass over the accounts due at
+    /// once (`PassSchedule`): there has been no full pass yet, the last one
+    /// ended `slow` or longer ago, or the clock has been set back since.
+    /// A shorter absence leaves the pass to its own time, and the sources
+    /// past their on-screen intervals are fetched at once either way.
+    public static func passIsDue(lastFullPass: Date?, now: Date) -> Bool {
+        guard let lastFullPass else { return true }
+        let age = now.timeIntervalSince(lastFullPass)
+        return age >= slow || age < 0
     }
 
     /// How long a source with this `interval` waits after `failures`

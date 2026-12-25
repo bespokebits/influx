@@ -1,7 +1,4 @@
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 
 /// The Mastodon streaming API, for the home timeline while the app is on
 /// screen (ADR 0037): where the stream is, and what its messages say.

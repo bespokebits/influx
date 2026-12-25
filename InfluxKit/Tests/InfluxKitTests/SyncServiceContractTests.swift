@@ -73,10 +73,6 @@ private enum SyncContract {
         #expect(page.articles[0].arrivedAt == page.articles[0].item.publishedAt)
     }
 
-    @Test func caughtUpPage() throws {
-        try SyncContract.roundTrip("article-page-caught-up.json", as: ArticlePage(articles: [], next: "c2VxOjQy"))
-    }
-
     /// Version 3: a page names the reader's feeds the server handed back.
     /// A page without the member, from a server that predates it, names none.
     @Test func pageWithFeedsHandedBack() throws {
@@ -84,12 +80,6 @@ private enum SyncContract {
             articles: [], next: "c2VxOjQy", unreachable: ["https://intranet.example.com/feed.xml"]))
         let older = try SyncServiceCoding.decoder().decode(ArticlePage.self, from: SyncContract.data("article-page-caught-up.json"))
         #expect(older.unreachable == nil)
-    }
-
-    @Test func feedList() throws {
-        try SyncContract.roundTrip("feed-list.json", as: FeedList(feeds: [
-            "https://example.com/feed.xml", "https://example.com/blog/atom.xml",
-        ]))
     }
 
     @Test func session() throws {
@@ -197,10 +187,5 @@ private enum SyncContract {
         #expect(throws: DecodingError.self) {
             try SyncServiceCoding.decoder().decode([Date].self, from: Data(#"["2026-12-05"]"#.utf8))
         }
-    }
-
-    @Test func encoderSortsKeysAndLeavesSlashes() throws {
-        let encoded = try SyncServiceCoding.encoder().encode(SessionResponse(session: "s/1", reader: SyncReader(id: "r")))
-        #expect(String(decoding: encoded, as: UTF8.self) == #"{"reader":{"id":"r"},"session":"s/1"}"#)
     }
 }

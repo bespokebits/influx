@@ -23,6 +23,12 @@ enum AppSettings {
     /// With the sample timeline, start with nothing followed
     /// (`-InfluxSampleEmpty YES`), as a new reader does.
     static var sampleEmpty: Bool { UserDefaults.standard.bool(forKey: "InfluxSampleEmpty") }
+    #if DEBUG
+    /// With the sample timeline, show the made-up library in this folder
+    /// instead (`-InfluxSampleFolder <path>`, `SampleFolder`), for pictures
+    /// of the app. Only a debug build on a simulator can read such a path.
+    static var sampleFolder: String? { UserDefaults.standard.string(forKey: "InfluxSampleFolder") }
+    #endif
     /// Show the hitch counter over the timeline.
     static var showScrollDiagnostics: Bool { UserDefaults.standard.bool(forKey: "InfluxShowScrollDiagnostics") }
     /// Run on a separate on-disk store filled with the sample timeline, so
@@ -88,9 +94,7 @@ final class AppModel {
             #if os(iOS)
             gate.visibleContent = { [weak self] in
                 guard let self else { return .ready }
-                let content = TimelineController.visibleContent(in: self.store)
-                if content == .ready, self.feeds.isRefreshing || self.accounts.isRefreshing { return .loading }
-                return content
+                return TimelineController.visibleContent(in: self.store, isRefreshing: self.feeds.isRefreshing || self.accounts.isRefreshing)
             }
             #endif
         } else {
@@ -120,16 +124,18 @@ final class AppModel {
     lazy var screenPresence = ScreenPresence { [weak self] in self?.setOnScreen($0) }
     #endif
 
-    /// Says whether the reader can see the app: on iOS, the scene is
-    /// active; on the Mac, a window is visible (`ScreenPresence`). On
-    /// screen, sources are fetched as often as their services allow, and
-    /// coming on screen fetches each one older than that at once
-    /// (`RefreshCadence`, ADR 0036); Mastodon home timelines stream
+    /// Says whether the reader can see the app: on iOS, from the scene
+    /// becoming active until it goes to the background
+    /// (`ScenePhase.isOnScreen`); on the Mac, a window is visible
+    /// (`ScreenPresence`). On screen, sources are fetched as often as their
+    /// services allow, and coming on screen fetches each one older than that
+    /// at once (`RefreshCadence`, ADR 0036); Mastodon home timelines stream
     /// (ADR 0037), and Sammy accounts hold their change stream (ADR 0038).
     func setOnScreen(_ onScreen: Bool) {
         feeds.timer.setOnScreen(onScreen)
         accounts.setOnScreen(onScreen)
         syncService?.setOnScreen(onScreen)
+        sync?.setOnScreen(onScreen)
         // A feed list send that failed while away is tried again.
         if onScreen { feeds.sendFeedList() }
     }
@@ -247,8 +253,12 @@ final class AppModel {
         })
     }
 
+    /// The made-up library a sample run shows, whose threads it opens.
+    private let sampleFolder: SampleFolder?
+
     private init(store: InfluxStore, addSampleRows: (@MainActor () async -> Void)?, storeError: (any Error)? = nil,
-                 readsOpening: Bool = false) {
+                 readsOpening: Bool = false, sampleFolder: SampleFolder? = nil) {
+        self.sampleFolder = sampleFolder
         self.store = store
         self.addSampleRows = addSampleRows
         self.storeError = storeError
@@ -262,8 +272,8 @@ final class AppModel {
     /// if the account is signed in on this device. Sample runs act through
     /// a stand-in, so the seeded timeline's posts can be tried.
     func connector(forSource sourceID: String) -> (any Connector)? {
-        if AppSettings.seedTimeline || AppSettings.perfStore {
-            return SampleConnector(refuses: AppSettings.sampleSignedOut)
+        if AppSettings.seedTimeline || AppSettings.perfStore || sampleFolder != nil {
+            return SampleConnector(refuses: AppSettings.sampleSignedOut, folder: sampleFolder)
         }
         return accounts.connector(forSource: sourceID)
     }
@@ -296,6 +306,11 @@ final class AppModel {
         }
         ShortcutLibrary.store = nil
         if AppSettings.seedTimeline {
+            #if DEBUG
+            if let path = AppSettings.sampleFolder {
+                return sample(folder: try! SampleFolder(URL(fileURLWithPath: path, isDirectory: true)))
+            }
+            #endif
             return sample(ahead: AppSettings.sampleAhead)
         }
         do {
@@ -344,6 +359,16 @@ final class AppModel {
         }
         return model
     }
+
+    #if DEBUG
+    /// A made-up library in an in-memory store, for pictures of the app.
+    static func sample(folder: SampleFolder) -> AppModel {
+        MediaImages.useSample(folder)
+        let store = try! InfluxStore.inMemory()
+        Task { try! await folder.load(into: store) }
+        return AppModel(store: store, addSampleRows: nil, sampleFolder: folder)
+    }
+    #endif
 
     /// Application Support/<bundle ID>/Influx.sqlite. The bundle ID differs
     /// per configuration, so Debug and Test builds never share the store.

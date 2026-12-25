@@ -108,7 +108,7 @@ struct DeskSidebar: View {
         let viewID = SavedView.serviceViewID(service)
         let isOpen = expanded.contains(service)
         SidebarRow(selected: app.views.selectedID == viewID, hasMenu: false, select: { app.views.select(viewID) }) {
-            SourceDot(color: Color.paint(Broadsheet.sourceColor(tally.serviceColors[service] ?? 0)), size: 8)
+            SourceDot(color: Color.paint(Broadsheet.sourceColor(tally.serviceColors[service] ?? 0)))
                 .frame(width: Metrics.mark)
             Text(service.name)
                 .lineLimit(1)

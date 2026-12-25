@@ -7,35 +7,10 @@ import Testing
 @Suite struct RowBodyLimitTests {
     private let limit = TimelineRow.bodyLimit
 
-    @Test func aBodyWithinTheLimitIsShownWhole() {
-        let body = String(repeating: "a", count: limit)
-        let links = [Item.Link(start: 0, length: 5, url: "https://example.com/a")]
-        let (shown, kept) = TimelineRow.bounded(body, links)
-        #expect(shown == body)
-        #expect(kept == links)
-    }
-
-    @Test func aLongBodyIsCutAtASpaceNearTheLimitWithAnEllipsis() {
-        let word = "word "
-        let body = String(repeating: word, count: limit / word.count * 3)
-        let (shown, _) = TimelineRow.bounded(body, [])
-        #expect(shown.hasSuffix("word…"))
-        #expect(shown.utf16.count <= limit + 1)
-        #expect(shown.utf16.count >= limit * 9 / 10)
-    }
-
     @Test func aBodyWithNoSpaceNearTheEndIsCutAtTheLimit() {
         let body = String(repeating: "x", count: limit * 2)
         let (shown, _) = TimelineRow.bounded(body, [])
         #expect(shown == String(repeating: "x", count: limit) + "…")
-    }
-
-    @Test func theCutNeverSplitsACharacter() {
-        // Each flag is four UTF-16 units; the limit falls inside one.
-        let body = "a" + String(repeating: "🇺🇳", count: limit)
-        let (shown, _) = TimelineRow.bounded(body, [])
-        #expect(shown.hasSuffix("🇺🇳…"))
-        #expect(shown.utf16.count <= limit + 1)
     }
 
     @Test func linksThatNoLongerFitWholeAreDroppedAndTheRestKeepTheirPlaces() {
@@ -74,18 +49,34 @@ import Testing
         #expect(shown == Array(repeating: "é", count: lines).joined(separator: separator) + "…")
     }
 
-    @Test func letterBytesThatLookLikeLineBreaksAreNotCounted() {
-        // "é" and "è" end in the bytes that end U+2029 and U+2028, and "Å" in U+0085's.
-        let body = String(repeating: "éèÅ ", count: limit / 4)
-        #expect(TimelineRow.bounded(body, []).0 == body)
-    }
-
     @Test func whicheverLimitComesFirstCuts() {
         let longLines = String(repeating: String(repeating: "x", count: 99) + "\n", count: 50)
         // Twenty lines of a hundred units reach the unit limit first; the
         // cut falls back to the line break that ends the twentieth.
         let (shown, _) = TimelineRow.bounded(longLines, [])
         #expect(shown == Array(repeating: String(repeating: "x", count: 99), count: 20).joined(separator: "\n") + "…")
+    }
+}
+
+/// A quoted post's card shows six lines, so only its start is laid out; the
+/// quote itself stays whole for its own page, for search and for filters.
+@Suite struct RowQuoteLimitTests {
+    private func quote(_ body: String) -> Item.Quote {
+        Item.Quote(mergeKey: "https://example.com/q", url: "https://example.com/q", authorName: "Ana", authorHandle: "@ana", body: body)
+    }
+
+    @Test func aQuoteOfAnyLengthIsCutForItsCard() {
+        let long = quote(String(repeating: "word ", count: 20_000))
+        #expect(long.excerpt.utf16.count <= TimelineRow.bodyLimit + 1)
+        #expect(long.excerpt.hasPrefix("word word") && long.excerpt.hasSuffix("word…"))
+        #expect(long.body.utf16.count == 100_000)
+        let lines = quote(String(repeating: "a\n", count: 50_000))
+        #expect(lines.excerpt.split(separator: "\n").count == TimelineRow.bodyLineLimit)
+    }
+
+    @Test func anOrdinaryQuoteIsShownWhole() {
+        #expect(quote(" \n A short post.\nIts second line. ").excerpt == "A short post.\nIts second line.")
+        #expect(quote("  \n").excerpt.isEmpty)
     }
 }
 

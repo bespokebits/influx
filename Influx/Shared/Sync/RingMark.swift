@@ -99,8 +99,8 @@ enum RingMark {
 
     /// The frame `t` seconds into `phase`. `fromAngle` is where the chase
     /// had turned to when the phase began, so the arcs fade out where
-    /// they were.
-    static func frame(_ phase: Phase, elapsed t: Double, fromAngle: Double = 0, reduceMotion: Bool = false) -> Frame {
+    /// they were; nil when no chase came before it, and no arcs show.
+    static func frame(_ phase: Phase, elapsed t: Double, fromAngle: Double? = nil, reduceMotion: Bool = false) -> Frame {
         var f = Frame()
         switch phase {
         case .starting:
@@ -191,9 +191,9 @@ enum RingMark {
     }
 
     /// The arcs fading out where the chase left them, over 0.2 s.
-    private static func fadeArcs(_ f: inout Frame, _ t: Double, fromAngle: Double, reduceMotion: Bool) {
+    private static func fadeArcs(_ f: inout Frame, _ t: Double, fromAngle: Double?, reduceMotion: Bool) {
         let left = 1 - progress(t, start: 0, length: 0.2)
-        guard left > 0 else { return }
+        guard let fromAngle, left > 0 else { return }
         f.chaseAngle = fromAngle
         f.arcLengths = Array(repeating: reduceMotion ? stillArc : shortArc, count: 3)
         f.arcOpacities = [left, left, left]

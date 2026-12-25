@@ -37,7 +37,6 @@ final class Feeds {
     /// Sample runs show SeedFeed and never fetch on their own; only a feed
     /// the reader adds by hand reaches the network.
     @ObservationIgnored private let isSample: Bool
-    @ObservationIgnored private var loop: Task<Void, Never>?
     /// When each feed is next fetched: every 15 minutes, jittered, on
     /// screen or off (`RefreshCadence`, ADR 0036).
     @ObservationIgnored let timer = RefreshTimer()
@@ -50,7 +49,6 @@ final class Feeds {
     @ObservationIgnored private var pushing: Task<Void, Never>?
 
     @ObservationIgnored lazy var articles = ArticleLibrary(store: store)
-    @ObservationIgnored private var caching: Task<Void, Never>?
 
     /// `direct` is for tests; the app's own is `RSSConnector`.
     init(store: InfluxStore, isSample: Bool, syncFeeds: SyncServiceFeeds? = nil, direct: (any Connector)? = nil) {
@@ -90,7 +88,7 @@ final class Feeds {
         }
         guard !isSample else { return }
         sendFeedList()
-        caching = Task(priority: .utility) { [weak self, store] in
+        Task(priority: .utility) { [weak self, store] in
             do {
                 for try await _ in store.observeNewestArticleID() {
                     guard let self, !Task.isCancelled else { return }
@@ -98,7 +96,7 @@ final class Feeds {
                 }
             } catch {}
         }
-        loop = Task { [weak self] in
+        Task { [weak self] in
             await self?.refresh()
             while !Task.isCancelled, let feeds = self {
                 await feeds.refreshDue()

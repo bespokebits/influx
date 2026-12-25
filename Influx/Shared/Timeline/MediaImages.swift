@@ -141,7 +141,7 @@ final class MediaImages: Sendable {
     /// spot so scroll tests draw an image into every media row.
     func image(for request: MediaRequest) -> CGImage? {
         if let found = cache.withLock({ $0.image(for: request.key) }) { return found }
-        guard request.url.hasPrefix("seed:"), let image = Self.seedImage(request) else { return nil }
+        guard request.url.hasPrefix("seed:"), let image = Self.samplePicture(request) ?? Self.seedImage(request) else { return nil }
         store(image, for: request)
         return image
     }
@@ -285,7 +285,9 @@ final class MediaImages: Sendable {
             data = try? await accountGrants?.data(for: reference, upTo: Self.byteLimit + 1, timeout: Self.timeout,
                                                   kind: request.avatar ? .avatar : .attachment, pixels: request.pixels)
         } else {
-            data = await resolver.fetch(request.url, upTo: Self.byteLimit + 1, timeout: Self.timeout)
+            data = request.avatar
+                ? await resolver.avatar(request.url, pixels: request.pixels, upTo: Self.byteLimit + 1, timeout: Self.timeout)
+                : await resolver.fetch(request.url, upTo: Self.byteLimit + 1, timeout: Self.timeout)
         }
         guard let data, data.count <= Self.byteLimit else { return nil }
         return Self.decode(data, pixels: request.pixels)
@@ -317,6 +319,21 @@ final class MediaImages: Sendable {
             kCGImageSourceThumbnailMaxPixelSize: max(min(pixels, budget), 1),
         ]
         return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
+    /// The made-up library whose pictures `seed:` images show, in a debug
+    /// build only.
+    private static let sampleFolder = OSAllocatedUnfairLock<SampleFolder?>(initialState: nil)
+
+    #if DEBUG
+    static func useSample(_ folder: SampleFolder) {
+        sampleFolder.withLock { $0 = folder }
+    }
+    #endif
+
+    private static func samplePicture(_ request: MediaRequest) -> CGImage? {
+        guard let folder = sampleFolder.withLock({ $0 }), let data = folder.data(for: request.url) else { return nil }
+        return decode(data, pixels: request.pixels)
     }
 
     /// A soft two-tone gradient standing in for a photo.

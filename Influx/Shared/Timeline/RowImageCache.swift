@@ -253,7 +253,6 @@ final class RowImageCache {
         let above = down ? behind : ahead
         let below = down ? ahead : behind
         var order = Array(visible)
-        // The prefetch window, onward first.
         let onward = down
             ? Array(visible.upperBound..<min(count, visible.upperBound + below))
             : Array((max(0, visible.lowerBound - above)..<visible.lowerBound).reversed())
@@ -261,7 +260,6 @@ final class RowImageCache {
             ? Array((max(0, visible.lowerBound - above)..<visible.lowerBound).reversed())
             : Array(visible.upperBound..<min(count, visible.upperBound + below))
         order += onward + back
-        // Then the rest of `keep`, onward first.
         let windowLow = max(0, visible.lowerBound - above), windowHigh = min(count, visible.upperBound + below)
         let keptLow = max(0, visible.lowerBound - keep), keptHigh = min(count, visible.upperBound + keep)
         var up = windowLow - 1, downward = windowHigh

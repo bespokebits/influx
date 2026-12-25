@@ -66,8 +66,6 @@ final class SyncService {
             if let date { UserDefaults.standard.set(date, forKey: pendingApprovalKey) } else { UserDefaults.standard.removeObject(forKey: pendingApprovalKey) }
         })
 
-    /// The server's origin.
-    @ObservationIgnored let server: URL
     @ObservationIgnored let sessions: SyncServiceSessionStore
     @ObservationIgnored let client: SyncServiceClient
     /// The reader's feeds read from the server, for each refresh pass
@@ -104,7 +102,6 @@ final class SyncService {
          invitations: (any CredentialStore)? = nil,
          authorized: @escaping @Sendable (String) async -> Bool = { _ in false }) {
         self.authorized = authorized
-        self.server = server
         self.store = store
         self.transport = transport
         self.selling = selling
@@ -153,8 +150,7 @@ final class SyncService {
 
     /// The product ID `value` names; nil when it is empty.
     static func product(from value: Any?) -> String? {
-        guard let text = (value as? String)?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
-        return text
+        (value as? String)?.nilIfBlank
     }
 
     /// The https page `value` names; nil when it is empty or isn't one.
@@ -342,9 +338,6 @@ final class SyncService {
             stream = nil
         }
     }
-
-    /// Whether the change stream runs now, for tests.
-    var isStreaming: Bool { stream != nil }
 
     /// The switch as it now is. The stream reads the feeds only while it
     /// is on, so a stream already running when it goes on reads them now,
@@ -575,11 +568,11 @@ final class SyncService {
         case .server(.refused(status: 401, _)):
             "Influx Premium didn’t accept that Apple Account, so nothing was deleted. Use the Apple Account you signed in with."
         case .server(.signedOut): "This \(device) isn’t signed in to Influx Premium any more. Sign in, then delete."
-        case .server(let error): (serverMessage(for: error, doing: "delete your data") ?? "") + " Nothing was deleted."
+        case .server(let error): serverMessage(for: error, doing: "delete your data") + " Nothing was deleted."
         }
     }
 
-    private static func serverMessage(for error: SyncServiceError, doing action: String) -> String? {
+    private static func serverMessage(for error: SyncServiceError, doing action: String) -> String {
         switch error {
         case .offline:
             return "Couldn’t reach Influx Premium. Check your connection and try again."

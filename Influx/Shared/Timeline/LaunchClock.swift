@@ -39,7 +39,6 @@ enum LaunchClock {
         }
     }
 
-    /// Whether `name` has been marked.
     static func has(_ name: String) -> Bool {
         marks.withLock { $0.contains(where: { $0.0 == name }) }
     }

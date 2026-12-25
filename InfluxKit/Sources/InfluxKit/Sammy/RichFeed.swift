@@ -820,9 +820,10 @@ enum RichFeedMapper {
     }
 
     /// The quote card: the quoted post's author, text and first picture (a
-    /// video's or GIF's still), opening the quoted post's URL. A quote of
-    /// a post the source can't show is an unavailable quote, whose card
-    /// says so and opens its URL, as the contract asks.
+    /// video's or GIF's still, skipping one without), opening the quoted
+    /// post's URL. A quote of a post the source can't show is an
+    /// unavailable quote, whose card says so and opens its URL, as the
+    /// contract asks.
     static func quote(_ quote: RichFeedPage.Quote?, feedID: String, accountID: String?, authority: String?,
                       thread: String?) -> Item.Quote? {
         let quoted: RichFeedPage.QuotedPost
@@ -838,14 +839,14 @@ enum RichFeedMapper {
         return Item.Quote(
             mergeKey: mergeKey, url: quoted.url, authorName: quoted.author.name,
             authorHandle: quoted.author.handle ?? handle(quoted.author.url, else: quoted.url), body: quoted.text,
-            image: still(of: quoted.media.first, feedID: feedID, accountID: accountID, thread: thread)
+            image: quoted.media.lazy.compactMap { still(of: $0, feedID: feedID, accountID: accountID, thread: thread) }.first
         )
     }
 
     /// An image's own reference, or a video's or GIF's preview, as an
     /// image at the attachment's size; nil for one with no still.
-    private static func still(of entry: RichFeedPage.Media?, feedID: String, accountID: String?, thread: String?) -> Item.Media? {
-        guard let entry, let accountID, entry.kind == .image || entry.preview,
+    private static func still(of entry: RichFeedPage.Media, feedID: String, accountID: String?, thread: String?) -> Item.Media? {
+        guard let accountID, entry.kind == .image || entry.preview,
               let reference = SammyMediaReference(accountID: accountID, feedID: feedID, mediaID: entry.id,
                                                   preview: entry.kind != .image, thread: thread) else { return nil }
         return Item.Media(kind: .image, url: reference.string, width: entry.width, height: entry.height, altText: entry.alt)

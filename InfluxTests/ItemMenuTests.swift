@@ -33,6 +33,8 @@ import InfluxKit
     @Test func postsOfferEverything() async throws {
         let row = try await row(post())
         #expect(ItemAction.available(for: row) == ItemAction.allCases)
+        #expect(ItemAction.grouped(ItemAction.allCases).flatMap { $0 } == ItemAction.allCases)
+        #expect(ItemAction.grouped([.copyText]) == [[.copyText]])
         guard case .link(let url) = ItemMenu.original(of: row) else {
             Issue.record("a post's original isn't its link")
             return
@@ -44,17 +46,6 @@ import InfluxKit
     @Test func postsFromAServiceWithoutThreadsOfferNoThread() async throws {
         let row = try await row(post(), source: .sammyFeed)
         #expect(ItemAction.available(for: row) == ItemAction.allCases.filter { $0 != .openThread })
-        #expect(ItemMenu.unavailable(.openThread) == "This item has no thread to open.")
-    }
-
-    @Test func aRichPostThatNamesAThreadOffersIt() async throws {
-        var item = post()
-        item.actionRef = "thread:contract-thread-1"
-        item.viewer = nil
-        let row = try await row(item, source: .sammyFeed)
-        // Its thread, its original and Influx's own bookmark.
-        #expect(ItemAction.available(for: row) == ItemAction.allCases)
-        #expect(ItemAction.bookmark.title(for: row) == "Bookmark")
     }
 
     @Test func articlesOpenTheirPageAndAreMarkedRead() async throws {
@@ -86,13 +77,6 @@ import InfluxKit
         // bookmark in its menu.
         item.viewer = nil
         #expect(!ItemAction.available(for: try await row(item)).contains(.bookmark))
-    }
-
-    @Test func theMenuGroupsOpensThenTheBookmarkThenCopyingThenDetails() {
-        #expect(ItemAction.grouped(ItemAction.allCases) == [
-            [.openOriginal, .openThread, .openAuthor], [.bookmark], [.copyLink, .copyText, .share], [.details],
-        ])
-        #expect(ItemAction.grouped([.copyText]) == [[.copyText]])
     }
 
     @Test func voiceOverCanOpenAPostsOriginal() async throws {

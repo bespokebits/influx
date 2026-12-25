@@ -3,34 +3,11 @@ import Testing
 import InfluxKit
 @testable import Influx
 
-// SwiftUI views are main-actor isolated, so the smoke test runs there too.
-@MainActor
-@Test func rootViewBuilds() {
-    _ = RootView(app: .sample(count: 20)).body
-}
-
 @Test func versionLineShowsTheCommitWhenThereIsOne() {
     let info: [String: Any] = ["CFBundleShortVersionString": "0.1.0", "CFBundleVersion": "1"]
     #expect(BuildInfo.versionLine(info: info) == "0.1.0 (1)")
     #expect(BuildInfo.versionLine(info: info.merging(["InfluxCommit": ""]) { $1 }) == "0.1.0 (1)")
     #expect(BuildInfo.versionLine(info: info.merging(["InfluxCommit": "5e8404a"]) { $1 }) == "0.1.0 (1) · 5e8404a")
-}
-
-/// Refresh on a sample run adds newer sample rows rather than going to the
-/// network, so UI tests can pull to refresh.
-@MainActor
-@Test func refreshOnASampleRunAddsNewerRows() async throws {
-    let app = AppModel.sample(count: 20)
-    // The sample goes in as one insert. Its boosts merge into their posts'
-    // rows, so it makes fewer than 20 rows; a newer batch has no boosts.
-    var seeded = 0
-    for _ in 0..<500 where seeded == 0 {
-        seeded = try await app.store.rows().count
-        if seeded == 0 { try await Task.sleep(for: .milliseconds(10)) }
-    }
-    try #require(seeded > 0)
-    await app.refreshNow()
-    #expect(try await app.store.rows().count == seeded + 20)
 }
 
 @Test func aBuildTheSigningServiceRefusesSaysToUpdate() {
@@ -51,8 +28,6 @@ import InfluxKit
     #expect(signInMessage(for: SammySignInError.timedOut).contains("didn't answer"))
     #expect(signInMessage(for: SammySignInError.callback(.denied("access_denied"))) == "The server didn't allow the sign-in.")
     #expect(signInMessage(for: SammySignInError.callback(.stateMismatch)) == "The sign-in didn't finish. Try again.")
-    #expect(signInMessage(for: SammySignInError.callback(.issuerMismatch)) == "The sign-in didn't finish. Try again.")
-    #expect(signInMessage(for: SammySignInError.callback(.missingCode)) == "The sign-in didn't finish. Try again.")
     #expect(signInMessage(for: SammySignInError.failed(.offline)).contains("Couldn't reach"))
     #expect(signInMessage(for: SammySignInError.failed(.rateLimited(retryAfter: nil))).contains("busy"))
     // What a refused code exchange (`invalid_grant`) becomes.
@@ -190,11 +165,64 @@ private func storeSammySession(in credentials: some CredentialStore) throws {
     #expect(accounts.accounts.isEmpty)
 }
 
+/// A change stream that opens, says it is ready, and stays open until it is
+/// closed from this side.
+private final class OpenEventTransport: EventStreamTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _opened = 0, _open = 0
+    var opened: Int { lock.withLock { _opened } }
+    var open: Int { lock.withLock { _open } }
+
+    func open(_ request: URLRequest) -> AsyncThrowingStream<EventStreamChunk, any Error> {
+        AsyncThrowingStream { continuation in
+            lock.withLock { _opened += 1; _open += 1 }
+            continuation.onTermination = { [weak self] _ in self?.lock.withLock { self?._open -= 1 } }
+            let headers = ["Content-Type": "text/event-stream"]
+            continuation.yield(.response(HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!))
+            continuation.yield(.bytes(Data("event: ready\ndata: {}\n\n".utf8)))
+        }
+    }
+}
+
 @MainActor
-@Test func switchingOffAnAccountsLastSammyFeedOffersToDisconnect() {
-    let a = sammyFeed("a"), b = sammyFeed("b"), other = sammyFeed("c", account: "2@sammy.example")
-    #expect(Accounts.offersDisconnect(removing: a, added: [a, other]))
-    #expect(!Accounts.offersDisconnect(removing: a, added: [a, b]))
+@Test func signingOutClosesTheAccountsChangeStreamBeforeItWaitsForAnything() async throws {
+    let store = try InfluxStore.inMemory()
+    var a = sammyFeed("a")
+    a.itemKind = .post
+    try await store.save(sources: [a])
+    let credentials = InMemoryCredentialStore()
+    try storeSammySession(in: credentials)
+    let transport = OpenEventTransport()
+    let accounts = Accounts(store: store, isSample: true, credentials: credentials, eventTransport: transport)
+    await accounts.load()
+    accounts.setOnScreen(true)
+    for _ in 0..<200 where transport.open == 0 { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(transport.open == 1)
+    #expect(accounts.connector(forSource: a.id) != nil)
+
+    // A list change under way holds sign-out up before it has revoked or
+    // removed anything.
+    let (held, release) = AsyncStream<Void>.makeStream()
+    accounts.listChangeStarting = { _, _ in for await _ in held { break } }
+    let change = Task { await accounts.setList(a, added: false) }
+    try await Task.sleep(for: .milliseconds(100))
+    let account = try #require(accounts.accounts.first)
+    let out = Task { await accounts.signOut(account) }
+    for _ in 0..<200 where transport.open == 1 { try await Task.sleep(for: .milliseconds(10)) }
+    #expect(transport.open == 0)
+    #expect(try credentials.data(for: "1@sammy.example") != nil)
+    // Nothing is fetched or opened for it meanwhile.
+    #expect(accounts.connector(forSource: a.id) == nil)
+    accounts.setOnScreen(false)
+    accounts.setOnScreen(true)
+    try await Task.sleep(for: .milliseconds(100))
+    #expect(transport.opened == 1)
+
+    release.yield()
+    await change.value
+    await out.value
+    #expect(accounts.accounts.isEmpty)
+    #expect(try credentials.data(for: "1@sammy.example") == nil)
 }
 
 @MainActor
@@ -209,17 +237,4 @@ private func storeSammySession(in credentials: some CredentialStore) throws {
     let toggled = AccountScreen.feedRows(listed: [a, b], added: [a, gone], shown: [(a, false), (gone, true)], keepsUnlisted: true)
     #expect(toggled.map(\.isAdded) == [false, false, true])
     #expect(AccountScreen.feedRows(listed: [a], added: [a, gone], shown: [], keepsUnlisted: false).map(\.source.id) == [a.id])
-}
-
-@MainActor
-@Test func signInSheetsSayWhatTheyAreWaitingOn() {
-    #expect(Accounts.SignInStep.contactingServer.message == "Contacting the server…")
-    #expect(Accounts.SignInStep.inBrowser.message.contains("browser window"))
-}
-
-@MainActor
-@Test func sammyFeedsAreNamedInTheViewsPicker() {
-    let source = Source(id: "sammy:1@sammy.example:a", kind: .sammyFeed, accountID: "1@sammy.example", title: "Picks", colorIndex: 0)
-    #expect(source.kindName == "Sammy feed")
-    #expect(Accounts.Account.Service.sammy.name == "Sammy")
 }

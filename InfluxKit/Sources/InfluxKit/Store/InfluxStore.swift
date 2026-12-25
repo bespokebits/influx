@@ -2,8 +2,8 @@ import Foundation
 import GRDB
 import Synchronization
 
-/// The store: the one place posts, articles, sources and read state live
-///. Writes run on GRDB's writer queue, never the caller's actor;
+/// Posts, articles, sources and read state live here. Writes run on
+/// GRDB's writer queue, off the caller's actor. Concurrent
 /// reads and observations see a consistent snapshot.
 public final class InfluxStore: Sendable {
     /// Which sources a timeline shows.
@@ -61,9 +61,21 @@ public final class InfluxStore: Sendable {
         try self.init(writer: DatabasePool(path: path))
     }
 
-    /// A store in memory, for tests and previews.
+    /// A store in memory, for tests and previews. Each starts as a copy of
+    /// one migrated once, which takes a small part of the time that running
+    /// every migration again does.
     public static func inMemory() throws -> InfluxStore {
-        try InfluxStore(writer: DatabaseQueue())
+        let queue = try DatabaseQueue()
+        try migrated.get().backup(to: queue)
+        // Each store is a device of its own.
+        try queue.write { try $0.execute(sql: "UPDATE syncDevice SET name = lower(hex(randomblob(8)))") }
+        return try InfluxStore(writer: queue)
+    }
+
+    private static let migrated = Result {
+        let queue = try DatabaseQueue()
+        try Schema.migrator.migrate(queue)
+        return queue
     }
 
     private init(writer: any DatabaseWriter) throws {
@@ -132,6 +144,7 @@ public final class InfluxStore: Sendable {
     public func delete(sourceID: String, at now: Date = Date()) async throws {
         try await writer.write { db in
             try Source.deleteOne(db, key: sourceID)
+            try Self.forgetRemovedBookmarkLists(db)
             try Self.deleteEmptyPositions(db, at: now)
             try SyncLog.recordDeletion(db, .source, key: sourceID, at: now)
         }
@@ -151,8 +164,14 @@ public final class InfluxStore: Sendable {
                 try Source.deleteOne(db, key: id)
                 try SyncLog.recordDeletion(db, .source, key: id, at: now)
             }
+            try Self.forgetRemovedBookmarkLists(db)
             try Self.deleteEmptyPositions(db, at: now)
         }
+    }
+
+    /// Drops what was noted of the bookmark lists of accounts with no source left.
+    private static func forgetRemovedBookmarkLists(_ db: Database) throws {
+        try db.execute(sql: "DELETE FROM bookmarkListRead WHERE account NOT IN (SELECT COALESCE(accountID, id) FROM source)")
     }
 
     public func sources() async throws -> [Source] {
@@ -240,6 +259,7 @@ public final class InfluxStore: Sendable {
                 """)
         }
         var inserted = 0
+        let lastLists = try lastBookmarkLists(db)
         var history: [TimelineHistory.Entry] = []
         let share = try SyncServiceLog.isOn(db)
         let now = Date()
@@ -263,7 +283,7 @@ public final class InfluxStore: Sendable {
                     """)
             }
             if item.viewer != nil {
-                try shareViewer(of: item, isNew: isNew, db)
+                try shareViewer(of: item, isNew: isNew, lastList: sources[item.sourceID].flatMap { lastLists[$0.accountID ?? $0.id] }, db)
             }
             if !isNew, let kind = sourceKinds[item.sourceID] {
                 // A rich post stored before identities were kept gets them
@@ -449,9 +469,8 @@ public final class InfluxStore: Sendable {
     /// has a row in the timeline, which they join without moving it (a
     /// late repost whose Mastodon copy is here). The rest are older posts
     /// the reader never had. Stored, each would be a new row below the
-    /// reader's line (ADR 0041; at the bottom of the timeline, when ADR
-    /// 0022 placed them), and a whole window of them buried the reader's
-    /// place under days of old posts, so they are left out (ADR 0031). A
+    /// reader's line (ADR 0041). A whole window of them would bury the
+    /// reader's place under days of old posts, so they are left out (ADR 0031). A
     /// position synced from another device for one of them isn't a row
     /// here, so it doesn't keep the post.
     static func keepingCatchUp(_ items: [Item], from start: Date, _ db: Database) throws -> [Item] {
@@ -474,23 +493,46 @@ public final class InfluxStore: Sendable {
         }
     }
 
-    /// Brings the viewer state of `item`, fetched outside a refresh (in a
-    /// thread), to the stored copies of its post, as a refetch would.
-    public func applyFetchedViewer(of item: Item) async throws {
-        guard item.viewer != nil else { return }
-        try await writer.write { db in
-            guard try Source.exists(db, key: item.sourceID) else { return }
-            try Self.shareViewer(of: Self.joiningCopies([item], db)[0], isNew: false, db)
-        }
+    /// A post fetched outside a refresh (in a thread), as the store has it.
+    struct ReconciledPost: Sendable {
+        /// The post, with the merge key the store files it under: the other
+        /// copy's, for one half of a bridged pair (`joiningBridgedCopies`)
+        /// or a post a rich feed names (`PostIdentity`), else its own.
+        var item: Item
+        /// The account of the post's source.
+        var accountID: String?
+        /// The post's state as its source's stored copy now has it; nil when
+        /// that source doesn't hold the post.
+        var viewer: Item.Viewer?
     }
 
-    /// `item`, fetched outside a refresh (in a thread), with the merge key
-    /// the store files its post under: the other copy's, for one half of a
-    /// bridged pair (`joiningBridgedCopies`) or a post a rich feed names
-    /// (`PostIdentity`), else its own.
-    public func joined(_ item: Item) async throws -> Item {
-        try await writer.read { db in
-            try Self.joiningCopies([item], db)[0]
+    /// Files posts fetched outside a refresh as the store files them, and
+    /// brings the viewer state each came with to the stored copies of it, as
+    /// a refetch would. All of a thread at once: a hundred replies one by
+    /// one were a hundred write transactions, each waiting its turn.
+    func reconcile(_ items: [Item]) async throws -> [ReconciledPost] {
+        // Posts with no viewer state, such as a rich feed's, have nothing to bring.
+        guard items.contains(where: { $0.viewer != nil }) else { return try await writer.read { try Self.reconciling(items, $0) } }
+        return try await writer.write { try Self.reconciling(items, $0) }
+    }
+
+    private static func reconciling(_ items: [Item], _ db: Database) throws -> [ReconciledPost] {
+        let joined = try Self.joiningCopies(items, db)
+        let sources = Dictionary(try Source.fetchAll(db, keys: Array(Set(items.map(\.sourceID)))).map { ($0.id, $0) },
+                                 uniquingKeysWith: { first, _ in first })
+        let lastLists = try Self.lastBookmarkLists(db)
+        // Most replies aren't stored, so there is nothing to bring.
+        let held = try Set(String.fetchAll(db, SQLRequest<String>(literal: """
+            SELECT DISTINCT mergeKey FROM item WHERE mergeKey IN \(Array(Set(joined.map(\.mergeKey))))
+            """)))
+        return try joined.map { item in
+            var post = ReconciledPost(item: item, accountID: sources[item.sourceID]?.accountID)
+            guard held.contains(item.mergeKey), sources[item.sourceID] != nil else { return post }
+            if item.viewer != nil {
+                try Self.shareViewer(of: item, isNew: false, lastList: sources[item.sourceID].flatMap { lastLists[$0.accountID ?? $0.id] }, db)
+            }
+            post.viewer = try Self.viewer(mergeKey: item.mergeKey, sourceID: item.sourceID, db)
+            return post
         }
     }
 
@@ -732,8 +774,9 @@ public final class InfluxStore: Sendable {
     /// Brings `item`'s fetched viewer state to the same account's copies of
     /// its post, except those the reader changed after the fetch began or
     /// that a later-begun fetch already set; a new copy takes the newest
-    /// such state instead.
-    private static func shareViewer(of item: Item, isNew: Bool, _ db: Database) throws {
+    /// such state instead. `lastList` is when the account's last bookmark
+    /// list began (`lastBookmarkLists`).
+    private static func shareViewer(of item: Item, isNew: Bool, lastList: Date?, _ db: Database) throws {
         let sameAccount: SQL = """
             sourceID IN (SELECT other.id FROM source other JOIN source this ON this.id = \(item.sourceID)
                          WHERE other.id = this.id OR other.accountID = this.accountID)
@@ -744,10 +787,16 @@ public final class InfluxStore: Sendable {
             (viewerChangedAt IS NULL OR viewerChangedAt < \(fetchedAt))
                 AND (viewerFetchedAt IS NULL OR viewerFetchedAt <= \(fetchedAt))
             """
+        // Only a fetch that began before the account's last list and lands
+        // after it needs that list's date, which costs lookups of its own.
+        let beganBeforeList = lastList.map { $0 > fetchedAt } ?? false
+        func bookmarkFetchedAt(_ alias: String) -> SQL {
+            beganBeforeList ? Self.bookmarkFetchedAt(alias) : "\(sql: alias).viewerBookmarkFetchedAt"
+        }
         // A complete bookmark list that began later knows the bookmark
         // better than this fetch does, but nothing else.
         let merged: SQL = """
-            CASE WHEN viewerBookmarkFetchedAt > \(fetchedAt)
+            CASE WHEN \(bookmarkFetchedAt("item")) > \(fetchedAt)
                 THEN json_set(\(viewer), '$.bookmarked', json(CASE WHEN \(Self.isBookmarked) THEN 'true' ELSE 'false' END))
                 ELSE \(viewer) END
             """
@@ -768,7 +817,7 @@ public final class InfluxStore: Sendable {
             """
         try db.execute(literal: """
             UPDATE item SET (viewer, viewerChangedAt, viewerFetchedAt, viewerBookmarkFetchedAt) = (
-                SELECT viewer, viewerChangedAt, viewerFetchedAt, viewerBookmarkFetchedAt FROM item AS newer
+                SELECT viewer, viewerChangedAt, viewerFetchedAt, \(bookmarkFetchedAt("newer")) FROM item AS newer
                 WHERE \(newer)
                 ORDER BY MAX(COALESCE(newer.viewerChangedAt, ''), COALESCE(newer.viewerFetchedAt, '')) DESC LIMIT 1)
             WHERE id = \(id) AND EXISTS (SELECT 1 FROM item AS newer WHERE \(newer))
@@ -776,16 +825,40 @@ public final class InfluxStore: Sendable {
         // Only a later bookmark list: the new copy takes its bookmark.
         let bookmarkNewer: SQL = """
             newer.mergeKey = \(item.mergeKey) AND newer.\(sameAccount) AND newer.id != \(id)
-                AND newer.viewerBookmarkFetchedAt > MAX(\(fetchedAt), COALESCE(item.viewerBookmarkFetchedAt, ''))
+                AND \(bookmarkFetchedAt("newer")) > MAX(\(fetchedAt), COALESCE(item.viewerBookmarkFetchedAt, ''))
             """
         try db.execute(literal: """
             UPDATE item SET (viewer, viewerBookmarkFetchedAt) = (
                 SELECT json_set(item.viewer, '$.bookmarked', json(CASE WHEN COALESCE(json_extract(newer.viewer, '$.bookmarked'), 0) = 1 THEN 'true' ELSE 'false' END)),
-                       newer.viewerBookmarkFetchedAt
+                       \(bookmarkFetchedAt("newer")) AS listedAt
                 FROM item AS newer WHERE \(bookmarkNewer)
-                ORDER BY newer.viewerBookmarkFetchedAt DESC LIMIT 1)
+                ORDER BY listedAt DESC LIMIT 1)
             WHERE id = \(id) AND viewer IS NOT NULL AND EXISTS (SELECT 1 FROM item AS newer WHERE \(bookmarkNewer))
             """)
+    }
+
+    /// When the complete bookmark list that last settled the bookmark of
+    /// the item `alias` names began: its own (`viewerBookmarkFetchedAt`), or
+    /// its account's last list, for an item stored by then. Nil for neither.
+    ///
+    /// The list's date stands for every post the account held, so also for
+    /// ones it settled nothing for: those it holds, and those a fetch or the
+    /// reader changed after it began. That is safe because their own dates
+    /// already keep out every fetch that began before the list.
+    private static func bookmarkFetchedAt(_ alias: String) -> SQL {
+        """
+        NULLIF(MAX(COALESCE(\(sql: alias).viewerBookmarkFetchedAt, ''), COALESCE((
+            SELECT read.startedAt FROM source holder JOIN bookmarkListRead read ON read.account = COALESCE(holder.accountID, holder.id)
+            WHERE holder.id = \(sql: alias).sourceID AND read.lastItemID >= \(sql: alias).id
+        ), '')), '')
+        """
+    }
+
+    /// When the last bookmark list read to its end began, by account, or by
+    /// source for one with no account.
+    private static func lastBookmarkLists(_ db: Database) throws -> [String: Date] {
+        let reads = try Row.fetchAll(db, sql: "SELECT account, startedAt FROM bookmarkListRead")
+        return Dictionary(uniqueKeysWithValues: reads.map { ($0["account"], $0["startedAt"]) })
     }
 
     /// Stores an account's bookmark list as the service has it now.
@@ -810,7 +883,14 @@ public final class InfluxStore: Sendable {
                 "sourceID = \(homeSourceID)"
             }
             let listed = Array(Set(items.map(\.mergeKey)))
+            let account = home.accountID ?? home.id
+            // A list that began later and was stored first has settled every
+            // item up to this one; this list has only the ones after it.
+            let settled = try Int64.fetchOne(db, SQLRequest<Int64>(literal: """
+                SELECT lastItemID FROM bookmarkListRead WHERE account = \(account) AND startedAt > \(fetchedAt)
+                """))
             let notNewer: SQL = """
+                id > \(settled ?? 0) AND
                 (viewerChangedAt IS NULL OR viewerChangedAt < \(fetchedAt))
                     AND (viewerFetchedAt IS NULL OR viewerFetchedAt <= \(fetchedAt))
                     AND (viewerBookmarkFetchedAt IS NULL OR viewerBookmarkFetchedAt <= \(fetchedAt))
@@ -822,13 +902,23 @@ public final class InfluxStore: Sendable {
             // The whole list says every other post isn't bookmarked, so a
             // fetch that began before it can't bring a bookmark back. It
             // says nothing of likes or boosts, which keep their own stamp.
-            try db.execute(literal: """
-                UPDATE item SET viewerBookmarkFetchedAt = \(fetchedAt)
-                WHERE \(sameAccount) AND viewer IS NOT NULL AND mergeKey NOT IN \(listed)
-                    AND (viewerBookmarkFetchedAt IS NULL OR viewerBookmarkFetchedAt < \(fetchedAt)) AND \(notNewer)
-                """)
+            // Kept once for the account: a date on its every post rewrote
+            // them all, megabytes of them, at each read of the list.
+            if settled == nil {
+                try db.execute(literal: """
+                    INSERT INTO bookmarkListRead (account, startedAt, lastItemID)
+                    VALUES (\(account), \(fetchedAt), (SELECT COALESCE(MAX(id), 0) FROM item))
+                    ON CONFLICT (account) DO UPDATE SET startedAt = excluded.startedAt, lastItemID = excluded.lastItemID
+                    """)
+            } else {
+                try db.execute(literal: """
+                    UPDATE item SET viewerBookmarkFetchedAt = \(fetchedAt)
+                    WHERE \(sameAccount) AND viewer IS NOT NULL AND mergeKey NOT IN \(listed)
+                        AND (viewerBookmarkFetchedAt IS NULL OR viewerBookmarkFetchedAt < \(fetchedAt)) AND \(notNewer)
+                    """)
+            }
             try db.execute(literal: "DELETE FROM item WHERE \(sameAccount) AND onlyInBookmarks = 1 AND NOT (\(Self.isBookmarked))")
-            try Self.deleteEmptyPositions(db, at: fetchedAt)
+            if db.changesCount > 0 { try Self.deleteEmptyPositions(db, at: fetchedAt) }
             return inserted
         }
     }
@@ -886,9 +976,13 @@ public final class InfluxStore: Sendable {
     /// of it; nil when that source doesn't hold the post.
     public func viewer(mergeKey: String, sourceID: String) async throws -> Item.Viewer? {
         try await writer.read { db in
-            try Item.filter(Column("mergeKey") == mergeKey && Column("sourceID") == sourceID).fetchOne(db)
-                .map { $0.viewer ?? Item.Viewer() }
+            try Self.viewer(mergeKey: mergeKey, sourceID: sourceID, db)
         }
+    }
+
+    private static func viewer(mergeKey: String, sourceID: String, _ db: Database) throws -> Item.Viewer? {
+        try Item.filter(Column("mergeKey") == mergeKey && Column("sourceID") == sourceID).fetchOne(db)
+            .map { $0.viewer ?? Item.Viewer() }
     }
 
     /// The item a row is shown from (`TimelineRow.id`), as stored.
@@ -901,10 +995,8 @@ public final class InfluxStore: Sendable {
     /// Deletes posts older than 7 days and articles older than 30 days,
     /// measured from `now`, and returns how many items went. An item's age
     /// counts from when it entered its source (`Item.retainedFrom`). A
-    /// bookmarked post or article is kept, so it stays in Bookmarks
-    ///; once the
-    /// bookmark is removed it goes at the next prune, and a post stored
-    /// only from the bookmark list goes then whatever its age.
+    /// bookmarked item stays in Bookmarks. Once unbookmarked, it goes at
+    /// the next prune if it is old enough or came only from the bookmark list.
     @discardableResult
     public func prune(now: Date = Date()) async throws -> Int {
         try await writer.write { db in
@@ -956,7 +1048,6 @@ public final class InfluxStore: Sendable {
 
     // MARK: Fetching
 
-    /// How fetching `sourceID` last went, or nil before its first fetch.
     /// The `remoteID`s of every item stored for a source.
     public func remoteIDs(sourceID: String) async throws -> Set<String> {
         try await writer.read { db in
@@ -964,6 +1055,7 @@ public final class InfluxStore: Sendable {
         }
     }
 
+    /// How fetching `sourceID` last went, or nil before its first fetch.
     public func fetchState(sourceID: String) async throws -> SourceFetchState? {
         try await writer.read { db in
             try SourceFetchState.fetchOne(db, key: sourceID)
@@ -1022,9 +1114,10 @@ public final class InfluxStore: Sendable {
             guard current == request.cursor else { return 0 }
             // Once a source has given items, what a refresh brings is new
             // to the reader whatever its date, so it stays below their
-            // line. A source's first items, and older pages, keep their
-            // own dates.
-            let belowTheLine = request.direction == .newer && state.hasFetchedItems
+            // line, and so does what a stream brings, also before any fetch
+            // has given items. The first items a fetch gives, and older
+            // pages, keep their own dates.
+            let belowTheLine = request.direction == .newer && (state.hasFetchedItems || request.isStream)
             let via: RowEvent.Via = request.direction == .older ? .olderPage
                 : !state.hasFetchedItems ? .firstFetch : request.isStream ? .stream : .refresh
             let inserted = try Self.insert(page.items.filter { $0.sourceID == sourceID }, identities: page.identities,
@@ -1087,16 +1180,6 @@ public final class InfluxStore: Sendable {
             .values(in: writer)
     }
 
-    /// One row per merge key, at the position fixed when the group was first
-    /// stored, ordered by that position's date and then merge key. The row
-    /// is shown from a rich feed's post over any other copy of it
-    /// (`isRichPost`), then from a fediverse post over its Bridgy Fed copy
-    /// (`isBridgedCopy`), then from the item that fixed the position while it is in scope;
-    /// otherwise from the in-scope item with the earliest sort date, ties
-    /// broken on source and remote ID. Each booster is named
-    /// once, at their earliest boost, however many of the reader's accounts
-    /// saw it. A row shown from a rich post with no picture shows another
-    /// copy's, a rich post's first.
     /// Whether an item's stored viewer state says the reader bookmarked it.
     static let isBookmarked: SQL = "COALESCE(json_extract(viewer, '$.bookmarked'), 0) = 1"
 
@@ -1127,6 +1210,16 @@ public final class InfluxStore: Sendable {
         (source.kind IN \(blueskyKinds) AND item.url IS NOT NULL AND item.url NOT LIKE 'https://bsky.app/%')
         """
 
+    /// One row per merge key, at the position fixed when the group was first
+    /// stored, ordered by that position's date and then merge key. The row
+    /// is shown from a rich feed's post over any other copy of it
+    /// (`isRichPost`), then from a fediverse post over its Bridgy Fed copy
+    /// (`isBridgedCopy`), then from the item that fixed the position while it is in scope;
+    /// otherwise from the in-scope item with the earliest sort date, ties
+    /// broken on source and remote ID. Each booster is named
+    /// once, at their earliest boost, however many of the reader's accounts
+    /// saw it. A row shown from a rich post with no picture shows another
+    /// copy's, a rich post's first.
     /// With `mergeKey`, only that merge group's row, as `scope` shows it.
     /// `bookmarkOnlyCopies` lets `.all` include items stored only from a
     /// bookmark list (the item link's lookup); timelines never set it.

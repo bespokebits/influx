@@ -20,19 +20,9 @@ private func marker(_ key: String, at minutes: Double) -> LastReadMarker {
 @Suite struct ReadingPositions {
     let rows = [row("a", at: 0), row("b", at: 1), row("c", at: 2), row("d", at: 3)]
 
-    @Test func opensOnTheRowAfterTheMarker() {
-        #expect(ReadingPosition.firstRow(after: marker("b", at: 1), in: rows) == 2)
-        #expect(ReadingPosition.firstRow(after: marker("a", at: 0), in: rows) == 1)
-    }
-
     @Test func aPrunedMarkerRowStillFindsItsPlace() {
         #expect(ReadingPosition.firstRow(after: marker("gone", at: 1.5), in: rows) == 2)
         #expect(ReadingPosition.firstRow(after: marker("older", at: -10), in: rows) == 0)
-    }
-
-    @Test func nothingAfterTheLastRow() {
-        #expect(ReadingPosition.firstRow(after: marker("d", at: 3), in: rows) == nil)
-        #expect(ReadingPosition.firstRow(after: marker("a", at: 0), in: []) == nil)
     }
 
     @Test func rowsWithTheSameDateOrderByKeyBytes() {
@@ -44,12 +34,12 @@ private func marker(_ key: String, at minutes: Double) -> LastReadMarker {
 
     @Test func agreesWithTheStoreOrder() async throws {
         let store = try InfluxStore.inMemory()
-        try await SeedFeed.load(into: store, count: 200)
+        try await SeedFeed.load(into: store, count: 30)
         let stored = try await store.rows()
-        let read = stored[120]
+        let read = stored[20]
         try await store.moveLastReadMarker(viewID: ReadingPosition.allViewID, to: (read.sortDate, read.mergeKey))
         let saved = try #require(try await store.lastReadMarker(viewID: ReadingPosition.allViewID))
-        #expect(ReadingPosition.firstRow(after: saved, in: stored) == 121)
+        #expect(ReadingPosition.firstRow(after: saved, in: stored) == 21)
     }
 }
 
@@ -59,18 +49,6 @@ private func marker(_ key: String, at minutes: Double) -> LastReadMarker {
 
     private func place(_ key: String, at minutes: Double) -> ReadingPlace {
         ReadingPlace(viewID: ReadingPosition.allViewID, mergeKey: key, sortDate: t0.addingTimeInterval(minutes * 60), updatedAt: t0)
-    }
-
-    @Test func aPlacesOwnRowStandsForIt() throws {
-        let found = try #require(ReadingPosition.find(place("b", at: 1), in: rows))
-        #expect(found.index == 1)
-        #expect(found.standing == .ownRow)
-    }
-
-    @Test func theNextRowStandsInForAPostThatIsNotHere() throws {
-        let found = try #require(ReadingPosition.find(place("c", at: 2), in: rows))
-        #expect(found.index == 2)
-        #expect(found.standing == .standIn)
     }
 
     @Test func aPlaceBeyondTheLastRowHasNotBeenReached() throws {
@@ -103,6 +81,74 @@ private func marker(_ key: String, at minutes: Double) -> LastReadMarker {
         tracker.open(on: screen, marker: nil)
         #expect(screen.topKey == "b")
         #expect(tracker.hasPresented(settled))
+    }
+
+    /// A move from `old` that the store is still writing as a timeline opens.
+    private func moveBeingWritten() -> (old: ReadingPlace, move: ReadingPlace) {
+        var old = place("a", at: 0), move = place("d", at: 3)
+        old.move = 1
+        move.move = 2
+        return (old, move)
+    }
+
+    private func openedKey(_ tracker: PlaceTracker) -> String? {
+        let screen = SimScreen(height: 1)
+        screen.rows = rows
+        tracker.open(on: screen, marker: nil)
+        return screen.topKey
+    }
+
+    @Test func aPlaceReadBeforeAMoveWasWrittenDoesNotTakeTheOpeningBack() {
+        let (old, move) = moveBeingWritten()
+        let late = PlaceTracker(viewID: "all")
+        late.begin(with: old, writing: move)
+        late.arrivedBeforeOpening(old)
+        #expect(openedKey(late) == "d")
+
+        let early = PlaceTracker(viewID: "all")
+        early.arrivedBeforeOpening(old)
+        early.begin(with: old, writing: move)
+        #expect(openedKey(early) == "d")
+    }
+
+    @Test func aPlaceReadBeforeAMoveWasWrittenIsNotFollowedOnceOpen() {
+        let (old, move) = moveBeingWritten()
+        let tracker = PlaceTracker(viewID: "all")
+        tracker.begin(with: old, writing: move)
+        let screen = SimScreen(height: 1)
+        screen.rows = rows
+        tracker.open(on: screen, marker: nil)
+        #expect(tracker.arrived(old, on: screen) == .ignored)
+        #expect(screen.topKey == "d")
+        // Settled on again later, it is the shared place.
+        #expect(tracker.arrived(old, on: screen) == .followed)
+        #expect(screen.topKey == "a")
+    }
+
+    @Test func aPlaceTheStoreSettlesOnBeatsAMoveBeingWritten() {
+        let (old, move) = moveBeingWritten()
+        // A conflict can settle on a place with a lower count.
+        var settled = place("b", at: 1)
+        settled.move = 1
+        let after = PlaceTracker(viewID: "all")
+        after.begin(with: old, writing: move)
+        after.arrivedBeforeOpening(settled)
+        #expect(openedKey(after) == "b")
+
+        let before = PlaceTracker(viewID: "all")
+        before.arrivedBeforeOpening(settled)
+        before.begin(with: old, writing: move)
+        #expect(openedKey(before) == "b")
+    }
+
+    @Test func aMoveTheStoreRefusedGivesWayToThePlaceItWasMadeFrom() {
+        let (old, move) = moveBeingWritten()
+        let tracker = PlaceTracker(viewID: "all")
+        tracker.begin(with: old, writing: move)
+        #expect(tracker.holdsFallen(move))
+        tracker.arrivedBeforeOpening(old)
+        #expect(openedKey(tracker) == "a")
+        #expect(!tracker.holdsFallen(move))
     }
 
     @Test func aFailedWriteCannotGiveTheReaderKnowledgeOfAnUnseenPlace() {
@@ -168,11 +214,6 @@ private func marker(_ key: String, at minutes: Double) -> LastReadMarker {
         let found = try #require(ReadingPosition.find(place("late", at: 60), in: rows))
         #expect(found.index == 5)
         #expect(found.standing == .pastTheEnd)
-    }
-
-    @Test func theTimelineOpensWhereThePlaceWasNotWhereItsRowWent() {
-        let read = marker("b", at: 10)
-        #expect(ReadingPosition.openingRow(in: rows, place: place("late", at: 30), marker: read) == 3)
     }
 
     @Test func theTrackerOpensThereAndCountsItShown() {

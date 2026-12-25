@@ -123,7 +123,6 @@ enum JSONFeedParser {
         case string(String)
         case integer(Int64)
         case number(Double)
-        case bool(Bool)
         case null
         case array([Value])
         case object([String: Value])
@@ -138,8 +137,6 @@ enum JSONFeedParser {
                 self = .object(value)
             } else if let value = try? container.decode([Value].self) {
                 self = .array(value)
-            } else if let value = try? container.decode(Bool.self) {
-                self = .bool(value)
             } else if let value = try? container.decode(Int64.self) {
                 self = .integer(value)
             } else if let value = try? container.decode(Double.self) {

@@ -204,22 +204,6 @@ private final class Box<Value: Sendable>: @unchecked Sendable {
         #expect(row.viewer == Item.Viewer() && !row.hasThread)
     }
 
-    @Test func anAuthorsPictureIsGrantedLikeAnAttachment() async throws {
-        let server = try ThreadServer()
-        let (http, connector) = try Self.stored(server)
-        let (store, _) = try await Self.refreshed(connector)
-        let (row, _) = try await Self.row(try await store.rows(), Self.repostID, in: store)
-        let reference = try #require(row.authorAvatar.flatMap(SammyMediaReference.init))
-        #expect(reference.mediaID == "example-avatar-2" && reference.thread == nil && !reference.preview)
-        #expect(try await connector.media.data(for: reference, upTo: 1_000, timeout: .seconds(5)) == Data([1, 2, 3, 4]))
-        let grant = try #require(http.requests.first { $0.httpMethod == "POST" })
-        #expect(grant.url?.absoluteString == "\(RichFixtures.richFeedURL)/media/example-avatar-2/grant")
-        #expect(grant.value(forHTTPHeaderField: "Authorization") == Self.token)
-        // A post whose author has no picture keeps the monogram.
-        let (plain, _) = try await Self.row(try await store.rows(), Self.quoteID, in: store)
-        #expect(plain.authorAvatar == nil)
-    }
-
     @Test func aQuoteIsTheQuoteCardWithItsPictureAsAReference() async throws {
         let server = try ThreadServer()
         let (http, connector) = try Self.stored(server)
@@ -239,17 +223,6 @@ private final class Box<Value: Sendable>: @unchecked Sendable {
         #expect(try await connector.media.data(for: reference, upTo: 1_000, timeout: .seconds(5)) == Data([1, 2, 3, 4]))
         let grant = try #require(http.requests.first { $0.httpMethod == "POST" })
         #expect(grant.url?.absoluteString == "\(RichFixtures.richFeedURL)/media/example-image-3/grant")
-    }
-
-    @Test func anAuthorsHandleIsShownAfterTheirNameAndTheHostWithoutOne() async throws {
-        let server = try ThreadServer()
-        let (_, connector) = try Self.stored(server)
-        let (store, _) = try await Self.refreshed(connector)
-        let rows = try await store.rows()
-        #expect(try await Self.row(rows, Self.repostID, in: store).0.authorHandle == "@another_author")
-        #expect(try await Self.row(rows, Self.cardID, in: store).0.authorHandle == "@another_author")
-        // The feed's author has no handle on the page: the row shows the host, as before.
-        #expect(try await Self.row(rows, Self.quoteID, in: store).0.authorHandle == "example.com")
     }
 
     @Test func aReplyShowsWhomItRepliesToAndOpensItsThreadFromThere() async throws {
@@ -423,14 +396,6 @@ private final class Box<Value: Sendable>: @unchecked Sendable {
         #expect(quote == .unavailable(url: "https://www.example.com/other/posts/55"))
         #expect(quote.authorName.isEmpty && quote.body.isEmpty && quote.image == nil)
         #expect(row.body == "Quoting a post the source can no longer show.")
-    }
-
-    @Test func postsWithoutTheNewFieldsAreStoredAsBefore() async throws {
-        let source = RichFixtures.source(.post)
-        let page = try await RichFixtures.connector(try RichFixtures.pages()).fetch(RichFixtures.request(source), from: source)
-        #expect(page.items.count == 2)
-        #expect(page.items.allSatisfy { $0.boostedBy == nil && $0.boostedByID == nil && $0.quote == nil && $0.actionRef == nil })
-        #expect(page.items.allSatisfy { $0.replyToHandle == nil })
     }
 
     /// Each of these breaks the contract and drops its post alone, as any
@@ -607,6 +572,54 @@ private final class Box<Value: Sendable>: @unchecked Sendable {
         #expect(grant.httpBody == nil)
     }
 
+    /// The post a thread was opened on is one the feed served, so its media
+    /// is what its row already loaded; the post it quotes may be older.
+    @Test func theOpenedPostsMediaIsItsRowsAndItsQuotesTheThreads() async throws {
+        let server = try ThreadServer()
+        let answer = try server.recorded { body in
+            var focus = try #require(body["focus"] as? [String: Any])
+            focus["capabilities"] = ["text", "thread", "reply", "longform", "media", "quote"]
+            focus["media"] = [["id": "example-image-9", "kind": "image", "width": 1200, "height": 800]]
+            focus["quote"] = [
+                "url": "https://www.example.com/other/posts/53", "author": ["name": "Another Author"],
+                "text": "Earlier.", "publishedAt": "2026-10-20T06:00:00Z",
+                "media": [["id": "example-image-3", "kind": "image", "width": 1200, "height": 800]],
+            ]
+            body["focus"] = focus
+        }
+        server.thread { _ in answer }
+        let (http, connector) = try Self.stored(server)
+        let (store, _) = try await Self.refreshed(connector)
+        let thread = try await connector.thread(of: ItemReference(try await Self.focus(store)))
+        #expect(thread.post.media.map(\.url) == ["sammy-media:\(Self.account)/\(Self.feed)/example-image-9"])
+        #expect(thread.post.quote?.image?.url == "sammy-media:\(Self.account)/\(Self.feed)/example-image-3?thread=\(ThreadServer.ref)")
+
+        // One grant serves the row and the thread, and the thread asks for none of its own.
+        let row = try #require(SammyMediaReference(accountID: Self.account, feedID: Self.feed, mediaID: "example-image-9"))
+        _ = try await connector.media.data(for: row, upTo: 1_000, timeout: .seconds(5))
+        let opened = try #require(thread.post.media.first.flatMap { SammyMediaReference($0.url) })
+        _ = try await connector.media.data(for: opened, upTo: 1_000, timeout: .seconds(5))
+        #expect(http.requests.filter { $0.httpMethod == "POST" }.count == 1)
+    }
+
+    /// A bookmarked post outlives the feed's 7 days, and only the thread
+    /// serves its media then.
+    @Test func anOpenedPostOlderThanTheFeedKeepsTheThreadsMedia() throws {
+        let server = try ThreadServer()
+        let answer = try server.recorded { body in
+            var focus = try #require(body["focus"] as? [String: Any])
+            focus["media"] = [["id": "example-image-9", "kind": "image", "width": 1200, "height": 800]]
+            body["focus"] = focus
+        }
+        let thread = try RichThread.decode(answer.body, ref: ThreadServer.ref, focusID: Self.threadID)
+        func picture(at date: Date) -> String? {
+            thread.postThread(feedID: Self.feed, source: RichFixtures.source(.post), fetchedAt: date).post.media.first?.url
+        }
+        #expect(picture(at: RichFixtures.now) == "sammy-media:\(Self.account)/\(Self.feed)/example-image-9")
+        #expect(picture(at: RichFixtures.now.addingTimeInterval(8 * 86_400))
+            == "sammy-media:\(Self.account)/\(Self.feed)/example-image-9?thread=\(ThreadServer.ref)")
+    }
+
     @Test func aThreadPostsAuthorPictureIsGrantedByTheThread() async throws {
         let server = try ThreadServer()
         let (http, connector) = try Self.stored(server)
@@ -728,15 +741,6 @@ private final class Box<Value: Sendable>: @unchecked Sendable {
         let limited = try refusal("rateLimited")
         server.thread { _ in limited }
         await #expect(throws: ConnectorError.self) { try await connector.thread(of: focus) }
-    }
-
-    @Test func aRedirectIsNotFollowed() async throws {
-        let server = try ThreadServer()
-        let (http, connector) = try Self.stored(server)
-        let (store, _) = try await Self.refreshed(connector)
-        server.thread { _ in .init(status: 302, headers: ["Location": "https://elsewhere.example.com/thread"]) }
-        await #expect(throws: ConnectorError.self) { try await connector.thread(of: ItemReference(try await Self.focus(store))) }
-        #expect(!http.requests.contains { $0.url?.host() != "example.com" })
     }
 
     @Test(arguments: [

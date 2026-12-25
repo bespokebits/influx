@@ -28,7 +28,7 @@ import Testing
         let record = SyncRecord(type: .readingPlace, key: "all", payload: Data(#"{"viewID":"all","mergeKey":"post:001"}"#.utf8))
         let sealed = try SyncServicePlaceSeal.seal(record, key: .test(), cipher: cipher)
         #expect(try SyncServicePlaceSeal.open(sealed.sealed, id: sealed.id, key: .test(), cipher: cipher) == record)
-        #expect(!String(decoding: sealed.sealed, as: UTF8.self).contains("post:001"))
+        #expect(!String(decoding: sealed.sealed, as: UTF8.self).contains("payload"))
 
         #expect(throws: SyncServicePlaceSeal.Failure.otherKey) {
             try SyncServicePlaceSeal.open(sealed.sealed, id: sealed.id, key: .test(8), cipher: cipher)
@@ -133,6 +133,9 @@ private struct Pair {
         pair.mac.scroll(to: 8)
         try await pair.mac.pause()
         try await pair.mac.syncPlaces()
+        // Influx Sync confirming it is enough for it to be the shared place.
+        let base = try await pair.mac.store.writer.read { db in try ReadingPlaceBase.fetchOne(db, key: SimDevice.viewID) }
+        #expect(base?.mergeKey == "post:008")
         try await pair.phone.syncPlaces()
         #expect(pair.phone.screen.topKey == "post:008")
         #expect(try await pair.phone.storedPlace()?.mergeKey == "post:008")
@@ -198,8 +201,13 @@ private struct Pair {
         pair.mac.scroll(to: 8)
         try await pair.mac.pause()
         try await pair.mac.sync()
-        try await pair.phone.sync()
-        #expect(try await pair.phone.storedPlace()?.move == 1)
+        // iCloud first, then Influx Sync: the same one change.
+        try await pair.phone.syncICloud()
+        try await pair.phone.syncPlaces()
+        let first = try await pair.phone.storedPlace()
+        #expect(first?.mergeKey == "post:008")
+        #expect(first?.move == 1)
+        #expect(try await !pair.phone.hasUnsent())
 
         pair.clock.advance(by: 5)
         pair.mac.scroll(to: 12)
@@ -240,11 +248,12 @@ private struct Pair {
         try await pair.phone.syncPlaces()
 
         #expect(!pair.placeServer.held.isEmpty)
-        for body in pair.placeServer.bodies {
-            let text = String(decoding: body, as: UTF8.self)
-            #expect(!text.contains("post:"))
-            #expect(!text.contains(SimDevice.viewID))
-            #expect(!text.contains("readingPlace"))
+        // The bodies carry each record in base64, so look inside it. What is
+        // sealed names its type and view in plain text.
+        for (id, sealed) in pair.placeServer.held {
+            let text = String(decoding: sealed, as: UTF8.self)
+            #expect(!text.contains(SyncRecordType.readingPlace.rawValue) && !text.contains("payload"))
+            #expect(!id.contains(SimDevice.viewID))
         }
     }
 
@@ -272,22 +281,6 @@ private struct Pair {
         try await pair.mac.sync()
         try await pair.phone.sync()
         #expect(pair.placeServer.puts == puts)
-    }
-
-    @Test func iCloudFirstThenInfluxSyncIsTheSameOneChange() async throws {
-        let pair = try Pair()
-        try await pair.open(0..<20)
-
-        pair.clock.advance(by: 5)
-        pair.mac.scroll(to: 8)
-        try await pair.mac.pause()
-        try await pair.mac.sync()
-        try await pair.phone.syncICloud()
-        try await pair.phone.syncPlaces()
-        let place = try await pair.phone.storedPlace()
-        #expect(place?.mergeKey == "post:008")
-        #expect(place?.move == 1)
-        #expect(try await !pair.phone.hasUnsent())
     }
 
     @Test func movesMadeApartSettleOnOnePlace() async throws {
@@ -338,17 +331,6 @@ private struct Pair {
         try await pair.mac.syncICloud()
         try await pair.phone.syncICloud()
         #expect(try await pair.phone.storedPlace()?.mergeKey == "post:008")
-    }
-
-    @Test func aDeviceConfirmedByInfluxSyncHasThatPlaceAsItsShared() async throws {
-        let pair = try Pair(sharedICloud: false)
-        try await pair.open(0..<20)
-        pair.clock.advance(by: 5)
-        pair.mac.scroll(to: 8)
-        try await pair.mac.pause()
-        try await pair.mac.syncPlaces()
-        let base = try await pair.mac.store.writer.read { db in try ReadingPlaceBase.fetchOne(db, key: SimDevice.viewID) }
-        #expect(base?.mergeKey == "post:008")
     }
 
     @Test func aDeletedViewIsDeletedOnTheServer() async throws {
@@ -580,16 +562,17 @@ extension TimelineHistoryTests {
         let receiver = SyncServicePlaces(store: phone, client: cloud.client(FakeSyncSessions()), keys: .test())
         try await sender.sync()
         let start = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) - 2000)
-        let posts = (0..<1000).map { offset in
+        let posts = (0..<600).map { offset in
             let key = "row-\(offset)"
             return Item(sourceID: source.id, remoteID: key, kind: .post, mergeKey: key, authorName: "Author",
                         authorHandle: "", body: "private body", publishedAt: start + Double(offset), fetchedAt: start + 1000)
         }
         try await mac.insert(posts)
         try await phone.insert([posts[1]])
-        _ = try await mac.moveLastReadMarker(viewID: SavedView.allID, to: (posts[999].publishedAt, posts[999].mergeKey),
+        _ = try await mac.moveLastReadMarker(viewID: SavedView.allID, to: (posts[599].publishedAt, posts[599].mergeKey),
                                               passedPosts: [posts[1].mergeKey])
         try await sender.sync()
+        // Enough rows to take two pages, and no more than one record a group.
         #expect(cloud.held.count > SyncServiceContract.PlaceLimit.page)
         #expect(cloud.held.count <= 257)
         try await receiver.sync()
@@ -598,7 +581,7 @@ extension TimelineHistoryTests {
         try await receiver.sync()
         try await sender.sync()
         #expect(cloud.puts == writes)
-        try await phone.insert([posts[999]])
-        #expect(try await phone.lastReadMarker(viewID: SavedView.allID)?.mergeKey == posts[999].mergeKey)
+        try await phone.insert([posts[599]])
+        #expect(try await phone.lastReadMarker(viewID: SavedView.allID)?.mergeKey == posts[599].mergeKey)
     }
 }

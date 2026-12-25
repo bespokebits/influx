@@ -561,6 +561,27 @@ enum Schema {
             // self-thread lookups also need the publication time.
             try db.execute(sql: "CREATE INDEX item_on_sourceID_publishedAt ON item(sourceID, publishedAt) WHERE kind = 'post'")
         }
+        // The last bookmark list read to its end, once for each account
+        // instead of a date on each of its posts (`storeBookmarks`). Local,
+        // never synced.
+        migrator.registerMigration("v37: bookmark list reads") { db in
+            try db.create(table: "bookmarkListRead") { t in
+                // The account's ID, or the source's for one with none.
+                t.primaryKey("account", .text)
+                t.column("startedAt", .datetime).notNull()
+                // The newest item stored by then. IDs are never used again,
+                // so a later one is a post the list says nothing about.
+                t.column("lastItemID", .integer).notNull()
+            }
+        }
+        // The bookmark scope each waiting capture was made from ("own",
+        // "account:<id>", or "source:<id>"), so only that origin can drop it
+        // as no longer bookmarked, even if its original source is removed.
+        migrator.registerMigration("v38: sammy outbox origin") { db in
+            try db.alter(table: SammyOutboxEntry.databaseTableName) { t in
+                t.add(column: "originScope", .text)
+            }
+        }
         return migrator
     }
 }

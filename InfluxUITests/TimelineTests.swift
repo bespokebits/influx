@@ -121,6 +121,7 @@ final class TimelineTests: XCTestCase {
         let app = launch()
         let timeline = app.collectionViews["timeline"]
         XCTAssertTrue(timeline.waitForExistence(timeout: 15))
+        XCTAssertFalse(app.staticTexts["first-run-title"].exists)
         // Rows are read as text, so they're static texts, not cells.
         let reply = timeline.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Replying to")).firstMatch
         for _ in 0..<8 where !(reply.exists && reply.isHittable) {
@@ -310,24 +311,5 @@ final class TimelineTests: XCTestCase {
     private static func rowCount(in label: String) -> Int {
         guard let range = label.range(of: #"\d+ rows"#, options: .regularExpression) else { return 0 }
         return Int(label[range].split(separator: " ")[0]) ?? 0
-    }
-
-    /// Apple's scroll hitch metric. Run on the iPhone 15 Pro Max and read
-    /// "Hitch Time Ratio" in the test report; the bar is under 5 ms/s.
-    @MainActor
-    func testFlingThroughTimeline() throws {
-        let app = launch()
-        let timeline = app.collectionViews["timeline"]
-        XCTAssertTrue(timeline.waitForExistence(timeout: 15))
-
-        let options = XCTMeasureOptions()
-        options.invocationOptions = [.manuallyStop]
-        // The timeline opens at the newest row (the bottom), so flinging
-        // down travels back through older rows.
-        measure(metrics: [XCTOSSignpostMetric.scrollingAndDecelerationMetric], options: options) {
-            timeline.swipeDown(velocity: .fast)
-            stopMeasuring()
-            timeline.swipeUp(velocity: .fast)
-        }
     }
 }

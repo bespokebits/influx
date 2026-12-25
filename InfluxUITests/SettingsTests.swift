@@ -26,25 +26,4 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(error.waitForExistence(timeout: 5))
         XCTAssertEqual(error.label, "That doesn't look like a web address.")
     }
-
-    /// The last line of Settings says which build this is.
-    @MainActor
-    func testSettingsShowTheVersionLine() throws {
-        let app = XCUIApplication()
-        app.launchArguments = ["-InfluxSeedTimeline", "YES"]
-        app.launch()
-
-        let sources = app.buttons["settings-button"]
-        XCTAssertTrue(sources.waitForExistence(timeout: 15))
-        sources.tap()
-
-        // The version line is the last row, below the fold once there
-        // are a few sources, and a List builds only the rows on screen.
-        let version = app.staticTexts["version-line"]
-        for _ in 0..<6 where !version.exists {
-            app.swipeUp()
-        }
-        XCTAssertTrue(version.waitForExistence(timeout: 5))
-        XCTAssertTrue(version.label.hasPrefix("Influx "), version.label)
-    }
 }

@@ -3,9 +3,7 @@ import GRDB
 
 // The sync journal: what this device did with the reader's place, and what
 // iCloud sent it, kept for days so that a timeline that opened in the wrong
-// place can be explained afterwards. The logs before it were the last 40 and
-// 60 lines in the app's defaults, which the sync poll filled in under two
-// minutes, so by the time a bad open was noticed they no longer held it.
+// place can be explained afterwards (ADR 0026).
 //
 // The store writes its own lines in the same transaction as the change they
 // describe, so the journal can't say something happened that didn't. The app

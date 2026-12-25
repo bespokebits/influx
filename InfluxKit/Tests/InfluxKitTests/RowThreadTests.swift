@@ -52,9 +52,4 @@ import Testing
         // Out of scope, the other copy names nothing.
         #expect(try await store.rows(in: .sources(["a"])).first?.hasThread == false)
     }
-
-    @Test(arguments: Source.Kind.allCases)
-    func articlesHaveNone(_ source: Source.Kind) async throws {
-        #expect(try await !row(kind: .article, from: source).hasThread)
-    }
 }

@@ -9,12 +9,13 @@
   App Attest key record, whose key ID is unique to the installation, so
   that only genuine copies of Influx get Bluesky sign-ins signed and send
   reports (ADR 0013, 0033).
-  Influx Sync, the optional server (Influx Premium in the app), collects two
+  Influx Sync, the optional server (Influx Premium in the app), collects three
   more, each linked to the reader and only once they sign in to it (ADR
   0045, #450): a user ID (the Sign in with Apple identifier and the
-  server's own reader ID) and other user content (the feed list). No build
-  sells its subscription yet (no INFLUX_SYNC_PRODUCT), so purchase history
-  isn't declared; a build that sells it adds it. Reading places go to it sealed with a
+  server's own reader ID), other user content (the feed list), and purchase
+  history (their subscription to it, and no other purchase; ADR 0051). The
+  last is declared in every build, though only one that names a product
+  (INFLUX_SYNC_PRODUCT) sells it. Reading places go to it sealed with a
   key it never has, so it can't access them and they are not collected
   (ADR 0053). Accessed APIs with a
   required reason: the app's own UserDefaults (CA92.1), and the time since
@@ -67,6 +68,18 @@
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
 			<string>NSPrivacyCollectedDataTypeOtherUserContent</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAppFunctionality</string>
+			</array>
+		</dict>
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypePurchaseHistory</string>
 			<key>NSPrivacyCollectedDataTypeLinked</key>
 			<true/>
 			<key>NSPrivacyCollectedDataTypeTracking</key>

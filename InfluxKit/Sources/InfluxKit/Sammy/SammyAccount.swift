@@ -188,9 +188,4 @@ public actor SammyAccount {
         request.setValue("Bearer \(session.accessToken)", forHTTPHeaderField: "Authorization")
         return try await SammyOAuth.send(request, http: http)
     }
-
-    /// Whether `url` is on `server`: https, the same host and the same port.
-    static func isOnServer(_ url: URL, _ server: URL) -> Bool {
-        ServerAddress.isSameOrigin(url, server)
-    }
 }

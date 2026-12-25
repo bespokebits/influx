@@ -13,12 +13,9 @@ import Testing
         return defaults
     }
 
-    @Test func aFirstLaunchHasNoGuess() throws {
-        #expect(TimelineOpening.expectedEnvironment(defaults: try scratchDefaults()) == nil)
-    }
-
     @Test func theNextLaunchExpectsTheLastTimelinesScreen() throws {
         let defaults = try scratchDefaults()
+        #expect(TimelineOpening.expectedEnvironment(defaults: defaults) == nil)
         let environment = RowEnvironment(width: 430, scale: 3, dark: true, typography: Typography(scale: 1.25))
         TimelineOpening.remember(environment, screenHeight: 932, defaults: defaults)
 

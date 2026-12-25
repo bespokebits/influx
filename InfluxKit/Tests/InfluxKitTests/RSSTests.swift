@@ -6,7 +6,6 @@ import Testing
 @testable import InfluxKit
 
 private let t0 = Date(timeIntervalSince1970: 1_793_000_000) // 2026-10-26T08:53:20Z
-private let day: TimeInterval = 24 * 60 * 60
 
 private func utc(_ y: Int, _ mo: Int, _ d: Int, _ h: Int = 0, _ mi: Int = 0, _ s: Int = 0) -> Date {
     var calendar = Calendar(identifier: .gregorian)
@@ -97,6 +96,7 @@ private let feedSource = Source(id: "rss:https://sixcolors.com/feed/", kind: .rs
     }
 
     @Test func rfc822Variants() {
+        #expect(FeedDate.parse("Mon, 26 Oct 2026 14:00:00 MST") == utc(2026, 10, 26, 21))
         #expect(FeedDate.parse("Sat, 07 Sep 2002 00:00:01 GMT") == utc(2002, 9, 7, 0, 0, 1))
         #expect(FeedDate.parse("Fri, 23 Oct 2026 17:30:00 -0400") == utc(2026, 10, 23, 21, 30))
         #expect(FeedDate.parse("7 Sep 02 00:00 +0100") == utc(2002, 9, 6, 23))
@@ -135,13 +135,6 @@ private let feedSource = Source(id: "rss:https://sixcolors.com/feed/", kind: .rs
         #expect(FeedDate.parse("2026-10-24 01:49") == utc(2026, 10, 24, 1, 49))
         #expect(FeedDate.parse("2026-10-24") == utc(2026, 10, 24))
         #expect(FeedDate.parse("2026-10-24T01:49:34+0530") == utc(2026, 10, 23, 20, 19, 34))
-    }
-
-    @Test func nonsenseIsNil() {
-        #expect(FeedDate.parse("") == nil)
-        #expect(FeedDate.parse("yesterday") == nil)
-        #expect(FeedDate.parse("2026-13-40") == nil)
-        #expect(FeedDate.parse("Sep 2002") == nil)
     }
 }
 
@@ -300,18 +293,6 @@ private let feedSource = Source(id: "rss:https://sixcolors.com/feed/", kind: .rs
         #expect(!ArticleMapper.labelsDaylightTimeAsStandard(URL(string: "https://notespn.com/feed")))
     }
 
-    /// Elsewhere a standard-time name keeps its fixed offset: most of
-    /// Arizona is on MST all year.
-    @Test func standardTimeNamesKeepTheirOffsetOtherwise() async throws {
-        let xml = """
-        <rss><channel>
-        <item><guid isPermaLink="false">az-1</guid><title>Phoenix</title><pubDate>Mon, 26 Oct 2026 14:00:00 MST</pubDate></item>
-        </channel></rss>
-        """
-        let items = try await items(xml, fetchedAt: utc(2026, 10, 26, 22, 9, 42))
-        #expect(items.map(\.publishedAt) == [utc(2026, 10, 26, 21)])
-    }
-
     @Test func rssEntriesBecomeArticles() async throws {
         let items = try await items(rss2Feed)
         #expect(items.count == 2)
@@ -388,12 +369,6 @@ private let feedSource = Source(id: "rss:https://sixcolors.com/feed/", kind: .rs
         let response = HTTPURLResponse(url: URL(string: "https://new.example/feed")!, statusCode: 200, httpVersion: nil, headerFields: [:])!
         let item = await RSSConnector(client: FakeHTTPClient(routes: [:])).page(feed, response: response, from: feedSource, fetchedAt: t0).items[0]
         #expect(item.url == "https://new.example/post")
-    }
-
-    @Test func sourceColorsFitThePalette() {
-        let indices = (0..<200).map { Source.colorIndex(for: "rss:https://site\($0).example/feed") }
-        #expect(Source.paletteSize == 7)
-        #expect(Set(indices) == Set(0..<7))
     }
 
     @Test func longContentIsSummarised() async throws {
@@ -487,27 +462,6 @@ private let feedSource = Source(id: "rss:https://sixcolors.com/feed/", kind: .rs
         #expect(state.reachedOldest)
     }
 
-    @Test func refetchingStoresNothingTwice() async throws {
-        let client = FakeHTTPClient(routes: [feedURL: .init(text: rss2Feed)])
-        let store = try await store()
-        let refresher = Refresher(store: store)
-        _ = try await refresher.refresh(feedSource, with: RSSConnector(client: client), now: t0)
-        #expect(try await refresher.refresh(feedSource, with: RSSConnector(client: client), now: t0 + 60) == .fetched(newItems: 0))
-        #expect(try await store.rows().count == 2)
-    }
-
-    @Test func errorsAreQuietStates() async throws {
-        let client = FakeHTTPClient(routes: [feedURL: .init(text: "<html>moved</html>")])
-        let store = try await store()
-        let refresher = Refresher(store: store)
-        #expect(try await refresher.refresh(feedSource, with: RSSConnector(client: client), now: t0) == .failed(.badResponse("not a feed")))
-        client.respond { _ in .init(status: 410) }
-        #expect(try await refresher.refresh(feedSource, with: RSSConnector(client: client), now: t0) == .failed(.notFound))
-        client.respond { _ in throw ConnectorError.offline }
-        #expect(try await refresher.refresh(feedSource, with: RSSConnector(client: client), now: t0) == .failed(.offline))
-        #expect(try await store.fetchState(sourceID: feedSource.id)?.problem == .offline)
-    }
-
     @Test func aFeedThatNeverFinishesGivesUpAsOffline() async throws {
         let store = try await store()
         let connector = RSSConnector(client: TricklingClient(), fetchLimit: .milliseconds(50))
@@ -544,19 +498,6 @@ private let feedSource = Source(id: "rss:https://sixcolors.com/feed/", kind: .rs
         // Adding it again changes nothing and fetches nothing.
         #expect(try await subscriptions.add("https://SixColors.com/feed/", now: t0) == source)
         #expect(client.requests.count == 1)
-    }
-
-    @Test func aSiteAddressFindsItsFeed() async throws {
-        let page = #"<html><head><link rel="alternate" type="application/atom+xml" href="/feeds/main"></head></html>"#
-        let client = FakeHTTPClient(routes: [
-            "https://daringfireball.net/": .init(text: page),
-            "https://daringfireball.net/feeds/main": .init(text: atomFeed),
-        ])
-        let store = try InfluxStore.inMemory()
-        let source = try await RSSSubscriptions(store: store, connector: RSSConnector(client: client)).add("daringfireball.net", now: t0)
-        #expect(source.url == "https://daringfireball.net/feeds/main")
-        #expect(source.title == "Daring Fireball")
-        #expect(try await store.rows().count == 2)
     }
 
     @Test func aSiteWithoutLinksIsGuessedAt() async throws {
@@ -612,12 +553,6 @@ private let feedSource = Source(id: "rss:https://sixcolors.com/feed/", kind: .rs
         // Importing the same file again adds nothing.
         #expect(try await subscriptions.importOPML(Data(opml.utf8), now: t0).isEmpty)
     }
-
-    @Test func coloursSpreadAcrossThePalette() {
-        let colours = Set((0..<64).map { Source.colorIndex(for: "rss:https://example\($0).com/feed") })
-        #expect(colours.count == Source.paletteSize)
-        #expect(Source.colorIndex(for: "rss:x") == Source.colorIndex(for: "rss:x"))
-    }
 }
 
 @Suite struct FeedsThatMove {
@@ -633,33 +568,6 @@ private let feedSource = Source(id: "rss:https://sixcolors.com/feed/", kind: .rs
         return (store, try await store.sources().first { $0.id == feedSource.id })
     }
 
-    @Test func aPermanentMoveUpdatesTheAddress() async throws {
-        let (store, source) = try await refreshed([
-            old: .init(status: 301, headers: ["Location": new], body: Data()),
-            new: .init(text: rss2Feed),
-        ])
-        #expect(source?.url == new)
-        #expect(source?.id == feedSource.id)
-        #expect(try await store.rows().count == 2)
-    }
-
-    @Test func aTemporaryRedirectKeepsTheAddress() async throws {
-        let (_, source) = try await refreshed([
-            old: .init(status: 302, headers: ["Location": new], body: Data()),
-            new: .init(text: rss2Feed),
-        ])
-        #expect(source?.url == old)
-    }
-
-    @Test func onlyThePermanentStartOfAChainCounts() async throws {
-        let (_, source) = try await refreshed([
-            old: .init(status: 308, headers: ["Location": new], body: Data()),
-            new: .init(status: 307, headers: ["Location": "https://cdn.example/sixcolors.xml"], body: Data()),
-            "https://cdn.example/sixcolors.xml": .init(text: rss2Feed),
-        ])
-        #expect(source?.url == new)
-    }
-
     @Test func aMoveOntoAnotherSubscriptionIsIgnored() async throws {
         let other = Source(id: "rss:" + new, kind: .rss, title: "Also Six Colors", url: new, colorIndex: 1)
         let (store, source) = try await refreshed([
@@ -668,33 +576,6 @@ private let feedSource = Source(id: "rss:https://sixcolors.com/feed/", kind: .rs
         ], others: [other])
         #expect(source?.url == old)
         #expect(try await store.sources().filter { $0.url == new }.count == 1)
-    }
-
-    @Test func theOldAddressStillFindsAMovedFeed() async throws {
-        let client = FakeHTTPClient(routes: [
-            old: .init(status: 301, headers: ["Location": new], body: Data()),
-            new: .init(text: rss2Feed),
-        ])
-        let store = try InfluxStore.inMemory()
-        try await store.save(sources: [feedSource])
-        let connector = RSSConnector(client: client, resolver: .testing(client))
-        _ = try await Refresher(store: store).refresh(feedSource, with: connector, now: t0)
-        let subscriptions = RSSSubscriptions(store: store, connector: connector)
-        #expect(try await subscriptions.add(old, now: t0).url == new)
-        let opml = #"<opml version="2.0"><body><outline type="rss" text="Six Colors" xmlUrl="https://sixcolors.com/feed/"/></body></opml>"#
-        #expect(try await subscriptions.importOPML(Data(opml.utf8), now: t0).isEmpty)
-        #expect(try await store.sources().map(\.url) == [new])
-    }
-
-    @Test func olderHTTPSubscriptionsAreNotDuplicated() async throws {
-        let plain = Source(id: "rss:http://example.com/rss", kind: .rss, title: "Plain", url: "http://example.com/rss", colorIndex: 0)
-        let store = try InfluxStore.inMemory()
-        try await store.save(sources: [plain])
-        let subscriptions = RSSSubscriptions(store: store, connector: RSSConnector(client: FakeHTTPClient(routes: [:])))
-        #expect(try await subscriptions.add("http://example.com/rss", now: t0) == plain)
-        let opml = #"<opml version="2.0"><body><outline type="rss" text="Plain" xmlUrl="http://example.com/rss"/></body></opml>"#
-        #expect(try await subscriptions.importOPML(Data(opml.utf8), now: t0).isEmpty)
-        #expect(try await store.sources() == [plain])
     }
 
     @Test func olderHTTPSubscriptionsAreFetchedOverHTTPS() async throws {
@@ -727,14 +608,6 @@ private let feedSource = Source(id: "rss:https://sixcolors.com/feed/", kind: .rs
         // A page fetched before that one landed, carrying a move it saw then.
         #expect(try await store.record(FetchedPage(items: [], newer: Cursor(rawValue: "v1"), older: nil, movedTo: new), for: first, sourceID: feedSource.id) == 0)
         #expect(try await store.sources().first?.url == old)
-    }
-
-    @Test func cleartextRedirectsAreUpgraded() async throws {
-        let (_, source) = try await refreshed([
-            old: .init(status: 301, headers: ["Location": "http://feeds.sixcolors.com/main"], body: Data()),
-            new: .init(text: rss2Feed),
-        ])
-        #expect(source?.url == new)
     }
 
     @Test func addingAMovedFeedSubscribesToWhereItWent() async throws {

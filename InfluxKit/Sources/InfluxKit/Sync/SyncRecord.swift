@@ -10,9 +10,8 @@ public enum SyncRecordType: String, Codable, Sendable, CaseIterable {
     case lastReadMarker = "LastReadMarker"
     /// An article's read or unread state. Last writer wins, a tie goes to read.
     case articleReadState = "ArticleReadState"
-    /// Where a merge group sits in the timeline. The first one stored in
-    /// iCloud wins, so every device places the row, and compares markers,
-    /// the same way.
+    /// Where a merge group sits in the timeline. The earliest placement
+    /// wins so every device compares markers against the same position.
     case timelinePosition = "TimelinePosition"
     /// One app setting. Last writer wins.
     case setting = "Setting"
@@ -21,8 +20,8 @@ public enum SyncRecordType: String, Codable, Sendable, CaseIterable {
     case savedView = "SavedView"
     /// A keyword or regex filter. Last writer wins.
     case contentFilter = "ContentFilter"
-    /// Where the reader is in a saved view: the row at the top of the
-    /// screen. Moves both ways, and the last device moved wins.
+    /// The row at the top of a saved view. Moves can go either way.
+    /// `SyncMerge.mergePlace` resolves concurrent moves.
     case readingPlace = "ReadingPlace"
     /// Whether an article is bookmarked. Last writer wins,
     /// a tie goes to bookmarked.

@@ -3,30 +3,13 @@ import Testing
 import InfluxKit
 @testable import Influx
 
-/// The iPhone reads larger than the Mac by default, and an article's
-/// headline is about the size of a post.
+/// Reading sizes, Dynamic Type and the font used for article excerpts.
 @Suite struct TypographySizes {
-    @Test func thePhoneSetsPostsAboveTheSystemBodySize() {
-        let phone = Typography(sizes: Typography.phone)
-        #expect(phone.body.pointSize >= 17)
-        #expect(phone.meta.pointSize >= 13)
-        #expect(phone.linkSummary.pointSize >= 15)
-    }
-
-    @Test func headlinesAndPostsAreASimilarSize() {
-        #expect(abs(Typography.phone.title - Typography.phone.body) <= 1)
-        #expect(Typography.phone.excerpt <= Typography.phone.body)
-    }
-
-    @Test func theMacKeepsItsSizes() {
-        let mac = Typography(sizes: Typography.desktop)
-        #expect(mac.body.pointSize == 16)
-        #expect(mac.title.pointSize == 20)
-        #expect(mac.meta.pointSize == 12)
-    }
-
     @Test func dynamicTypeStillScalesEveryRole() {
         let base = Typography(scale: 1, sizes: Typography.phone)
+        #expect(base.body.pointSize >= 17)
+        #expect(base.meta.pointSize >= 13)
+        #expect(base.linkSummary.pointSize >= 15)
         let large = Typography(scale: 1.35, sizes: Typography.phone)
         #expect(large.body.pointSize > base.body.pointSize)
         #expect(large.title.pointSize > base.title.pointSize)

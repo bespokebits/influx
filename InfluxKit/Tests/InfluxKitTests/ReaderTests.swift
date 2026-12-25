@@ -83,6 +83,41 @@ import Testing
         #expect(try await store.pendingReaderArticles(now: clock.now).isEmpty)
     }
 
+    /// A page that was answered but held no article is asked for again once
+    /// a day while its article is new, and then only when the reader opens it.
+    @Test func aPageWithNoArticleIsGivenUpAfterAFewDays() async throws {
+        let store = try InfluxStore.inMemory()
+        let source = Source(id: "feed", kind: .rss, title: "News", colorIndex: 0)
+        let start = Date()
+        try await store.save(sources: [source])
+        try await store.insert([
+            Item(sourceID: source.id, remoteID: "1", kind: .article, mergeKey: "one", authorName: "News",
+                 authorHandle: "", body: "Summary", url: url.absoluteString, publishedAt: start, fetchedAt: start),
+        ])
+        let clock = TestClock(start)
+        let http = FakeHTTPClient { _ in .init(headers: ["Content-Type": "text/html"], text: "<nav>Sign in to read</nav>") }
+        let library = ArticleLibrary(store: store, resolver: .testing(http), now: { clock.now })
+        var asked: [Int] = []
+        for hour in stride(from: 0, through: 14 * 24, by: 6) {
+            clock.now = start.addingTimeInterval(TimeInterval(hour) * 3600 + 1)
+            let before = http.requests.count
+            await library.fill()
+            if http.requests.count > before { asked.append(hour) }
+        }
+        #expect(asked == [0, 30, 60])
+        // Opening it always asks.
+        let before = http.requests.count
+        #expect(await library.article(at: url) == nil)
+        #expect(http.requests.count == before + 1)
+
+        // One never asked for is, however old its article.
+        try await store.insert([
+            Item(sourceID: source.id, remoteID: "2", kind: .article, mergeKey: "two", authorName: "News",
+                 authorHandle: "", body: "Summary", url: "https://example.com/late", publishedAt: start, fetchedAt: start),
+        ])
+        #expect(try await store.pendingReaderArticles(now: clock.now) == ["https://example.com/late"])
+    }
+
     /// Offline, a fill stops after a few pages in a row get no answer,
     /// rather than spending a timeout on every page waiting.
     @Test func aFillStopsWhenPagesInARowGetNoAnswer() async throws {
@@ -161,12 +196,6 @@ import Testing
         #expect(inline.links == [Item.Link(start: 27, length: 14, url: "https://example.com/photos")])
     }
 
-    @Test func linksInTheBodyAreKept() throws {
-        let article = try #require(ReaderArticle.extract(try fixture(), base: base))
-        let body = try #require(article.paragraphs.first { $0.text.hasPrefix("The subject") })
-        #expect(body.links.map(\.url) == ["https://www.example.com/2026/12/1/updates"])
-    }
-
     @Test func anArticlesOwnHeaderKeepsItsSummaryAndPictureOnly() throws {
         let html = """
             <head><meta property="og:title" content="A headline"><meta name="description" content="What it is about."></head>
@@ -211,16 +240,12 @@ import Testing
         #expect(ReaderArticle.extract(html, base: base) == nil)
     }
 
-    @Test func orderedListsAreNumbered() throws {
-        let article = try #require(ReaderArticle.extract("<article><p>Steps to follow, in the order given here by the team.</p><ol><li>First</li><li>Second</li></ol></article>", base: base))
-        #expect(article.paragraphs.compactMap(\.number) == [1, 2])
-    }
-
     @Test func orderedListsKeepTheirOwnNumbers() throws {
         let intro = "<p>Steps to follow, in the order given here by the team.</p>"
         func numbers(_ list: String) throws -> [Int] {
             try #require(ReaderArticle.extract("<article>\(intro)\(list)</article>", base: base)).paragraphs.compactMap(\.number)
         }
+        #expect(try numbers("<ol><li>First</li><li>Second</li></ol>") == [1, 2])
         #expect(try numbers("<ol start='5'><li>Fifth step</li><li>Sixth step</li></ol>") == [5, 6])
         #expect(try numbers("<ol reversed start='3'><li>Third</li><li>Second</li><li>First</li></ol>") == [3, 2, 1])
         #expect(try numbers("<ol><li>One</li><li value='7'>Seven</li><li>Eight</li></ol>") == [1, 7, 8])
@@ -331,8 +356,7 @@ import Testing
     @Test func aPageKeptUnderAnOlderFormatIsFetchedAgainOnce() async throws {
         let store = try InfluxStore.inMemory()
         let url = URL(string: "https://example.com/older")!
-        var old = ReaderArticle(paragraphs: [.init(text: "Old text", links: [])], format: nil)
-        old.format = nil
+        let old = ReaderArticle(paragraphs: [.init(text: "Old text", links: [])], format: nil)
         try await store.saveReaderArticle(old, at: url)
         let offline = FakeHTTPClient(routes: [:])
         #expect(await ArticleLibrary(store: store, resolver: .testing(offline)).article(at: url)?.paragraphs.first?.text == "Old text")

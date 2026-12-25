@@ -68,6 +68,7 @@ struct FirstRunScreen: View {
                     SourceDot(color: dot)
                     Text(title)
                         .fontWeight(.medium)
+                        .multilineTextAlignment(.leading)
                     Spacer(minLength: 0)
                 }
                 .frame(minHeight: 48)

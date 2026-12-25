@@ -1,5 +1,4 @@
 import Foundation
-import GRDB
 
 // Why a row's received time shows (#415). A row that came after its own
 // time shows a second time, with an arrow: when it got to this device
@@ -32,8 +31,11 @@ public struct ArrivalExplanation: Sendable, Hashable {
 
     /// A gap between two checks of a source longer than this is worth
     /// naming: more than twice the slowest a signed-in account's source is
-    /// checked while the app runs (`RefreshCadence.slow`).
-    static let longGap: TimeInterval = 2 * RefreshCadence.slow
+    /// checked while the app runs (`RefreshCadence.slow`, and longer for a
+    /// Sammy feed).
+    static func longGap(of sourceID: String) -> TimeInterval {
+        2 * (sourceID.hasPrefix("sammy:") ? RefreshCadence.sammyOffScreen : RefreshCadence.slow)
+    }
 
     /// The explanation of `row`'s received time; nil for a row that shows
     /// none. `device` names this device in a sentence ("this Mac"), and
@@ -100,7 +102,7 @@ public struct ArrivalExplanation: Sendable, Hashable {
         var namedGap = false
         if previous >= ownTime {
             sentences.append("\(source) didn't have it yet when \(device) checked at \(time(previous)).")
-        } else if gapEnd.timeIntervalSince(previous) > longGap {
+        } else if gapEnd.timeIntervalSince(previous) > longGap(of: sourceID) {
             sentences.append("\(capitalized(device)) didn't check \(source) between \(time(previous)) and \(time(gapEnd)).")
             namedGap = true
         }

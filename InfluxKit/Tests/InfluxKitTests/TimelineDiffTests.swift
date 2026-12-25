@@ -21,12 +21,6 @@ private func row(_ key: String, body: String = "Text", boostedBy: [String] = [])
         #expect(diff.removed.isEmpty)
     }
 
-    @Test func newerRowsCountAsAppended() {
-        let diff = TimelineDiff(from: [row("a"), row("b")], to: [row("a"), row("b"), row("c"), row("d")])
-        #expect(diff.inserted == [2, 3])
-        #expect(diff.appendedAtEnd == 2)
-    }
-
     @Test func rowsPlacedAmongOlderOnesAreInsertedNotAppended() {
         let diff = TimelineDiff(from: [row("a"), row("c")], to: [row("a"), row("b"), row("c"), row("d")])
         #expect(diff.inserted == [1, 3])
@@ -53,6 +47,61 @@ private func row(_ key: String, body: String = "Text", boostedBy: [String] = [])
         #expect(diff.inserted.isEmpty && diff.changed.isEmpty && diff.removed.isEmpty)
         // Inserts and removals alone don't reorder what is kept.
         #expect(TimelineDiff(from: [row("a"), row("b"), row("c")], to: [row("a"), row("x"), row("c")]).reordered == false)
+    }
+
+    /// The rows at both ends are matched in place, and only the rest by key:
+    /// the answer is the plain comparison's, whatever changed.
+    @Test func everyKindOfChangeReadsAsComparingEveryRowByKeyDoes() {
+        var random = SeededRandom(state: 7)
+        var differing = 0
+        for round in 0..<4_000 {
+            let old = (0..<Int.random(in: 0...14, using: &random)).map { row("k\($0)") }
+            var new = old
+            for _ in 0..<Int.random(in: 0...5, using: &random) {
+                let at = Int.random(in: 0...new.count, using: &random)
+                switch Int.random(in: 0..<6, using: &random) {
+                case 0: new.insert(row("n\(round)-\(random.next())"), at: at)
+                case 1 where at < new.count: new.remove(at: at)
+                case 2 where at < new.count: new[at] = row(new[at].mergeKey, body: "Edited")
+                case 3 where at < new.count:
+                    let moved = new.remove(at: at)
+                    new.insert(moved, at: Int.random(in: 0...new.count, using: &random))
+                case 4: new.append(row("e\(round)-\(random.next())"))
+                case 5 where Int.random(in: 0..<10, using: &random) == 0: new.shuffle(using: &random)
+                default: break
+                }
+            }
+            let diff = TimelineDiff(from: old, to: new)
+            if !Self.matches(diff, old, new) { differing += 1 }
+        }
+        #expect(differing == 0)
+    }
+
+    /// Whether `diff` is what comparing every row by its key gives.
+    private static func matches(_ diff: TimelineDiff, _ old: [TimelineRow], _ new: [TimelineRow]) -> Bool {
+        let before = Dictionary(uniqueKeysWithValues: old.map { ($0.mergeKey, $0) })
+        let after = Set(new.map(\.mergeKey))
+        let inserted = new.indices.filter { before[new[$0].mergeKey] == nil }
+        let lastKept = new.lastIndex { before[$0.mergeKey] != nil } ?? -1
+        return diff.rows == new
+            && diff.inserted == inserted
+            && diff.changed == new.indices.filter { index in before[new[index].mergeKey].map { $0 != new[index] } ?? false }
+            && diff.removed == old.map(\.mergeKey).filter { !after.contains($0) }
+            && diff.appendedAtEnd == (old.isEmpty ? 0 : inserted.count { $0 > lastKept })
+            && diff.reordered == (old.map(\.mergeKey).filter(after.contains) != new.map(\.mergeKey).filter { before[$0] != nil })
+    }
+}
+
+/// The same numbers on every run.
+private struct SeededRandom: RandomNumberGenerator {
+    var state: UInt64
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
     }
 }
 

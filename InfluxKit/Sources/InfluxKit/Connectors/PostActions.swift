@@ -28,6 +28,11 @@ public final class PostActions: Sendable {
     private struct Post: Hashable {
         var owner: String
         var mergeKey: String
+
+        init(_ item: Item, accountID: String?) {
+            owner = accountID.map { "account \($0)" } ?? "source \(item.sourceID)"
+            mergeKey = item.mergeKey
+        }
     }
 
     private struct Sending: Hashable {
@@ -103,35 +108,36 @@ public final class PostActions: Sendable {
     public func thread(of item: Item, with connector: any Connector) async throws -> PostThread {
         let started = Date()
         var thread = try await connector.thread(of: ItemReference(item))
-        func reconciled(_ fetched: Item) async throws -> Item {
-            // Filed as the store files it, so a bridged post's actions
-            // reach its stored copies.
-            var fetched = try await store.joined(fetched)
-            guard let viewer = fetched.viewer else { return fetched }
-            fetched.fetchedAt = started
-            try await store.applyFetchedViewer(of: fetched)
-            let post = try await self.post(fetched)
-            state.withLock { current in
-                guard (current.knownAt[post] ?? .distantPast) < started else { return }
-                current.known[post] = viewer
-                current.knownAt[post] = started
-            }
-            fetched.viewer = try await self.viewer(of: fetched)
-            return fetched
+        let fetched = (thread.ancestors + [thread.post] + thread.replies.map(\.item)).map { post in
+            var post = post
+            if post.viewer != nil { post.fetchedAt = started }
+            return post
         }
-        var ancestors: [Item] = []
-        for ancestor in thread.ancestors { ancestors.append(try await reconciled(ancestor)) }
-        thread.ancestors = ancestors
-        thread.post = try await reconciled(thread.post)
-        var replies: [PostThread.Reply] = []
-        for reply in thread.replies { replies.append(PostThread.Reply(item: try await reconciled(reply.item), depth: reply.depth)) }
-        thread.replies = replies
+        // Filed as the store files them, so a bridged post's actions reach
+        // its stored copies.
+        let stored = try await store.reconcile(fetched)
+        let posts = state.withLock { current in
+            stored.map { stored -> Item in
+                guard let viewer = stored.item.viewer else { return stored.item }
+                let post = Post(stored.item, accountID: stored.accountID)
+                if (current.knownAt[post] ?? .distantPast) < started {
+                    current.known[post] = viewer
+                    current.knownAt[post] = started
+                }
+                var item = stored.item
+                item.viewer = stored.viewer ?? current.known[post] ?? viewer
+                return item
+            }
+        }
+        let count = thread.ancestors.count
+        thread.ancestors = Array(posts[..<count])
+        thread.post = posts[count]
+        thread.replies = zip(posts[(count + 1)...], thread.replies).map { PostThread.Reply(item: $0, depth: $1.depth) }
         return thread
     }
 
     private func post(_ item: Item) async throws -> Post {
-        let accountID = try await store.source(id: item.sourceID)?.accountID
-        return Post(owner: accountID.map { "account \($0)" } ?? "source \(item.sourceID)", mergeKey: item.mergeKey)
+        Post(item, accountID: try await store.source(id: item.sourceID)?.accountID)
     }
 
     /// Sets `toggle` to how it is in `viewer`, in memory and in the store,

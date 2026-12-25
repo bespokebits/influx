@@ -37,14 +37,4 @@ final class SignInAlertTests: XCTestCase {
         app.buttons["sign-in-list-done"].tap()
         XCTAssertTrue(button.waitForNonExistence(timeout: 5))
     }
-
-    /// The default sample run has no alert.
-    @MainActor
-    func testNoAlertWhenAccountsAreFine() throws {
-        let app = XCUIApplication()
-        app.launchArguments = ["-InfluxSeedTimeline", "YES"]
-        app.launch()
-        XCTAssertTrue(app.collectionViews["timeline"].waitForExistence(timeout: 15))
-        XCTAssertFalse(app.otherElements["sign-in-alert"].exists)
-    }
 }

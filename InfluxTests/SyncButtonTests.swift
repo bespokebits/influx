@@ -6,24 +6,19 @@ import Testing
 
 @MainActor
 @Suite struct SyncStatusTests {
-    @Test func startsAsStartingAndRestsOnceTheFirstSyncLands() async throws {
-        let status = SyncStatus(minimumShown: .zero)
-        #expect(status.phase == .starting)
-        status.finished(failure: nil, began: .now())
-        #expect(status.phase == .synced)
-    }
-
     @Test func aShownSyncCirclesForAtLeastAMoment() async throws {
-        let status = SyncStatus(minimumShown: .milliseconds(300))
+        let status = SyncStatus(minimumShown: .milliseconds(100))
         status.finished(failure: nil, began: .now())
-        try await Task.sleep(for: .milliseconds(350))
+        try await SyncServiceTests.eventually { status.phase == .synced }
         #expect(status.phase == .synced)
+        let began = ContinuousClock.now
         status.began()
         #expect(status.phase == .syncing)
         status.finished(failure: nil, began: .now())
         #expect(status.phase == .syncing)
-        try await Task.sleep(for: .milliseconds(400))
+        try await SyncServiceTests.eventually { status.phase == .synced }
         #expect(status.phase == .synced)
+        #expect(ContinuousClock.now - began >= .milliseconds(100))
     }
 
     /// The background polls don't animate, but they report failures, and
@@ -40,13 +35,13 @@ import Testing
     }
 
     @Test func aFailureWinsOverTheWaitToRest() async throws {
-        let status = SyncStatus(minimumShown: .milliseconds(300))
+        let status = SyncStatus(minimumShown: .milliseconds(100))
         status.finished(failure: nil, began: .now())
-        try await Task.sleep(for: .milliseconds(350))
+        try await SyncServiceTests.eventually { status.phase == .synced }
         status.began()
         status.finished(failure: nil, began: .now())
         status.finished(failure: "CKError 9 notAuthenticated", began: .now())
-        try await Task.sleep(for: .milliseconds(400))
+        try await Task.sleep(for: .milliseconds(200))
         #expect(status.phase == .failed("Sign in to iCloud to sync"))
         // Tapping retries.
         status.began()
@@ -107,9 +102,11 @@ import Testing
     /// The timeline holds its reading place while a sync is under way.
     @Test func catchingUpLastsUntilTheSyncLands() async throws {
         let status = SyncStatus(minimumShown: .zero)
+        #expect(status.phase == .starting)
         #expect(status.isCatchingUp)
         status.finished(failure: nil, began: .now())
         #expect(!status.isCatchingUp)
+        #expect(status.phase == .synced)
         status.began()
         #expect(status.isCatchingUp)
         status.finished(failure: "CKError 4 networkFailure", began: .now())

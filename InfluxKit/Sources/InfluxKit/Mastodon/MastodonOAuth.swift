@@ -3,9 +3,8 @@ import Foundation
 import FoundationNetworking
 #endif
 
-/// Signing in to one Mastodon instance with OAuth 2 and PKCE. Influx registers
-/// itself on each instance, per device, the first time someone signs in
-/// there; the token that comes back stays in this device's keychain.
+/// Influx registers with the Mastodon instance at each OAuth 2 sign-in
+/// with PKCE. The token stays in this device's keychain.
 ///
 /// This builds the requests and reads the callback. Sending them, opening
 /// the browser and storing the result are up to the caller.
@@ -63,7 +62,7 @@ public struct MastodonOAuth: Sendable, Hashable {
     /// sign-in; `codeChallenge` is the PKCE S256 challenge.
     public func authorizeURL(clientID: String, state: String, codeChallenge: String) -> URL {
         var components = URLComponents(url: endpoint("/oauth/authorize"), resolvingAgainstBaseURL: false)!
-        components.percentEncodedQuery = Self.formEncoded([
+        components.percentEncodedQuery = URLRequest.formEncoded([
             ("response_type", "code"),
             ("client_id", clientID),
             ("redirect_uri", redirectURI),
@@ -115,29 +114,6 @@ public struct MastodonOAuth: Sendable, Hashable {
     }
 
     private func formRequest(path: String, _ fields: [(String, String)]) -> URLRequest {
-        var request = URLRequest(url: endpoint(path))
-        request.httpMethod = "POST"
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.httpBody = Data(Self.formEncoded(fields).utf8)
-        return request
-    }
-
-    /// `application/x-www-form-urlencoded`, which also suits a query string:
-    /// everything but unreserved characters is percent-encoded, so `+`, `&`,
-    /// `=` and spaces in values survive.
-    static func formEncoded(_ fields: [(String, String)]) -> String {
-        var unreserved = CharacterSet.alphanumerics
-        unreserved.insert(charactersIn: "-._~")
-        func encode(_ text: String) -> String {
-            // Alphanumerics in CharacterSet include non-ASCII letters; keep
-            // only ASCII ones unescaped.
-            text.unicodeScalars.map { scalar in
-                scalar.isASCII && unreserved.contains(scalar)
-                    ? String(scalar)
-                    : String(scalar).utf8.map { String(format: "%%%02X", $0) }.joined()
-            }.joined()
-        }
-        return fields.map { "\(encode($0.0))=\(encode($0.1))" }.joined(separator: "&")
+        URLRequest.form(endpoint(path), fields)
     }
 }

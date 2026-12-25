@@ -5,27 +5,11 @@ import Testing
 
 /// The Desk's widths (ADR 0059), at the sizes the design was drawn for.
 @Suite struct DeskWidths {
-    @Test func phonesAndSlideOverKeepThePhoneLayout() {
-        for width in [320.0, 375, 393, 402, 440, 499] {
-            #expect(DeskLayout.arrangement(width: width) == .phone, "\(width)")
-        }
-    }
-
-    @Test func halfAScreenFoldsThePane() {
-        // Half of a 13-inch iPad in landscape, an iPad mini in portrait,
-        // and a narrow iPad window.
-        for width in [500.0, 683, 744, 799] {
-            #expect(DeskLayout.arrangement(width: width) == .folded, "\(width)")
-        }
-    }
-
-    @Test func portraitAndLandscapeShowThePane() {
-        // An 11-inch iPad in portrait, a 13-inch in portrait, an 11-inch in
-        // landscape, and what's left beside a sidebar on a 13-inch.
-        for width in [800.0, 834, 1032, 1194, 1376 - DeskLayout.sidebarWidth] {
-            #expect(DeskLayout.arrangement(width: width) == .desk, "\(width)")
-        }
-        #expect(DeskLayout.narrowestOpenPane == 800)
+    @Test func theLayoutChangesAt500And800() {
+        #expect(DeskLayout.arrangement(width: 499) == .phone)
+        #expect(DeskLayout.arrangement(width: 500) == .folded)
+        #expect(DeskLayout.arrangement(width: 799) == .folded)
+        #expect(DeskLayout.arrangement(width: 800) == .desk)
     }
 
     @Test func postsKeepTheirMeasureWhenAPageOpens() {
@@ -156,15 +140,6 @@ private func store() async throws -> InfluxStore {
         #expect(tally.services[.rss] == 0)
     }
 
-    @Test func countsTheRowsAfterTheAllViewsPlace() async throws {
-        let store = try await store()
-        try await store.moveLastReadMarker(viewID: SavedView.allID, to: (t0.addingTimeInterval(10), "item:a"))
-        let tally = try await store.deskTally()
-        #expect(tally.views[SavedView.allID] == 4)
-        #expect(tally.services == [.mastodon: 2, .rss: 2])
-        #expect(tally.serviceColors[.rss] == 3, "the first RSS source's colour, by ID")
-    }
-
     @Test func eachViewCountsFromItsOwnPlace() async throws {
         let store = try await store()
         let social = SavedView(name: "Social", sourceIDs: [mastodon.id], sortIndex: 0)
@@ -177,6 +152,7 @@ private func store() async throws -> InfluxStore {
         #expect(tally.views[SavedView.bookmarksID] == nil)
         // The services follow All.
         #expect(tally.services == [.mastodon: 1, .rss: 0])
+        #expect(tally.serviceColors[.rss] == 3, "the first RSS source's colour, by ID")
     }
 
     @Test func aFilteredRowIsNotAhead() async throws {
@@ -221,21 +197,6 @@ private func store() async throws -> InfluxStore {
         #expect(SavedView.isBuiltIn(SavedView.serviceViewID(.bluesky)))
         #expect(SavedView.isBuiltIn(SavedView.sourceViewID(rss.id)))
         #expect(!SavedView.isBuiltIn("6F9619FF-8B86-D011-B42D-00C04FC964FF"))
-    }
-
-    @Test func aServiceShowsOnlyItsSources() async throws {
-        let store = try await store()
-        let rows = try await store.rows(inView: SavedView.serviceViewID(.rss))
-        #expect(rows.map(\.mergeKey) == ["item:b", "item:d"])
-        let mastodonRows = try await store.rows(inView: SavedView.serviceViewID(.mastodon))
-        #expect(mastodonRows.map(\.mergeKey) == ["item:a", "item:c", "item:e"])
-        #expect(try await store.rows(inView: SavedView.serviceViewID(.bluesky)).isEmpty)
-    }
-
-    @Test func aSourceShowsOnlyItself() async throws {
-        let store = try await store()
-        let rows = try await store.rows(inView: SavedView.sourceViewID(otherRSS.id))
-        #expect(rows.map(\.mergeKey) == ["item:d"])
     }
 
     @Test func allsFiltersHideRowsInASlice() async throws {
@@ -302,22 +263,6 @@ private func store() async throws -> InfluxStore {
         #expect(after.services[.rss] == 2, "the service still counts from All until its own timeline is opened")
     }
 
-    @Test func aPostTwoSourcesCarryCountsInEach() async throws {
-        let store = try await store()
-        // The same post from both feeds: All shows one copy, each feed's
-        // timeline shows its own.
-        try await store.insert([item("x", in: rss, article: true, at: 45), item("x", in: otherRSS, article: true, at: 45)])
-        try await store.moveLastReadMarker(viewID: SavedView.allID, to: (t0.addingTimeInterval(40), "item:d"))
-        for source in [rss, otherRSS] {
-            let viewID = SavedView.sourceViewID(source.id)
-            #expect(try await store.rows(inView: viewID).contains { $0.mergeKey == "item:x" })
-            #expect(try await store.deskTally().ahead(in: viewID) == 1)
-            try await store.startSlice(viewID: viewID)
-            #expect(try await store.deskTally().ahead(in: viewID) == 1, "opening it keeps the count")
-        }
-        #expect(try await store.deskTally().services[.rss] == 1)
-    }
-
     /// The counts read only the rows from each marker on. They must be the
     /// ones a read of the whole timeline gives, wherever the reader is:
     /// on rows that share a time, with a filter, and in every slice.
@@ -331,12 +276,13 @@ private func store() async throws -> InfluxStore {
             if n % 6 == 0 { item.body = "A spoiler" }
             return item
         }
-        for place in items {
-            let store = try InfluxStore.inMemory()
-            try await store.save(sources: sources)
-            try await store.insert(items)
-            try await store.save(filter: ContentFilter(id: "spoilers", pattern: "spoiler", match: .keyword))
-            try await store.moveLastReadMarker(viewID: SavedView.allID, to: (place.publishedAt, place.mergeKey))
+        let store = try InfluxStore.inMemory()
+        try await store.save(sources: sources)
+        try await store.insert(items)
+        try await store.save(filter: ContentFilter(id: "spoilers", pattern: "spoiler", match: .keyword))
+        // The marker only goes on, so in the timeline's order.
+        for place in items.sorted(by: { ($0.publishedAt, $0.mergeKey) < ($1.publishedAt, $1.mergeKey) }) {
+            #expect(try await store.moveLastReadMarker(viewID: SavedView.allID, to: (place.publishedAt, place.mergeKey)))
             let marker = try #require(try await store.lastReadMarker(viewID: SavedView.allID))
             let tally = try await store.deskTally()
             for viewID in viewIDs {

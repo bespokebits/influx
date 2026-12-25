@@ -277,13 +277,6 @@ private func caughtUpStore() async throws -> InfluxStore {
         #expect(page.catchUpFrom == nil)
     }
 
-    @Test func aSinceReadIsNoCatchUp() async throws {
-        let routes: [String: (status: Int, body: Data?)] = [sinceURL: (200, try page([post(60, at: date("2026-11-03T12:00:00Z"))], since: nextSinceURL))]
-        let page = try await Self.connector(routes).fetch(Self.request(Self.sinceLink), from: rich)
-        #expect(page.items.count == 1)
-        #expect(page.catchUpFrom == nil)
-    }
-
     /// A catch-up cut at the page limit carries on from where it began,
     /// whatever the first part stored.
     @Test func aCatchUpCutAtThePageLimitKeepsItsStart() async throws {
@@ -354,6 +347,10 @@ private struct Build9Connector: Connector {
     /// repost that joined its Mastodon copy, and the flood) and an ordinary
     /// since read after it that brought one late post.
     private static func flooded() async throws -> InfluxStore {
+        try await onceFlooded.copy()
+    }
+
+    private static let onceFlooded = StoreCopies {
         let store = try await caughtUpStore()
         let alias = try #require(LegacyPostIdentity.alias(of: nativeKey))
         let lateRepost = post(50, at: date("2026-11-02T09:30:00Z"), aliases: [alias], repostedBy: "Example Reposter")

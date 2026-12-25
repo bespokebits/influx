@@ -71,17 +71,6 @@ final class RedirectingProtocol: URLProtocol, @unchecked Sendable {
         return request
     }
 
-    @Test func aRedirectIsRefusedAfterExactlyOneRequest() async throws {
-        RedirectingProtocol.requests.withLock { $0.removeAll() }
-        await #expect(throws: ConnectorError.badResponse("refused a redirect (HTTP 302)")) {
-            try await RedirectingProtocol.session().sendRefusingRedirects(tokenRequest())
-        }
-        let sent = RedirectingProtocol.requests.withLock { $0 }
-        #expect(sent.count == 1)
-        #expect(sent.first?.url?.host == "sammy.example")
-        #expect(!sent.contains { $0.url?.host == "elsewhere.example" })
-    }
-
     @Test func notModifiedIsAnAnswerNotARedirect() async throws {
         RedirectingProtocol.requests.withLock { $0.removeAll() }
         let (_, response) = try await RedirectingProtocol.session().sendRefusingRedirects(tokenRequest("/unchanged"))

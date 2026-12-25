@@ -544,6 +544,7 @@ targets:
       - path: InfluxTests
         excludes:
           - "StoreKit/*.storekit"
+          - StoreKitSetup
       - path: InfluxTests/StoreKit/InfluxSyncTest.storekit
         buildPhase: resources
     dependencies:
@@ -558,6 +559,24 @@ targets:
         BUNDLE_LOADER: "$(TEST_HOST)"
         PRODUCT_BUNDLE_IDENTIFIER: dev.bespokebits.influx.tests
 
+  # Saves the StoreKit test configuration in an app launch of its own, before
+  # InfluxTests-iOS buys anything (StoreKitSetupTests.swift says why).
+  InfluxStoreKitSetup-iOS:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: InfluxTests/StoreKitSetup
+      - path: InfluxTests/StoreKit/InfluxSyncTest.storekit
+        buildPhase: resources
+    dependencies:
+      - target: Influx-iOS
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/$(INFLUX_PRODUCT_NAME).app/$(INFLUX_PRODUCT_NAME)"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        PRODUCT_BUNDLE_IDENTIFIER: dev.bespokebits.influx.storekit-setup
+
   InfluxTests-macOS:
     type: bundle.unit-test
     platform: macOS
@@ -565,6 +584,7 @@ targets:
       - path: InfluxTests
         excludes:
           - "StoreKit/*.storekit"
+          - StoreKitSetup
       - path: InfluxTests/StoreKit/InfluxSyncTest.storekit
         buildPhase: resources
     dependencies:
@@ -596,6 +616,7 @@ schemes:
     build:
       targets:
         Influx-iOS: all
+        InfluxStoreKitSetup-iOS: [test]
         InfluxTests-iOS: [test]
     run:
       config: Debug
@@ -607,6 +628,8 @@ schemes:
     test:
       config: Test
       targets:
+        # First: it readies the simulator for the StoreKit tests.
+        - InfluxStoreKitSetup-iOS
         - InfluxTests-iOS
     archive:
       config: Release

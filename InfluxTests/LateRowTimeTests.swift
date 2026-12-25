@@ -74,17 +74,14 @@ import InfluxKit
         #expect(RowHit.accessibilityActions(for: b).contains { $0.name == "Why is this time late?" })
         let geometry = RowLayout.geometry(for: a, in: RowEnvironment(width: 390, scale: 3, dark: false, typography: type))
         #expect(RowHit.arrivalFrame(a, geometry: geometry) == nil)
-        #expect(!RowHit.accessibilityActions(for: a).contains { $0.name.hasPrefix("Why") })
-    }
-
-    @Test func aRowAtItsOwnTimeShowsOneTime() async throws {
-        let rows = try await rows()
-        for body in ["a", "c"] {
+        for (body, written) in [("a", t0 + 600), ("c", t0 + 1_800)] {
             let row = try #require(rows[body])
             #expect(RowText.receivedDate(row) == nil)
-            #expect(!RowText.time(row, type).string.contains("→"))
+            #expect(RowText.time(row, type).string == " · \(written.formatted(.dateTime.weekday(.abbreviated).hour().minute()))")
+            #expect(RowText.laterLine(row, type) == nil && RowText.contextLine(row) == nil)
             #expect(!RowText.accessibilityLabel(row).contains("received"))
         }
+        #expect(!RowHit.accessibilityActions(for: a).contains { $0.name.hasPrefix("Why") })
     }
 
     @Test func bothTimesShareTheHeaderAtTheDefaultSize() async throws {

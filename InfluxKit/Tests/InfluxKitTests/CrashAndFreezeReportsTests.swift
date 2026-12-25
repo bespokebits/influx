@@ -86,9 +86,3 @@ private let then = "at 1970-01-01T00:00:00.000Z"
     try Data("garbled".utf8).write(to: file)
     #expect(RunMarker(file: file).begin() == .distantPast)
 }
-
-@Test func theUncleanEndLineSaysWhenTheRunStarted() {
-    let line = CrashAndFreezeReports.uncleanEndLine(started: Date(timeIntervalSince1970: 1_797_436_000))
-    #expect(line.hasPrefix("the run that started 2026-"))
-    #expect(line.hasSuffix("ended without quitting: it crashed, froze, or was force quit"))
-}

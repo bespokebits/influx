@@ -21,32 +21,48 @@ public struct TimelineDiff: Sendable, Equatable {
     public var isEmpty: Bool { inserted.isEmpty && changed.isEmpty && removed.isEmpty && !reordered }
 
     public init(from old: [TimelineRow], to new: [TimelineRow]) {
-        var oldByKey: [String: TimelineRow] = [:]
-        oldByKey.reserveCapacity(old.count)
-        for row in old { oldByKey[row.mergeKey] = row }
-
         var inserted: [Int] = []
         var changed: [Int] = []
-        var lastKept = -1
-        var newKeys = Set<String>()
-        newKeys.reserveCapacity(new.count)
-        for (index, row) in new.enumerated() {
-            newKeys.insert(row.mergeKey)
-            if let previous = oldByKey[row.mergeKey] {
-                lastKept = index
-                if previous != row { changed.append(index) }
-            } else {
-                inserted.append(index)
-            }
+        var removed: [String] = []
+        var appendedAtEnd = 0
+        var reordered = false
+        // Nearly every change leaves the rows at both ends in place, so only
+        // the part between is matched by key.
+        let shared = min(old.count, new.count)
+        var head = 0
+        while head < shared, old[head].mergeKey == new[head].mergeKey {
+            if old[head] != new[head] { changed.append(head) }
+            head += 1
         }
-
+        var tail = 0
+        while tail < shared - head, old[old.count - 1 - tail].mergeKey == new[new.count - 1 - tail].mergeKey { tail += 1 }
+        let oldEnd = old.count - tail, newEnd = new.count - tail
+        if head < oldEnd || head < newEnd {
+            var was: [String: Int] = [:]
+            was.reserveCapacity(oldEnd - head)
+            for index in head..<oldEnd { was[old[index].mergeKey] = index }
+            var stays = [Bool](repeating: false, count: oldEnd - head)
+            var lastOld = -1, lastKept = head - 1
+            for index in head..<newEnd {
+                if let before = was[new[index].mergeKey] {
+                    stays[before - head] = true
+                    lastKept = index
+                    if before < lastOld { reordered = true }
+                    lastOld = max(lastOld, before)
+                    if old[before] != new[index] { changed.append(index) }
+                } else {
+                    inserted.append(index)
+                }
+            }
+            for index in head..<oldEnd where !stays[index - head] { removed.append(old[index].mergeKey) }
+            if !old.isEmpty, tail == 0 { appendedAtEnd = inserted.count(where: { $0 > lastKept }) }
+        }
+        for index in newEnd..<new.count where old[index - new.count + old.count] != new[index] { changed.append(index) }
         rows = new
         self.inserted = inserted
         self.changed = changed
-        removed = old.map(\.mergeKey).filter { !newKeys.contains($0) }
-        appendedAtEnd = old.isEmpty ? 0 : inserted.count(where: { $0 > lastKept })
-        let keptInOldOrder = old.lazy.map(\.mergeKey).filter { newKeys.contains($0) }
-        let keptInNewOrder = new.lazy.map(\.mergeKey).filter { oldByKey[$0] != nil }
-        reordered = !keptInOldOrder.elementsEqual(keptInNewOrder)
+        self.removed = removed
+        self.appendedAtEnd = appendedAtEnd
+        self.reordered = reordered
     }
 }

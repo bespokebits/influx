@@ -69,7 +69,8 @@ final class SyncingGate {
     /// actually displayed that version of the reading place.
     @ObservationIgnored var placesPresented: (() async -> Bool)?
     /// Only the phone waits for its first screen of content. Once the rows
-    /// are drawn, give refreshes and images a short, shared grace period.
+    /// are drawn, give the images on it, or the first posts of an empty
+    /// timeline, a short grace period.
     enum Content { case drawing, loading, ready }
     @ObservationIgnored var visibleContent: (() -> Content)?
     @ObservationIgnored var contentLimit: Duration = .milliseconds(1_500)

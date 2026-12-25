@@ -7,6 +7,11 @@ public struct Refresher: Sendable {
     public enum Outcome: Sendable, Hashable {
         /// The page was stored; `newItems` of it weren't stored before.
         case fetched(newItems: Int)
+        /// `maxNewerPages` pages were stored, or as many as `catchUpLimit`
+        /// allowed, and the service has more after them: the next refresh
+        /// goes on from there. A stream must not take
+        /// over from here, since it would move the cursor past the rest.
+        case partly(newItems: Int)
         /// The source asked us to wait (a rate limit), so nothing was sent.
         case waiting(until: Date)
         /// There is nothing older to fetch.
@@ -28,45 +33,71 @@ public struct Refresher: Sendable {
         self.store = store
     }
 
-    /// Fetches one page of `source` with `connector` and stores it. Throws
+    /// The most pages one `.newer` refresh reads while the service says it
+    /// has more (`FetchedPage.hasNewer`). Mastodon, the only one that does,
+    /// keeps 800 posts of a timeline: 20 pages.
+    static let maxNewerPages = 20
+    /// How long `refreshAll` lets one source go on asking for the next
+    /// page: whatever waits for the others with it, such as the account's
+    /// bookmarks, waits no longer. `RefreshSchedule` has it go on at
+    /// once after them.
+    public static let catchUpLimit: Duration = .seconds(5)
+
+    /// Fetches one page of `source` with `connector` and stores it, and when
+    /// catching up the pages after it until the service has no more. Each
+    /// page is stored as it comes, so what was read is kept when a later
+    /// one fails or the reader leaves. Throws
     /// only when the store itself fails; connector failures come back as
     /// `.failed` and are recorded on the source. One source is refreshed
     /// once at a time per store: a refresh that overlaps another of the
     /// same source returns `.alreadyRefreshing`.
-    public func refresh(_ source: Source, with connector: any Connector, direction: FetchDirection = .newer, now: Date = Date()) async throws -> Outcome {
+    /// No page after the first is asked for once `catchUpLimit` has passed.
+    public func refresh(_ source: Source, with connector: any Connector, direction: FetchDirection = .newer, now: Date = Date(),
+                        catchUpLimit: Duration? = nil) async throws -> Outcome {
         let started = Date()
-        let outcome = try await refreshUnlogged(source, with: connector, direction: direction, now: now)
+        let outcome = try await refreshUnlogged(source, with: connector, direction: direction, now: now, catchUpLimit: catchUpLimit)
         // On this device's clock, whatever `now` the caller dated the page by.
         await store.noteRefresh(RefreshEvent(outcome, sourceID: source.id, direction: direction == .newer ? .newer : .older,
                                              startedAt: started, at: Date()))
         return outcome
     }
 
-    private func refreshUnlogged(_ source: Source, with connector: any Connector, direction: FetchDirection, now: Date) async throws -> Outcome {
+    private func refreshUnlogged(_ source: Source, with connector: any Connector, direction: FetchDirection, now: Date,
+                                 catchUpLimit: Duration?) async throws -> Outcome {
         guard store.beginRefresh(of: source.id) else { return .alreadyRefreshing }
         defer { store.endRefresh(of: source.id) }
         do {
-            return try await refreshOnce(source, with: connector, direction: direction, now: now)
+            var newItems = 0
+            let started = ContinuousClock.now
+            for _ in 0..<Self.maxNewerPages {
+                let (outcome, hasNewer) = try await refreshOnce(source, with: connector, direction: direction, now: now)
+                guard case .fetched(let more) = outcome else { return outcome }
+                newItems += more
+                guard hasNewer, direction == .newer else { return .fetched(newItems: newItems) }
+                if let catchUpLimit, ContinuousClock.now - started >= catchUpLimit { break }
+            }
+            return .partly(newItems: newItems)
         } catch is CancellationError {
             // The store gives up on a cancelled task's reads and writes too.
             return .cancelled
         }
     }
 
-    private func refreshOnce(_ source: Source, with connector: any Connector, direction: FetchDirection, now: Date) async throws -> Outcome {
+    /// One page, and whether the service may hold more straight after it.
+    private func refreshOnce(_ source: Source, with connector: any Connector, direction: FetchDirection, now: Date) async throws -> (outcome: Outcome, hasNewer: Bool) {
         if Task.isCancelled {
-            return .cancelled
+            return (.cancelled, false)
         }
         let state = try await store.fetchState(sourceID: source.id) ?? SourceFetchState(sourceID: source.id)
         if let until = state.retryAfter, until > now {
-            return .waiting(until: until)
+            return (.waiting(until: until), false)
         }
         let cursor: Cursor?
         switch direction {
         case .newer:
             cursor = state.newerCursor
         case .older:
-            guard let older = state.olderCursor, !state.reachedOldest else { return .reachedOldest }
+            guard let older = state.olderCursor, !state.reachedOldest else { return (.reachedOldest, false) }
             cursor = older
         }
         var request = Self.request(for: source, direction: direction, cursor: cursor, now: now)
@@ -77,33 +108,33 @@ public struct Refresher: Sendable {
         do {
             page = try await connector.fetch(request, from: source)
         } catch is CancellationError {
-            return .cancelled
+            return (.cancelled, false)
         } catch is FetchPutOff {
             // Nothing is wrong with the source and nothing was asked of
             // it, so it shows no problem and doesn't back off.
-            return .cancelled
+            return (.cancelled, false)
         } catch {
             if Task.isCancelled {
-                return .cancelled
+                return (.cancelled, false)
             }
             let failure = error as? ConnectorError ?? .badResponse(String(describing: error))
             try await store.recordFailure(failure, sourceID: source.id, at: now)
-            return .failed(failure)
+            return (.failed(failure), false)
         }
 
         // A page that arrives after cancellation is dropped too, so a
         // cancelled refresh never moves the cursors.
         if Task.isCancelled {
-            return .cancelled
+            return (.cancelled, false)
         }
         let kept = Self.inWindow(page, for: source, request: request)
         // An unchanged answer (a 304, or a page with nothing in it) writes
         // nothing, so nothing observing the store wakes for it: a source
         // fetched every 30 seconds would otherwise redraw that often.
         if Self.isUnchanged(kept, state: state, direction: direction, now: now) {
-            return .fetched(newItems: 0)
+            return (.fetched(newItems: 0), page.hasNewer)
         }
-        return .fetched(newItems: try await store.record(kept, for: request, sourceID: source.id))
+        return (.fetched(newItems: try await store.record(kept, for: request, sourceID: source.id)), page.hasNewer)
     }
 
     /// Whether storing `page` would change nothing but the state's times,
@@ -122,7 +153,7 @@ public struct Refresher: Sendable {
             var pending = sources[...]
             func startNext() {
                 guard let source = pending.popFirst() else { return }
-                group.addTask { (source.id, try await refresh(source, with: connector, direction: direction, now: now)) }
+                group.addTask { (source.id, try await refresh(source, with: connector, direction: direction, now: now, catchUpLimit: Self.catchUpLimit)) }
             }
             for _ in 0..<max(1, maxConcurrent) {
                 startNext()
@@ -198,6 +229,33 @@ public struct Refresher: Sendable {
         return try await store.storeBookmarks(items, isComplete: list.isComplete, in: home.id, fetchedAt: now)
     }
 
+    /// One account's part of a pass over the accounts (ADR 0036): fetches
+    /// `due`, then pages each of `sources`, all the account has, back to
+    /// `place` (the reader's; nil when there is none), then reads the
+    /// bookmark list of `home`, its home source, if it has one. The list
+    /// comes last, so a post a timeline holds isn't stored a second time.
+    ///
+    /// Returns the outcomes of fetching `due`, by source ID. When the home
+    /// source failed, the gaps and the bookmarks wait for the next pass:
+    /// they ask the same server, and one that has died would be waited for
+    /// again at each. Never throws, so an account whose store writes fail
+    /// (it was signed out meanwhile, say) ends its own part and no other's;
+    /// it then returns no outcomes. `now` is for tests.
+    public func pass(over sources: [Source], due: [Source], home: Source?, place: Date?, with connector: any Connector,
+                     now: Date? = nil) async -> [String: Outcome] {
+        let outcomes = (try? await refreshAll(due, with: connector, now: now ?? Date())) ?? [:]
+        if let home, case .failed? = outcomes[home.id] { return outcomes }
+        if let place {
+            for source in sources {
+                _ = try? await fillGap(of: source, with: connector, backTo: place, now: now ?? Date())
+            }
+        }
+        if let home {
+            _ = try? await refreshBookmarks(of: home, with: connector, now: now ?? Date())
+        }
+        return outcomes
+    }
+
     /// Stores a page fetched for `request` outside `refresh`, such as the
     /// first page of a feed just added, and returns how many items were
     /// new. While a refresh of the source is running the page is dropped,
@@ -246,10 +304,14 @@ public struct Refresher: Sendable {
                                         advancing: @Sendable (Cursor?) -> Cursor?) async throws -> StreamedOutcome {
         guard store.beginRefresh(of: source.id) else { return .busy }
         defer { store.endRefresh(of: source.id) }
-        guard let state = try await store.fetchState(sourceID: source.id), state.hasFetchedItems else { return .notFetchedYet }
+        // A fetch that found nothing is enough: the stream then brings the
+        // source's first items.
+        guard let state = try await store.fetchState(sourceID: source.id), state.hasFetchedItems || state.lastSuccessAt != nil
+        else { return .notFetchedYet }
         var request = Self.request(for: source, direction: .newer, cursor: state.newerCursor, now: now)
         request.isStream = true
-        let page = Self.inWindow(FetchedPage(items: items, newer: advancing(state.newerCursor), older: state.olderCursor), for: source, request: request)
+        var page = Self.inWindow(FetchedPage(items: items, newer: advancing(state.newerCursor), older: state.olderCursor), for: source, request: request)
+        page.isBeforeFirstFetch = !state.hasFetchedItems
         if Self.isUnchanged(page, state: state, direction: .newer, now: now) {
             return .stored(newItems: 0)
         }

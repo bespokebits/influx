@@ -68,7 +68,7 @@ final class DiagnosticsSharing {
     /// Called once the App Store confirms a test install. Starts sending
     /// if this device is paired.
     func start(store: InfluxStore) {
-        guard self.store == nil, let file = try? Self.supportFile("Diagnostics.json"), let device = Self.device() else { return }
+        guard self.store == nil, let file = try? FieldPerformance.supportFile("Diagnostics.json"), let device = Self.device() else { return }
         self.store = store
         let keys = keys
         let account = Self.tokenAccount
@@ -289,12 +289,5 @@ final class DiagnosticsSharing {
         sysctlbyname("hw.model", &model, &size, nil, 0)
         return String(decoding: model.prefix { $0 != 0 }, as: UTF8.self)
         #endif
-    }
-
-    /// Application Support/<bundle ID>/<name>, beside the library.
-    private static func supportFile(_ name: String) throws -> URL {
-        let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-        return support.appending(path: FieldPerformance.releaseBundleID, directoryHint: .isDirectory)
-            .appending(path: name)
     }
 }

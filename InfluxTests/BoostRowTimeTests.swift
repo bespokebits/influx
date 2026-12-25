@@ -50,14 +50,9 @@ import InfluxKit
         #expect(RowText.time(row, type).string == " · \(written.formatted(day)) 🚀 \(boosted.formatted(clock))")
         #expect(RowText.contextLine(row) == "Boosted by Ben")
         #expect(RowText.accessibilityLabel(row).contains("boosted \(boosted.formatted(clock))"))
-    }
-
-    @Test func aBoostWithinAMinuteOfItsPostShowsOneTime() async throws {
-        let store = try await store()
-        try await store.insert([boost("a", written: t0, boosted: t0 + 30, fetched: t0 + 40)])
-        let row = try #require(try await store.rows().first)
-        #expect(RowText.boostDate(row) == nil)
-        #expect(RowText.time(row, type).string == " · \(t0.formatted(day))")
+        // On another day the later time carries its day.
+        let daysLater = written + 172_800
+        #expect(RowText.laterText(daysLater, after: written) == daysLater.formatted(day))
     }
 
     /// A boost that arrives after the reader has passed its boost time

@@ -130,13 +130,5 @@ import Testing
         h.workspace.post(name: NSWorkspace.didWakeNotification, object: nil)
         #expect(h.returns.count == 1)
     }
-
-    /// The gate takes "always" as long enough to show.
-    @Test func alwaysIsLongerThanAnyWait() {
-        let gate = SyncingGate()
-        gate.cameBack(after: SyncReturns.always)
-        #expect(gate.isShowing)
-        gate.syncFinished(.synced)
-    }
 }
 #endif

@@ -111,6 +111,16 @@ private extension URLRequest {
     var isDirect: Bool { url?.host()?.hasSuffix("example.org") == true }
 }
 
+/// A switch a test flips between loads.
+private final class Flag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var isSet: Bool {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+}
+
 /// Holds a request on a background thread until opened, so a test can
 /// cancel the load waiting for it.
 private final class DirectGate: @unchecked Sendable {
@@ -310,6 +320,42 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
         }
     }
 
+    /// A connection lost under a load says nothing of its source: the next
+    /// load goes there again, until it happens twice while the grant's
+    /// bytes do arrive.
+    @Test func aSourceThatGaveNoAnswerIsTriedAgainAndGivenUpAfterTwo() async throws {
+        let clock = DirectClock(RichFixtures.now)
+        let tally = SammyMediaTally()
+        let server = DirectServer(clock: clock), lost = Flag(), offline = Flag()
+        let answers = server.handler()
+        let http = FakeHTTPClient { request in
+            if offline.isSet || (lost.isSet && request.isDirect) { throw ConnectorError.offline }
+            return try answers(request)
+        }
+        let grants = try Self.grants(http, clock: clock, tally: tally)
+
+        // Lost once, then back: the picture still comes, and its source is asked again.
+        lost.isSet = true
+        #expect(try await Self.load(grants, "u-1") == DirectServer.grantBytes)
+        lost.isSet = false
+        #expect(try await Self.load(grants, "u-1") == DirectServer.imageBytes)
+
+        // No network at all, however often, is not the source's failure.
+        offline.isSet = true
+        for _ in 0..<3 { await #expect(throws: ConnectorError.self) { try await Self.load(grants, "u-1") } }
+        offline.isSet = false
+        #expect(try await Self.load(grants, "u-1") == DirectServer.imageBytes)
+
+        // Twice in a row while the grant works is.
+        lost.isSet = true
+        for _ in 0..<2 { #expect(try await Self.load(grants, "u-1") == DirectServer.grantBytes) }
+        lost.isSet = false
+        let tried = http.requests.filter(\.isDirect).count
+        #expect(try await Self.load(grants, "u-1") == DirectServer.grantBytes)
+        #expect(http.requests.filter(\.isDirect).count == tried)
+        #expect(tally.counts.attachment.direct == 2)
+    }
+
     @Test func aLoadItsRowStoppedWaitingForIsNoFailureOfTheSource() async throws {
         let clock = DirectClock(RichFixtures.now)
         let tally = SammyMediaTally()
@@ -356,16 +402,6 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
             #expect(try await Self.load(grants, "h-\(index)") == DirectServer.grantBytes)
         }
         #expect(!http.requests.contains { $0.url?.scheme != "https" || $0.url?.host() != "example.com" })
-    }
-
-    @Test func aBodyLargerThanTheLimitNeverSitsInMemoryWhole() async throws {
-        let clock = DirectClock(RichFixtures.now)
-        let server = DirectServer(clock: clock)
-        server.media { _ in .init(headers: ["Content-Type": "image/jpeg"], body: Data(count: 5000)) }
-        let http = FakeHTTPClient(server.handler())
-        let grants = try Self.grants(http, clock: clock)
-        let data = try await grants.data(for: Self.reference("big"), upTo: 1001, timeout: .seconds(10), pixels: 700)
-        #expect(data.count <= 1001)
     }
 
     @Test func goneNeedsNoGrant() async throws {
@@ -419,6 +455,29 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
             _ = try await Self.load(grants, "o-3")
             #expect(http.requests.filter(\.isSources).count == 2)
         }
+    }
+
+    /// The server answers a feed or a thread that is gone as it answers a
+    /// route it doesn't have, so a refusal holds for what was asked about.
+    @Test func aRefusalForOneFeedOrThreadLeavesTheOthersDirect() async throws {
+        let clock = DirectClock(RichFixtures.now)
+        let answers = DirectServer(clock: clock).handler()
+        let http = FakeHTTPClient { request in
+            let gone = request.isSources && (request.url?.path.contains("/gone-feed/") == true || request.url?.query() == "thread=gone")
+            return try gone ? .init(status: 404) : answers(request)
+        }
+        let grants = try Self.grants(http, clock: clock)
+        func load(_ id: String, thread: String? = nil) async throws -> Data {
+            try await grants.data(for: Self.reference(id, thread: thread), upTo: 1_000_000, timeout: .seconds(10), pixels: 700)
+        }
+        let removed = try #require(SammyMediaReference(accountID: RichFixtures.accountID, feedID: "gone-feed", mediaID: "g-1"))
+        _ = try? await grants.data(for: removed, upTo: 1_000_000, timeout: .seconds(10), pixels: 700)
+        #expect(try await load("t-1", thread: "gone") == DirectServer.grantBytes)
+        #expect(try await load("t-2", thread: "gone") == DirectServer.grantBytes)
+        // Each asked about once.
+        #expect(http.requests.filter(\.isSources).count == 2)
+        #expect(try await load("a-1") == DirectServer.imageBytes)
+        #expect(try await load("a-2", thread: "here") == DirectServer.imageBytes)
     }
 
     @Test func aBatchTheServerStallsOnLeavesTimeForTheGrant() async throws {

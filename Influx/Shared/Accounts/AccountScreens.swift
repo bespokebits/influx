@@ -363,8 +363,6 @@ struct AddBlueskySheet: View {
 /// is saved and revokes whatever isn't.
 struct AddSammySheet: View {
     let accounts: Accounts
-    /// Given the account's ID once it is saved.
-    var connected: (String) -> Void = { _ in }
     @Environment(\.dismiss) private var dismiss
     @State private var flow: SammyConnectFlow?
     @State private var server = SammyConnectFlow.defaultServer
@@ -455,8 +453,8 @@ struct AddSammySheet: View {
             }
         }
         #if os(macOS)
-        // Grouped, as the Views sheets are: the Mac's plain form runs its
-        // fields to the sheet's edge with no margin (#309).
+        // A plain Mac form runs its fields to the sheet's edge without
+        // a margin (#309).
         .formStyle(.grouped)
         #endif
     }
@@ -564,9 +562,8 @@ struct AddSammySheet: View {
         Task {
             defer { isWorking = false }
             do {
-                let accountID = try await accounts.saveSammy(flow, selected: selected, offered: offered)
+                try await accounts.saveSammy(flow, selected: selected, offered: offered)
                 isSaved = true
-                connected(accountID)
                 dismiss()
             } catch {
                 self.error = signInMessage(for: error)

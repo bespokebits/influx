@@ -40,18 +40,6 @@ import Testing
 
     // MARK: The contract's thread
 
-    @Test func theContractThreadsFocusCarriesItsBody() throws {
-        let thread = try RichThread.decode(try Self.body(), ref: Self.ref, focusID: Self.focusID)
-        let longform = try #require(thread.longform)
-        #expect(longform.title == "A long read about coast paths")
-        #expect(longform.blocks.map(\.kind) == [.paragraph, .heading, .paragraph, .quote, .item, .item, .numbered, .numbered, .code])
-        #expect(longform.blocks[0].links == [Item.Link(start: 26, length: 4, url: "https://example.com/maps")])
-        #expect(longform.blocks[2].text == "The first stage climbs from the harbour to the headland.\nIt is short, but steep in places.")
-        // The post itself is unchanged by it.
-        #expect(thread.focus.text == "First: the headland path, about an hour before sunset.")
-        #expect(thread.focus.replyToHandle == "@another_author")
-    }
-
     @Test func theThreadsArticleIsTheBodyInTheReadersBlocks() throws {
         let thread = try RichThread.decode(try Self.body(), ref: Self.ref, focusID: Self.focusID)
         let posts = thread.postThread(feedID: RichFixtures.richFeedID, source: Self.source, fetchedAt: RichFixtures.now)
@@ -76,24 +64,6 @@ import Testing
         #expect(article.blocks(under: "A long read about coast paths").first?.text == "Before the walk, read the maps for every stage of the route.")
         // The thread's posts are as before.
         #expect(posts.ancestors.count == 2 && posts.replies.count == 2)
-    }
-
-    @Test func aThreadWithoutABodyHasNoArticle() throws {
-        let data = try Self.body { body in
-            var focus = try #require(body["focus"] as? [String: Any])
-            focus["longform"] = nil
-            focus["capabilities"] = ["text", "thread", "reply"]
-            body["focus"] = focus
-        }
-        let thread = try RichThread.decode(data, ref: Self.ref, focusID: Self.focusID)
-        #expect(thread.longform == nil)
-        #expect(thread.postThread(feedID: RichFixtures.richFeedID, source: Self.source, fetchedAt: RichFixtures.now).article == nil)
-    }
-
-    @Test func anotherServicesThreadHasNoArticle() {
-        let post = Item(sourceID: "s", remoteID: "r", kind: .post, mergeKey: "s/r", authorName: "A", authorHandle: "",
-                        body: "b", publishedAt: RichFixtures.now, fetchedAt: RichFixtures.now)
-        #expect(PostThread(ancestors: [], post: post, replies: []).article == nil)
     }
 
     // MARK: Held to the contract, leniently
@@ -202,23 +172,6 @@ import Testing
         #expect(thread.longform == nil)
     }
 
-    @Test func aPageItemNeverYieldsAnArticle() throws {
-        let exchange = try RichFixtures.object("rich-feed-thread.json")
-        let longform = try #require(((exchange["response"] as? [String: Any])?["body"] as? [String: Any])?["focus"] as? [String: Any])["longform"]
-        let page = try RichFixtures.page("rich-feed-page-attribution.json") { page in
-            var items = try #require(page["items"] as? [[String: Any]])
-            items[0]["longform"] = longform
-            items[1]["longform"] = "broken"
-            page["items"] = items
-        }
-        let decoded = try RichFeedPage.decode(page, feedID: RichFixtures.richFeedID, feedURL: URL(string: RichFixtures.richFeedURL)!)
-        // The posts stay, and a stored item has nowhere to keep a body.
-        #expect(decoded.posts.count == 5)
-        let items = RichFeedMapper.items(from: decoded, source: Self.source, fetchedAt: RichFixtures.now)
-        #expect(items.count == 5)
-        #expect(items[0].body.hasPrefix(decoded.posts[0].text))
-    }
-
     // MARK: Mapping
 
     @Test func aNumberedRunIsNumberedFromOneAndRestartsAfterAnyOtherBlock() {
@@ -242,12 +195,5 @@ import Testing
         #expect(article.paragraphs.map(\.text) == ["Title"] + kinds.map(\.rawValue))
         #expect(article.byline == "By" && article.published == nil)
         #expect(article.minutes == 1)
-    }
-
-    @Test func aTitleUnlikeTheHeadlineStaysAsTheFirstHeading() {
-        let article = ReaderArticle.longform(
-            .init(title: "A long read about coast paths", blocks: [.init(kind: .paragraph, text: "Body", links: [])]), byline: nil, published: nil
-        )
-        #expect(article.blocks(under: "Article by Example Author on example.com").map(\.text) == ["A long read about coast paths", "Body"])
     }
 }

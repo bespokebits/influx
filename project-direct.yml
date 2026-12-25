@@ -61,8 +61,11 @@ targets:
         link: false
         embed: true
       # Beside it, because Sparkle's installer is found inside the app's own
-      # Frameworks folder.
-      - package: Sparkle
+      # Frameworks folder. It is named as the framework that building
+      # InfluxUpdates leaves in the products folder, not as the package:
+      # XcodeGen can't embed a package product that a target doesn't link.
+      - framework: Sparkle.framework
+        implicit: true
         link: false
         embed: true
     info:

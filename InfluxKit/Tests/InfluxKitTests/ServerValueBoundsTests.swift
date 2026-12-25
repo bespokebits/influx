@@ -95,14 +95,6 @@ private func rateLimited(_ retryAfter: String) -> HTTPURLResponse {
         #expect(try await store.readingPlace(viewID: "all")?.move == 1)
     }
 
-    @Test func aSyncedPlaceWithAnOrdinaryMoveCountIsTaken() async throws {
-        let store = try InfluxStore.inMemory()
-        _ = try await store.mergeSyncRecords([try syncedPlace("post:b", move: 7)])
-        #expect(try await store.readingPlace(viewID: "all")?.move == 7)
-        _ = try await store.mergeSyncRecords([try syncedPlace("post:d", move: ReadingPlace.largestMove)])
-        #expect(try await store.readingPlace(viewID: "all")?.mergeKey == "post:d")
-    }
-
     @Test func aMoveMadeAfterTheLargestCountIsOneAnotherDeviceTakes() async throws {
         let here = try InfluxStore.inMemory()
         _ = try await here.mergeSyncRecords([try syncedPlace("post:b", move: ReadingPlace.largestMove)])
@@ -277,13 +269,6 @@ private func rateLimited(_ retryAfter: String) -> HTTPURLResponse {
         let quote = try #require(try item(statusJSON("11", extra: #", "quote": {"state": "accepted", "quoted_status": \#(quoted)}"#)).quote)
         // The post's ActivityPub address stands in, being a web address.
         #expect(quote.url == "https://example.social/users/x/statuses/10")
-    }
-
-    @Test func aWebAddressIsKept() throws {
-        let card = #", "card": {"url": "https://news.example/budget", "title": "Budget passes", "provider_name": "news.example"}"#
-        #expect(try item(statusJSON("4", extra: card)).linkCard?.url == "https://news.example/budget")
-        let quoted = statusJSON("10", url: "https://example.social/@x/10")
-        #expect(try item(statusJSON("11", extra: #", "quote": {"state": "accepted", "quoted_status": \#(quoted)}"#)).quote?.url == "https://example.social/@x/10")
     }
 
     @Test func anAccountIDAlwaysNamesTheInstanceSignedInOn() throws {

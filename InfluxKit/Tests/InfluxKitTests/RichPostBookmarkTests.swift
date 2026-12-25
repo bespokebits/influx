@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 import Testing
 @testable import InfluxKit
 
@@ -97,60 +98,29 @@ private func store() async throws -> InfluxStore {
         joined.mergeKey = nativePost().mergeKey
         #expect(try await store.ownBookmark(of: joined) == nil)
     }
-}
 
-/// Two devices on one stand-in iCloud.
-private struct Pair {
-    let server = InMemorySyncServer()
-    let mac: InfluxStore
-    let phone: InfluxStore
-    private let macSync: SyncCoordinator
-    private let phoneSync: SyncCoordinator
+    /// A thread asks for the own bookmark only of posts with no viewer
+    /// state, so a stored rich post must never take the state of the copies
+    /// from other services that share its key.
+    @Test func aRichPostNeverTakesAnotherCopysViewerState() async throws {
+        let store = try await store()
+        var native = nativePost()
+        native.viewer = Item.Viewer(liked: true)
+        try await store.insert([native])
+        var joined = richPost(1)
+        joined.mergeKey = native.mergeKey
+        try await store.insert([joined])
+        // Fetched again, and acted on.
+        native.fetchedAt = now.addingTimeInterval(60)
+        try await store.insert([native])
+        try await store.setViewer(Item.Viewer(liked: true, bookmarked: true), mergeKey: native.mergeKey, sourceID: mastodon.id,
+                                  at: now.addingTimeInterval(120))
 
-    init() throws {
-        mac = try InfluxStore.inMemory()
-        phone = try InfluxStore.inMemory()
-        macSync = SyncCoordinator(store: mac, server: server)
-        phoneSync = SyncCoordinator(store: phone, server: server)
-    }
-
-    func settle() async throws {
-        for _ in 0..<2 {
-            try await macSync.sync()
-            try await phoneSync.sync()
-        }
-    }
-}
-
-@Suite struct SyncedRichPostBookmarks {
-    @Test func aRichPostBookmarkedOnOneDeviceIsInBookmarksOnBoth() async throws {
-        let pair = try Pair()
-        for store in [pair.mac, pair.phone] {
-            try await store.save(sources: [rich], at: now)
-            try await store.insert([richPost(1)])
-        }
-        try await pair.mac.toggleOwnBookmark(mergeKey: richKey(1))
-        try await pair.settle()
-        #expect(try await pair.phone.rows(inView: SavedView.bookmarksID).map(\.mergeKey) == [richKey(1)])
-        #expect(try await pair.phone.rows().first?.viewer == Item.Viewer(bookmarked: true))
-
-        try await pair.phone.toggleOwnBookmark(mergeKey: richKey(1))
-        try await pair.settle()
-        #expect(try await pair.mac.rows(inView: SavedView.bookmarksID).isEmpty)
-        #expect(try await pair.mac.rows().first?.viewer == Item.Viewer())
-    }
-
-    /// A bookmark that reaches a device before the post does applies when
-    /// the feed brings the post.
-    @Test func aBookmarkForARichPostNotFetchedYetShowsWhenItArrives() async throws {
-        let pair = try Pair()
-        try await pair.mac.save(sources: [rich], at: now)
-        try await pair.phone.save(sources: [rich], at: now)
-        try await pair.mac.insert([richPost(1)])
-        try await pair.mac.toggleOwnBookmark(mergeKey: richKey(1))
-        try await pair.settle()
-        #expect(try await pair.phone.rows(inView: SavedView.bookmarksID).isEmpty)
-        try await pair.phone.insert([richPost(1)])
-        #expect(try await pair.phone.rows(inView: SavedView.bookmarksID).map(\.mergeKey) == [richKey(1)])
+        let copies = try await store.writer.read { try Item.filter(Column("mergeKey") == nativePost().mergeKey).fetchAll($0) }
+        try #require(copies.count == 2)
+        let kept = try #require(copies.first { $0.sourceID == rich.id })
+        #expect(kept.viewer == nil)
+        #expect(copies.first { $0.sourceID == mastodon.id }?.viewer == Item.Viewer(liked: true, bookmarked: true))
+        #expect(try await store.ownBookmark(of: kept) == Item.Viewer())
     }
 }

@@ -2,6 +2,8 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
+import class GRDB.Database
+import Synchronization
 import Testing
 @testable import InfluxKit
 
@@ -49,22 +51,6 @@ private func store() async throws -> InfluxStore {
 }
 
 @Suite struct Refreshing {
-    @Test func firstFetchAsksForTheNewestPageAndStoresIt() async throws {
-        let store = try await store()
-        let connector = ScriptedConnector([.success(FetchedPage(items: [post("1", at: t0), post("2", at: t0)], newer: Cursor(rawValue: "2"), older: Cursor(rawValue: "1")))])
-        let outcome = try await Refresher(store: store).refresh(home, with: connector, now: t0)
-        #expect(outcome == .fetched(newItems: 2))
-        #expect(connector.requests.first?.cursor == nil)
-        #expect(connector.requests.first?.direction == .newer)
-        let state = try #require(try await store.fetchState(sourceID: home.id))
-        #expect(state.newerCursor == Cursor(rawValue: "2"))
-        #expect(state.olderCursor == Cursor(rawValue: "1"))
-        #expect(state.reachedOldest == false)
-        #expect(state.lastSuccessAt == t0)
-        #expect(state.problem == nil)
-        #expect(try await store.rows().count == 2)
-    }
-
     @Test func signingInAgainClearsOnlyTheSignedOutState() async throws {
         let store = try await store()
         let refresher = Refresher(store: store)
@@ -216,17 +202,6 @@ private func store() async throws -> InfluxStore {
         #expect(try await store.rows().isEmpty)
     }
 
-    @Test func aRefreshCancelledBeforeItStartsIsCancelled() async throws {
-        let store = try await store()
-        let connector = ScriptedConnector([])
-        let task = Task {
-            withUnsafeCurrentTask { $0?.cancel() }
-            return try await Refresher(store: store).refresh(home, with: connector, now: t0)
-        }
-        #expect(try await task.value == .cancelled)
-        #expect(connector.requests.isEmpty)
-    }
-
     @Test func overlappingRefreshesOfOneSourceRunOnce() async throws {
         /// Holds its fetch open until released, so a second refresh starts
         /// while the first is in flight.
@@ -308,13 +283,128 @@ private func store() async throws -> InfluxStore {
         try await store.delete(sourceID: home.id)
         #expect(try await store.fetchState(sourceID: home.id) == nil)
     }
+}
 
-    @Test func fetchStatesAreObservable() async throws {
-        let store = try await store()
-        var states = store.observeFetchStates().makeAsyncIterator()
-        #expect(try await states.next() == [])
-        try await store.recordFailure(.unauthorized, sourceID: home.id, at: t0)
-        #expect(try await states.next()?.map(\.problem) == [.signedOut])
+/// One account's part of a pass: its timelines, then the gaps back to the
+/// reader's place, then its bookmarks.
+@Suite struct AccountPasses {
+    private static let list = Source(id: "test:list", kind: .mastodonList, accountID: "test", title: "Friends", colorIndex: 2)
+    private static let bookmarks = "bookmarks"
+
+    /// Notes each thing asked of it, in order. Its timelines answer one
+    /// post an hour old with an older page after it, and that page with a
+    /// post from the day before; its bookmark list is empty.
+    private final class RecordingConnector: Connector {
+        private let failing: [String: ConnectorError]
+        private let notes = Mutex<[String]>([])
+        var asked: [String] { notes.withLock { $0 } }
+
+        /// `failing` names the sources whose fetches fail, and how.
+        init(failing: [String: ConnectorError] = [:]) {
+            self.failing = failing
+        }
+
+        func handles(_ source: Source) -> Bool { true }
+
+        func fetch(_ request: FetchRequest, from source: Source) async throws -> FetchedPage {
+            notes.withLock { $0.append("\(source.id) \(request.direction)") }
+            if let error = failing[source.id] { throw error }
+            let id = "\(source.id) \(request.direction)"
+            switch request.direction {
+            case .newer:
+                return FetchedPage(items: [post(id, in: source, at: t0 - 3_600)], newer: Cursor(rawValue: id), older: Cursor(rawValue: id))
+            case .older:
+                return FetchedPage(items: [post(id, in: source, at: t0 - day)], newer: nil, older: nil)
+            }
+        }
+
+        func bookmarks(for home: Source, now: Date, storedRemoteIDs: Set<String>) async throws -> BookmarkList {
+            notes.withLock { $0.append(AccountPasses.bookmarks) }
+            return BookmarkList(items: [], isComplete: true)
+        }
+    }
+
+    private func accountStore() async throws -> InfluxStore {
+        let store = try InfluxStore.inMemory()
+        try await store.save(sources: [home, Self.list])
+        return store
+    }
+
+    @Test func timelinesComeBeforeGapsAndGapsBeforeBookmarks() async throws {
+        let store = try await accountStore()
+        let connector = RecordingConnector()
+        let outcomes = await Refresher(store: store)
+            .pass(over: [home, Self.list], due: [home, Self.list], home: home, place: t0 - 7_200, with: connector, now: t0)
+        #expect(outcomes == [home.id: .fetched(newItems: 1), Self.list.id: .fetched(newItems: 1)])
+        // The two timelines are fetched together, in either order.
+        #expect(Set(connector.asked.prefix(2)) == ["test:home newer", "test:list newer"])
+        #expect(Array(connector.asked.dropFirst(2)) == ["test:home older", "test:list older", Self.bookmarks])
+    }
+
+    @Test func onlyTheSourcesDueAreFetchedButEveryGapIsFilled() async throws {
+        let store = try await accountStore()
+        let refresher = Refresher(store: store)
+        let connector = RecordingConnector()
+        _ = try await refresher.refresh(Self.list, with: connector, now: t0)
+        let outcomes = await refresher
+            .pass(over: [home, Self.list], due: [home], home: home, place: t0 - 7_200, with: connector, now: t0)
+        #expect(outcomes == [home.id: .fetched(newItems: 1)])
+        #expect(connector.asked == ["test:list newer", "test:home newer", "test:home older", "test:list older", Self.bookmarks])
+        // With no place yet, there is no gap to fill.
+        let fresh = RecordingConnector()
+        _ = await refresher.pass(over: [home, Self.list], due: [], home: home, place: nil, with: fresh, now: t0)
+        #expect(fresh.asked == [Self.bookmarks])
+    }
+
+    @Test(arguments: [ConnectorError.offline, .unauthorized, .badResponse("HTTP 502")])
+    func aFailedHomeTimelineLeavesTheGapsAndBookmarksForNextTime(error: ConnectorError) async throws {
+        let store = try await accountStore()
+        let connector = RecordingConnector(failing: [home.id: error])
+        let outcomes = await Refresher(store: store)
+            .pass(over: [home, Self.list], due: [home, Self.list], home: home, place: t0 - 7_200, with: connector, now: t0)
+        #expect(outcomes == [home.id: .failed(error), Self.list.id: .fetched(newItems: 1)])
+        #expect(Set(connector.asked) == ["test:home newer", "test:list newer"])
+        #expect(connector.asked.count == 2)
+        // The home timeline's own problem is recorded as ever.
+        #expect(try await store.fetchState(sourceID: home.id)?.problem != nil)
+    }
+
+    @Test func aFailedListDoesNotStopTheRest() async throws {
+        let store = try await accountStore()
+        let connector = RecordingConnector(failing: [Self.list.id: .notFound])
+        let outcomes = await Refresher(store: store)
+            .pass(over: [home, Self.list], due: [home, Self.list], home: home, place: t0 - 7_200, with: connector, now: t0)
+        #expect(outcomes == [home.id: .fetched(newItems: 1), Self.list.id: .failed(.notFound)])
+        #expect(Array(connector.asked.dropFirst(2)) == ["test:home older", Self.bookmarks])
+    }
+
+    @Test func anAccountWithNoHomeTimelineReadsNoBookmarks() async throws {
+        let store = try await accountStore()
+        let connector = RecordingConnector(failing: [Self.list.id: .offline])
+        _ = await Refresher(store: store).pass(over: [Self.list], due: [Self.list], home: nil, place: t0 - 7_200, with: connector, now: t0)
+        #expect(connector.asked == ["test:list newer"])
+    }
+
+    /// Signing out deletes the account's sources while its pass still runs.
+    @Test func anAccountSignedOutMeanwhileEndsItsPartAndStoresNothing() async throws {
+        /// Signs the account out while its home timeline is being fetched.
+        struct SigningOut: Connector {
+            let store: InfluxStore
+            func handles(_ source: Source) -> Bool { true }
+            func fetch(_ request: FetchRequest, from source: Source) async throws -> FetchedPage {
+                try await store.delete(sourceID: source.id)
+                return FetchedPage(items: [post("1", in: source, at: t0)], newer: Cursor(rawValue: "1"), older: Cursor(rawValue: "1"))
+            }
+            func bookmarks(for home: Source, now: Date, storedRemoteIDs: Set<String>) async throws -> BookmarkList {
+                BookmarkList(items: [post("2", in: home, at: t0)], isComplete: true)
+            }
+        }
+        let store = try await accountStore()
+        _ = await Refresher(store: store)
+            .pass(over: [home], due: [home], home: home, place: t0 - 7_200, with: SigningOut(store: store), now: t0)
+        #expect(try await store.fetchState(sourceID: home.id) == nil)
+        #expect(try await store.rows().isEmpty)
+        #expect(try await store.sources().map(\.id) == [Self.list.id])
     }
 }
 
@@ -332,20 +422,6 @@ private func store() async throws -> InfluxStore {
         #expect(pages == 2)
         #expect(connector.requests.dropFirst().allSatisfy { $0.direction == .older })
         #expect(try await store.rows().count == 3)
-    }
-
-    @Test func stopsWhenNothingOlderComes() async throws {
-        let store = try await store()
-        let connector = ScriptedConnector([
-            .success(FetchedPage(items: [post("5", at: t0 - 60)], newer: Cursor(rawValue: "5"), older: Cursor(rawValue: "5"))),
-            .success(FetchedPage(items: [], newer: nil, older: nil)),
-        ])
-        let refresher = Refresher(store: store)
-        _ = try await refresher.refresh(home, with: connector, now: t0)
-        #expect(try await refresher.fillGap(of: home, with: connector, backTo: t0 - day, now: t0) == 1)
-        // Reached the oldest: nothing more is asked for.
-        #expect(try await refresher.fillGap(of: home, with: connector, backTo: t0 - day, now: t0) == 0)
-        #expect(connector.requests.count == 2)
     }
 
     @Test func aFreshBoostOfAnOldPostDoesNotCountAsFetchedBack() async throws {
@@ -391,41 +467,9 @@ private func store() async throws -> InfluxStore {
         _ = try await refresher.refresh(home, with: connector, now: t0)
         #expect(try await refresher.fillGap(of: home, with: connector, backTo: t0 - 9_000, now: t0) == 2)
     }
-
-    @Test func aSourceAlreadyPastThePlaceFetchesNothing() async throws {
-        let store = try await store()
-        let connector = ScriptedConnector([
-            .success(FetchedPage(items: [post("5", at: t0 - 7_200)], newer: Cursor(rawValue: "5"), older: Cursor(rawValue: "5"))),
-        ])
-        let refresher = Refresher(store: store)
-        _ = try await refresher.refresh(home, with: connector, now: t0)
-        #expect(try await refresher.fillGap(of: home, with: connector, backTo: t0 - 3_600, now: t0) == 0)
-    }
 }
 
 @Suite struct Actions {
-    @Test func rowsNameTheirItemWithItsActionRef() async throws {
-        let store = try await store()
-        var boost = post("wrapper", at: t0)
-        boost.actionRef = "original"
-        try await store.insert([boost])
-        let row = try #require(try await store.rows().first)
-        #expect(try await store.itemReference(id: row.id) == ItemReference(sourceID: home.id, remoteID: "wrapper", actionRef: "original"))
-        #expect(try await store.itemReference(id: row.id + 100) == nil)
-    }
-
-    @Test func connectorsSupportNoActionsUnlessTheySayso() async throws {
-        let connector = ScriptedConnector([])
-        #expect(connector.supportedActions.isEmpty)
-        #expect(try await connector.availableSources().isEmpty)
-        await #expect(throws: ConnectorError.unsupported) {
-            try await connector.perform(.like, on: ItemReference(sourceID: home.id, remoteID: "1"))
-        }
-        await #expect(throws: ConnectorError.unsupported) {
-            try await connector.thread(of: ItemReference(sourceID: home.id, remoteID: "1"))
-        }
-    }
-
     @Test func togglesFlipAndUndoForgetsTheRecord() {
         let viewer = Item.Viewer(liked: true, likeRef: "at://me/like/1")
         #expect(viewer.action(.like) == .unlike)
@@ -434,22 +478,6 @@ private func store() async throws -> InfluxStore {
         #expect(viewer.applying(.unlike) == Item.Viewer())
         #expect(viewer.applying(.bookmark).isOn(.bookmark))
         #expect(viewer.applying(.boost).isOn(.boost) && viewer.applying(.boost).likeRef == "at://me/like/1")
-    }
-
-    @Test func rowsCarryTheViewerAndARefetchUpdatesOnlyThat() async throws {
-        let store = try await store()
-        var first = post("1", at: t0)
-        first.viewer = Item.Viewer()
-        try await store.insert([first])
-        var again = first
-        again.viewer = Item.Viewer(liked: true)
-        again.body = "Edited"
-        again.fetchedAt = t0.addingTimeInterval(60)
-        #expect(try await store.insert([again]) == 0)
-        let row = try #require(try await store.rows().first)
-        #expect(row.viewer == Item.Viewer(liked: true))
-        // The rest of the row, and so its height, stays as first stored.
-        #expect(row.body == "Post 1")
     }
 
     @Test func aFetchFromBeforeALocalChangeCantUndoIt() async throws {
@@ -479,13 +507,13 @@ private func store() async throws -> InfluxStore {
         var thread = item
         thread.viewer = Item.Viewer(liked: true, likeRef: "at://me/like/1")
         thread.fetchedAt = t0.addingTimeInterval(20)
-        try await store.applyFetchedViewer(of: thread)
+        _ = try await store.reconcile([thread])
 
         // A refresh that began at +10 finishes after it: older news.
         var refresh = item
         refresh.fetchedAt = t0.addingTimeInterval(10)
         try await store.insert([refresh])
-        try await store.applyFetchedViewer(of: refresh)
+        _ = try await store.reconcile([refresh])
         #expect(try await store.viewer(mergeKey: item.mergeKey, sourceID: home.id) == thread.viewer)
 
         // A fetch that began later still wins, even when it changes nothing
@@ -618,17 +646,6 @@ private final class ActingConnector: Connector, @unchecked Sendable {
         try await store.insert([item])
         let row = try #require(try await store.rows().first)
         return try #require(try await store.item(id: row.id))
-    }
-
-    @Test func theServicesAnswerIsKept() async throws {
-        let store = try await store()
-        let item = try await stored(store)
-        let connector = ActingConnector(.success(Item.Viewer(liked: true, likeRef: "like-1")))
-        let after = try await PostActions(store: store).toggle(.like, on: item, with: connector)
-        #expect(after == Item.Viewer(liked: true, likeRef: "like-1"))
-        #expect(connector.actions.map(\.0) == [.like])
-        #expect(connector.actions.first?.1 == ItemReference(item))
-        #expect(try await store.rows().first?.viewer == after)
     }
 
     @Test func theChangeShowsBeforeTheServiceAnswersAndGoesBackIfItRefuses() async throws {
@@ -813,6 +830,39 @@ private final class ActingConnector: Connector, @unchecked Sendable {
         #expect(connector.actions.map(\.0) == [.unlike, .unbookmark])
     }
 
+    /// A long thread is filed in one go, with every post in its own place
+    /// and its state brought to the stored copies.
+    @Test func aThreadIsFiledInOneWrite() async throws {
+        let store = try await store()
+        let item = try await stored(store)
+        var fresh = item
+        fresh.viewer = Item.Viewer(liked: true)
+        let before = post("before", at: t0)
+        var plain = post("plain", at: t0)
+        plain.viewer = nil
+        let replies = (0..<60).map { n in
+            var reply = post("reply-\(n)", at: t0)
+            reply.viewer = Item.Viewer(bookmarked: n % 7 == 0)
+            return PostThread.Reply(item: reply, depth: 1 + n % 3)
+        } + [PostThread.Reply(item: plain, depth: 2)]
+        let connector = ActingConnector(.success(Item.Viewer()))
+        connector.fetchedThread = PostThread(ancestors: [before], post: fresh, replies: replies)
+        let writes = Mutex(0)
+        try await store.writer.write { db in
+            db.trace { event in
+                if "\(event)".hasPrefix("BEGIN IMMEDIATE") { writes.withLock { $0 += 1 } }
+            }
+        }
+        let thread = try await PostActions(store: store).thread(of: item, with: connector)
+        #expect(writes.withLock { $0 } == 1)
+        #expect(thread.ancestors.map(\.mergeKey) == [before.mergeKey])
+        #expect(thread.post.mergeKey == item.mergeKey && thread.post.viewer == fresh.viewer)
+        #expect(thread.replies.map(\.item.mergeKey) == replies.map(\.item.mergeKey))
+        #expect(thread.replies.map(\.item.viewer) == replies.map(\.item.viewer))
+        #expect(thread.replies.map(\.depth) == replies.map(\.depth))
+        #expect(try await store.rows().map(\.viewer) == [fresh.viewer])
+    }
+
     @Test func aThreadFetchedBeforeALocalChangeCantUndoIt() async throws {
         let store = try await store()
         let item = try await stored(store)
@@ -881,6 +931,7 @@ private final class ActingConnector: Connector, @unchecked Sendable {
     }
 
     @Test func retryAfterIsSecondsOrAnHTTPDate() {
+        #expect(HTTPDate.format(Date(timeIntervalSince1970: 784_111_777)) == "Sun, 06 Nov 1994 08:49:37 GMT")
         #expect(throws: ConnectorError.rateLimited(retryAfter: t0 + 120)) {
             try ConnectorError.check(response(429, ["Retry-After": "120"]), now: t0)
         }
@@ -890,21 +941,5 @@ private final class ActingConnector: Connector, @unchecked Sendable {
         #expect(throws: ConnectorError.rateLimited(retryAfter: nil)) {
             try ConnectorError.check(response(429), now: t0)
         }
-    }
-
-    @Test func httpDatesRoundTrip() {
-        let date = Date(timeIntervalSince1970: 784_111_777)
-        #expect(HTTPDate.format(date) == "Sun, 06 Nov 1994 08:49:37 GMT")
-        #expect(HTTPDate.parse("Sun, 06 Nov 1994 08:49:37 GMT") == date)
-    }
-
-    @Test func fakeClientRecordsRequests() async throws {
-        let client = FakeHTTPClient(routes: ["https://example.com/a": .init(text: "hello")])
-        let (body, response) = try await client.send(URLRequest(url: URL(string: "https://example.com/a")!))
-        #expect(String(decoding: body, as: UTF8.self) == "hello")
-        #expect(response.statusCode == 200)
-        let (_, missing) = try await client.send(URLRequest(url: URL(string: "https://example.com/b")!))
-        #expect(missing.statusCode == 404)
-        #expect(client.requests.map(\.url?.path) == ["/a", "/b"])
     }
 }

@@ -15,7 +15,8 @@ enum RowHit {
     case post(TimelineRow)
     /// A video or gif tile the system player can play.
     case video(Item.Media)
-    case image(Item.Media)
+    /// A picture, with the post's others to move on to.
+    case image(PostPictures)
     /// A link in the text, the link card, or the author.
     case link(URL)
     /// Anywhere on an article: its page, which also marks it read.
@@ -31,9 +32,9 @@ enum RowHit {
         for (action, frame) in zip(RowAction.available(for: row), geometry.actions) where RowLayout.target(around: frame).contains(point) {
             return .action(action, row)
         }
-        for (media, frame) in zip(row.media, geometry.media) where frame.contains(point) {
-            if VideoPlayback.canPlay(media) { return .video(media) }
-            if media.kind == .image { return .image(media) }
+        for (index, frame) in geometry.media.enumerated() where frame.contains(point) && row.media.indices.contains(index) {
+            if VideoPlayback.canPlay(row.media[index]) { return .video(row.media[index]) }
+            if let pictures = PostPictures(in: row.media, openedAt: index) { return .image(pictures) }
         }
         if let frame = geometry.link, frame.contains(point), let card = row.linkCard, let hit = cardHit(card, row: row) {
             return hit
@@ -124,9 +125,9 @@ enum RowHit {
         if let video = row.media.first(where: VideoPlayback.canPlay) {
             actions.append((video.kind == .gif ? "Play GIF" : "Play video", .video(video)))
         }
-        let images = row.media.filter { $0.kind == .image }
-        for (index, image) in images.enumerated() {
-            actions.append((images.count == 1 ? "Open image" : "Open image \(index + 1)", .image(image)))
+        for index in row.media.indices {
+            guard let pictures = PostPictures(in: row.media, openedAt: index) else { continue }
+            actions.append((pictures.all.count == 1 ? "Open image" : "Open image \(pictures.opened + 1)", .image(pictures)))
         }
         if RowText.receivedDate(row) != nil {
             actions.append((row.isLate ? "Why is this time late?" : "Why this time?", .arrival(row)))

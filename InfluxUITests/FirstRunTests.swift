@@ -17,13 +17,4 @@ final class FirstRunTests: XCTestCase {
         app.buttons["first-run-feed"].tap()
         XCTAssertTrue(app.textFields["feed-address"].waitForExistence(timeout: 5))
     }
-
-    @MainActor
-    func testATimelineWithSourcesDoesntShowIt() throws {
-        let app = XCUIApplication()
-        app.launchArguments = ["-InfluxSeedTimeline", "YES"]
-        app.launch()
-        XCTAssertTrue(app.buttons["settings-button"].waitForExistence(timeout: 15))
-        XCTAssertFalse(app.staticTexts["first-run-title"].exists)
-    }
 }

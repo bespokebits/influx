@@ -6,6 +6,9 @@ enum ImageSize {
     /// How many leading bytes to fetch. JPEG puts its size after its
     /// metadata, which is usually well under this.
     static let prefixLength = 64 * 1024
+    /// What is asked for first: every format but JPEG says its size in its
+    /// first 30 bytes, and most JPEGs within this.
+    static let firstPrefixLength = 16 * 1024
 
     /// The displayed width and height for PNG, GIF, JPEG and WebP, or nil
     /// for anything else or a prefix cut off too early. A JPEG whose EXIF

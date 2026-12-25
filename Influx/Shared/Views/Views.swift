@@ -167,13 +167,6 @@ final class Views {
         try? await store.deleteView(id: view.id)
     }
 
-    /// Saves the views in this order.
-    func reorder(_ views: [SavedView]) async {
-        for (index, view) in views.enumerated() where view.sortIndex != index {
-            try? await store.updateView(id: view.id) { $0.sortIndex = index }
-        }
-    }
-
     func save(_ filter: ContentFilter) async {
         var filter = filter
         filter.updatedAt = Date()

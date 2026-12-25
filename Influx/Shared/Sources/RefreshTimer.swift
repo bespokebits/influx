@@ -71,8 +71,9 @@ final class RefreshTimer {
     /// Records the outcomes of fetching `begun`, and ends any of them that
     /// gave none (the pass failed).
     func finish(_ outcomes: [String: Refresher.Outcome], begun: [Source]) {
-        schedule.finish(outcomes, at: Date())
-        schedule.abandon(begun.map(\.id))
+        let now = Date()
+        schedule.finish(outcomes, at: now)
+        schedule.abandon(begun.map(\.id), at: now, cancelled: Task.isCancelled)
     }
 
     /// Records what a pass begun elsewhere fetched: a Refresh, signing in,

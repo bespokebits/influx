@@ -329,10 +329,8 @@ public struct SammySignIn: Sendable {
         try credentials.load(SammySession.self, for: accountID)
     }
 
-    /// The Sammy accounts with a stored session, signed in on this device
-    /// or another of the reader's. An account is found here, not only from
-    /// its sources, so one with no feeds switched on can still be signed out
-    /// of and offered the feeds it gains.
+    /// Accounts with a stored Sammy session, including those from another
+    /// device. Check for replaced tokens even when no feeds are enabled.
     public func accountIDs() throws -> [String] {
         try credentials.accounts().filter { (try? stored($0)) != nil }.sorted()
     }

@@ -99,10 +99,17 @@ private let log = Logger(subsystem: "dev.bespokebits.influx", category: "Sync")
 /// Logs a sync event publicly, and keeps the last few in the app's
 /// defaults (`InfluxSyncEvents`), so a device's sync can be read from a copy
 /// of its container when its logs can't be reached. `kept` false only
-/// logs: a pass that found nothing says so every few seconds, and kept,
-/// those lines pushed everything else out in under two minutes.
+/// logs, for debugging: a pass that found nothing says so every few
+/// seconds, and kept, those lines pushed everything else out in under two
+/// minutes.
 private func note(_ message: String, error: Bool = false, kept: Bool = true) {
-    if error { log.error("\(message, privacy: .public)") } else { log.notice("\(message, privacy: .public)") }
+    if error {
+        log.error("\(message, privacy: .public)")
+    } else if kept {
+        log.notice("\(message, privacy: .public)")
+    } else {
+        log.debug("\(message, privacy: .public)")
+    }
     guard kept else { return }
     let line = "\(Date().ISO8601Format()) \(message)"
     recentEvents.withLock { events in
@@ -343,7 +350,11 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
                           self.apply(report, fromEngine: false),
                           missed.withLock({ $0 }) == 0,
                           let page else { return false }
-                    UserDefaults.standard.set(page.token, forKey: self.tokenKey)
+                    // A fetch that found nothing can bring back the token
+                    // it was sent, which needs no writing.
+                    if UserDefaults.standard.data(forKey: self.tokenKey) != page.token {
+                        UserDefaults.standard.set(page.token, forKey: self.tokenKey)
+                    }
                     return true
                 }
                 if !report.isEmpty { self.queuePendingWork() }
@@ -567,7 +578,6 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
         return nil
     }
 
-    /// Keeps the first failure the engine reports during a pass.
     private func noteFailure(_ failure: String) {
         reportedFailures.withLock { $0.add(failure) }
     }

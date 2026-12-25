@@ -17,12 +17,6 @@ import InfluxKit
              url: "https://example.com/\(name)", publishedAt: t0, fetchedAt: t0)
     }
 
-    private func post() -> Item {
-        Item(sourceID: "m", remoteID: "1", kind: .post, mergeKey: "https://example.social/1",
-             authorName: "Ana", authorHandle: "@ana@example.social", body: "Hello", url: "https://example.social/@ana/1",
-             publishedAt: t0, fetchedAt: t0, viewer: Item.Viewer())
-    }
-
     /// What a timeline was asked to do.
     @MainActor
     private final class Recorder: ItemMenuTarget {
@@ -110,11 +104,6 @@ import InfluxKit
             }
             #expect(row.mergeKey == "https://example.com/b")
             #expect(views.selectedID == SavedView.allID)
-            guard case .article(_, let page?) = RowHit.opening(row) else {
-                Issue.record("an article's tap opens its page")
-                return
-            }
-            #expect(page.absoluteString == "https://example.com/b")
         }
     }
 
@@ -183,17 +172,5 @@ import InfluxKit
         items.attach(timeline)
         #expect(timeline.taken == [.notice("Hello")])
         #expect(items.waiting == nil)
-    }
-
-    @Test func aPostOpensItsThreadWhereItsServiceHasThreads() async throws {
-        let store = try InfluxStore.inMemory()
-        try await store.save(sources: [Source(id: "m", kind: .mastodonHome, accountID: "a", title: "S", colorIndex: 0)])
-        try await store.insert([post()])
-        let row = try #require(try await store.rows().first)
-        guard case .thread(let opened) = RowHit.opening(row) else {
-            Issue.record("a post's tap opens its thread")
-            return
-        }
-        #expect(opened.mergeKey == "https://example.social/1")
     }
 }

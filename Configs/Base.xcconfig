@@ -26,7 +26,8 @@ INFLUX_COMMIT =
 //   reads it. The include is skipped when the file is absent.
 // - Influx Preview: scripts/preview-testflight.sh passes
 //   INFLUX_SYNC_SERVER=https://<host> on the xcodebuild command line, which
-//   wins over every xcconfig.
+//   wins over every xcconfig. Influx built on the build machine gets it the
+//   same way, and so do the product and both pages, for either app.
 // In an .xcconfig, // starts a comment, so write the slashes as
 // https:/$()/<host>.
 INFLUX_SYNC_SERVER =

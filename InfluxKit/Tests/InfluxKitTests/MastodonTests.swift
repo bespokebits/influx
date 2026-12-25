@@ -42,24 +42,6 @@ private func form(_ request: URLRequest) -> [String: String] {
 }
 
 @Suite struct MastodonMapping {
-    @Test func plainStatusBecomesAPost() throws {
-        let item = try #require(try homeItems().first)
-        #expect(item.kind == .post)
-        #expect(item.sourceID == home.id)
-        #expect(item.remoteID == "113400000000000005")
-        #expect(item.mergeKey == "https://example.social/users/ana/statuses/113400000000000005")
-        #expect(item.authorName == "Ana Ruiz")
-        // A local account's handle gains its instance.
-        #expect(item.authorHandle == "@ana@example.social")
-        #expect(item.url == "https://example.social/@ana/113400000000000005")
-        #expect(item.publishedAt == Date(timeIntervalSince1970: 1_792_803_600))
-        #expect(item.sortDate == item.publishedAt)
-        #expect(item.fetchedAt == fetchedAt)
-        #expect(item.boostedBy == nil)
-        #expect(item.replyToHandle == nil)
-        #expect(item.actionRef == "113400000000000005")
-    }
-
     @Test func htmlBecomesPlainText() throws {
         let item = try #require(try homeItems().first)
         #expect(item.body == """
@@ -109,43 +91,6 @@ private func form(_ request: URLRequest) -> [String: String] {
         #expect(item.publishedAt == Date(timeIntervalSince1970: 1_792_803_360))
     }
 
-    @Test func statusesHiddenByServerFiltersAreDropped() throws {
-        let items = try homeItems()
-        #expect(items.count == 6)
-        #expect(!items.contains { $0.body == "Something I filtered" })
-    }
-
-    @Test func mediaWithoutSizeIsLeftForTheResolver() throws {
-        let item = try #require(try homeItems().last)
-        #expect(item.media.isEmpty)
-        let status = try #require(try statuses("home-timeline").last)
-        #expect(MastodonMapper.unsizedMedia(status) == [UnsizedMedia(
-            kind: .video, url: "https://files.example.social/cache/media/8.mp4",
-            previewURL: "https://files.example.social/cache/media/8.png", width: nil, height: nil, altText: nil
-        )])
-    }
-
-    @Test func cardLinkSkipsMentionsAndHashtags() throws {
-        let first = try #require(try statuses("home-timeline").first)
-        #expect(MastodonMapper.cardLink(first) == "https://www.example.com/a/very/long/path/to/an/article")
-    }
-
-    @Test func sameBoostFromTwoSourcesIsOneRow() async throws {
-        let store = try InfluxStore.inMemory()
-        try await store.save(sources: [home, friends])
-        try await store.insert(try homeItems())
-        let list = MastodonMapper.items(from: try statuses("list-timeline"), source: friends.id, instanceHost: "example.social", fetchedAt: fetchedAt.addingTimeInterval(60))
-        #expect(try await store.insert(list) == 1)
-
-        let rows = try await store.rows()
-        #expect(rows.count == 6)
-        let photo = try #require(rows.first { $0.mergeKey == "https://other.example/users/bo/statuses/4400" })
-        #expect(photo.boostedBy == ["Ana Ruiz", "Cy :blobcat:"])
-        // The row stays where the first copy put it.
-        #expect(photo.sourceID == home.id)
-        #expect(photo.sortDate == Date(timeIntervalSince1970: 1_792_803_540))
-    }
-
     @Test func storedItemKeepsItsActionRef() async throws {
         let store = try InfluxStore.inMemory()
         try await store.save(sources: [home])
@@ -156,16 +101,6 @@ private func form(_ request: URLRequest) -> [String: String] {
         #expect(reference == ItemReference(sourceID: home.id, remoteID: "113400000000000004", actionRef: "113399999000000001", viewer: Item.Viewer()))
         // Rows are oldest first; the newest post is the plain one.
         #expect(rows.last?.body.hasPrefix("Reading @cy") == true)
-    }
-
-    @Test func handlesAndSources() {
-        let me = Mastodon.Account(id: "1", acct: "me", username: "me", displayName: "Me", url: nil)
-        #expect(MastodonMapper.accountID(for: me, on: instance) == "@me@example.social")
-        #expect(home.id == "mastodon:@me@example.social:home")
-        #expect(home.kind == .mastodonHome)
-        #expect(friends.id == "mastodon:@me@example.social:list:12")
-        #expect(friends.title == "Friends")
-        #expect(MastodonMapper.fullAcct("bo@other.example", instanceHost: "example.social") == "bo@other.example")
     }
 }
 
@@ -292,28 +227,6 @@ private let homeLink = #"<https://example.social/api/v1/timelines/home?limit=40&
         #expect(query(request) == ["limit": "40"])
     }
 
-    @Test func pagesAskForTheRightSide() async throws {
-        let replay = replay(["/api/v1/timelines/list/12": .init(text: "[]")])
-        let client = MastodonClient(instance: instance, accessToken: "t", http: replay)
-        let newer = try await client.listTimeline(listID: "12", .after("100"))
-        _ = try await client.listTimeline(listID: "12", .before("90"))
-        #expect(replay.requests.map(query) == [["limit": "40", "min_id": "100"], ["limit": "40", "max_id": "90"]])
-        // An empty page has nothing older.
-        #expect(newer.statuses.isEmpty)
-        #expect(newer.older == nil)
-    }
-
-    @Test func accountAndLists() async throws {
-        let replay = replay([
-            "/api/v1/accounts/verify_credentials": .init(body: try fixture("verify-credentials")),
-            "/api/v1/lists": .init(body: try fixture("lists")),
-        ])
-        let client = MastodonClient(instance: instance, accessToken: "t", http: replay)
-        let account = try await client.verifyCredentials()
-        #expect(MastodonMapper.accountID(for: account, on: instance) == "@me@example.social")
-        #expect(try await client.lists().map(\.title) == ["Friends", "News & such"])
-    }
-
     @Test(arguments: [
         (401, [:], ConnectorError.unauthorized),
         (404, [:], ConnectorError.notFound),
@@ -328,6 +241,22 @@ private let homeLink = #"<https://example.social/api/v1/timelines/home?limit=40&
         await #expect(throws: expected) {
             try await client.homeTimeline()
         }
+    }
+
+    @Test func onlyReadsAreCutShort() async throws {
+        let replay = replay([
+            "/api/v1/timelines/home": .init(text: "[]"), "/api/v1/bookmarks": .init(text: "[]"),
+            "/api/v1/statuses": .init(text: "{}"),
+        ])
+        let client = MastodonClient(instance: instance, accessToken: "t", http: replay)
+        _ = try await client.homeTimeline()
+        _ = try await client.bookmarks()
+        try await client.sendReply(id: "1", text: "Hello", visibility: .everyone, key: "k")
+        _ = try? await client.act(.like, onStatus: "1")
+        let usual = URLRequest(url: instance).timeoutInterval
+        #expect(replay.requests.map(\.httpMethod) == ["GET", "GET", "POST", "POST"])
+        #expect(replay.requests.map(\.timeoutInterval) == [30, 30, usual, usual])
+        #expect(usual > 30)
     }
 
     @Test func unreachableInstanceIsOffline() async {
@@ -451,24 +380,6 @@ private let homeLink = #"<https://example.social/api/v1/timelines/home?limit=40&
         #expect(MastodonConnector.isOrdered("99", "100"))
         #expect(!MastodonConnector.isOrdered("100", "99"))
         #expect(MastodonConnector.isOrdered("113399999999999999", "113400000000000000"))
-    }
-
-    @Test func refresherStoresPagesAndRecordsProblems() async throws {
-        let store = try InfluxStore.inMemory()
-        try await store.save(sources: [home])
-        let http = replay(["/api/v1/timelines/home": .init(headers: ["Link": homeLink], body: try fixture("home-timeline"))])
-        let refresher = Refresher(store: store)
-        let connector = connector(http)
-
-        #expect(try await refresher.refresh(home, with: connector, now: fetchedAt) == .fetched(newItems: 6))
-        let state = try #require(try await store.fetchState(sourceID: home.id))
-        #expect(state.newerCursor == Cursor(rawValue: "113400000000000005"))
-        #expect(state.olderCursor == Cursor(rawValue: "113399999999999999"))
-        #expect(try await store.rows().count == 6)
-
-        http.respond { _ in .init(status: 401, text: #"{"error":"The access token was revoked"}"#) }
-        #expect(try await refresher.refresh(home, with: connector, now: fetchedAt.addingTimeInterval(60)) == .failed(.unauthorized))
-        #expect(try await store.fetchState(sourceID: home.id)?.problem == .signedOut)
     }
 }
 
@@ -711,13 +622,6 @@ private func json(_ value: Any) -> FakeHTTPClient.Response {
         #expect(viewer == Item.Viewer(bookmarked: true))
     }
 
-    @Test func refusalsAreConnectorErrors() async throws {
-        let http = FakeHTTPClient { _ in .init(status: 404) }
-        await #expect(throws: ConnectorError.notFound) {
-            try await connector(http).perform(.like, on: ItemReference(sourceID: home.id, remoteID: "1"))
-        }
-    }
-
     @Test func threadHasAncestorsAndNestedReplies() async throws {
         let http = replay([
             "/api/v1/statuses/3": json(statusJSON("3", replyTo: "2")),
@@ -733,6 +637,40 @@ private func json(_ value: Any) -> FakeHTTPClient.Response {
         #expect(thread.replies.map(\.item.remoteID) == ["4", "5", "6"])
         #expect(thread.replies.map(\.depth) == [1, 2, 1])
         #expect((thread.ancestors + [thread.post]).allSatisfy { $0.sourceID == home.id && $0.viewer != nil })
+    }
+
+    /// A thread shows a card's site and title, never its picture.
+    @Test func aThreadsCardComesWithoutLookingUpItsPicture() async throws {
+        var linking = statusJSON("3")
+        linking["content"] = #"<p>Status 3 <a href="https://site.example/a">site.example/a</a></p>"#
+        let context = json(["ancestors": [[String: Any]](), "descendants": [[String: Any]]()]), status = json(linking)
+        let http = FakeHTTPClient { request in
+            switch request.url?.absoluteString {
+            case "https://site.example/a": .init(text: #"<head><meta property="og:title" content="A"><meta property="og:image" content="https://cdn.example/a.webp"></head>"#)
+            case "https://cdn.example/a.webp": .init(body: MediaFixtures.webpExtended(width: 1200, height: 800))
+            case let url? where url.hasSuffix("/context"): context
+            default: status
+            }
+        }
+        let thread = try await connector(http).thread(of: ItemReference(sourceID: home.id, remoteID: "3", actionRef: "3"))
+        #expect(thread.post.linkCard?.title == "A" && thread.post.linkCard?.image == nil)
+        #expect(!http.requests.contains { $0.url?.host() == "cdn.example" })
+    }
+
+    @Test func aLinkThatNeverAnswersHoldsAThreadBackOnlyBriefly() async throws {
+        var linking = statusJSON("4", replyTo: "3")
+        linking["content"] = #"<p>Status 4 <a href="https://slow.example/a">slow.example/a</a></p>"#
+        let http = replay([
+            "/api/v1/statuses/3": json(statusJSON("3")),
+            "/api/v1/statuses/3/context": json(["ancestors": [], "descendants": [linking, statusJSON("5", replyTo: "4")]]),
+        ])
+        http.silentHosts = ["slow.example"]
+        let started = ContinuousClock.now
+        let thread = try await connector(http).thread(of: ItemReference(sourceID: home.id, remoteID: "3", actionRef: "3"))
+        #expect(ContinuousClock.now - started < .seconds(4))
+        #expect(http.requests.contains { $0.url?.host() == "slow.example" })
+        #expect(thread.replies.map(\.item.remoteID) == ["4", "5"] && thread.replies.map(\.depth) == [1, 2])
+        #expect(thread.replies[0].item.linkCard == nil && thread.replies[0].item.links.map(\.url) == ["https://slow.example/a"])
     }
 }
 

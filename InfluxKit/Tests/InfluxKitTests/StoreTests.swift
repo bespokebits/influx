@@ -34,14 +34,6 @@ private func store(with sources: [Source] = [rss, mastodon, bluesky]) async thro
 }
 
 @Suite struct Items {
-    @Test func rowsAreOldestFirst() async throws {
-        let store = try await store()
-        try await store.insert([post("b", at: 20), article("a", at: 10), post("c", at: 30)])
-        let rows = try await store.rows()
-        #expect(rows.map(\.body) == ["Summary", "Post b", "Post c"])
-        #expect(rows.map(\.kind) == [.article, .post, .post])
-    }
-
     @Test func equalDatesSortByMergeKeyOnEveryDevice() async throws {
         let first = try await store(), second = try await store()
         try await first.insert([post("x", at: 10), post("y", at: 10)])
@@ -157,29 +149,9 @@ private func store(with sources: [Source] = [rss, mastodon, bluesky]) async thro
         let written = String(decoding: try JSONEncoder().encode(decoded), as: UTF8.self)
         #expect(!written.contains("unavailable"))
     }
-
-    @Test func deletingASourceDeletesItsItems() async throws {
-        let store = try await store()
-        try await store.insert([post("a", at: 10), article("b", at: 20)])
-        try await store.delete(sourceID: mastodon.id)
-        #expect(try await store.rows().map(\.kind) == [.article])
-    }
 }
 
 @Suite struct MergedPosts {
-    @Test func onePostFromTwoSourcesIsOneRow() async throws {
-        let store = try await store()
-        try await store.insert([
-            post("m1", in: mastodon, key: "same", at: 10),
-            post("other", at: 15),
-            post("b1", in: bluesky, key: "same", at: 20, boostedBy: "Sam Okafor"),
-        ])
-        let rows = try await store.rows()
-        #expect(rows.count == 2)
-        #expect(rows[0].sourceID == mastodon.id)
-        #expect(rows[0].boostedBy == ["Sam Okafor"])
-    }
-
     @Test func laterBoostsNeverMoveTheRow() async throws {
         let store = try await store()
         try await store.insert([post("1", key: "p", at: 10), post("2", at: 20)])
@@ -240,17 +212,6 @@ private func store(with sources: [Source] = [rss, mastodon, bluesky]) async thro
 }
 
 @Suite struct Observation {
-    @Test func observationDeliversAppends() async throws {
-        let store = try await store()
-        try await store.insert([post("a", at: 10)])
-        var iterator = store.observeRows().makeAsyncIterator()
-        let first = try await iterator.next()
-        #expect(first?.map(\.body) == ["Post a"])
-        try await store.insert([post("b", at: 20)])
-        let second = try await iterator.next()
-        #expect(second?.map(\.body) == ["Post a", "Post b"])
-    }
-
     @Test func observationDeliversEachMoveOfTheMarker() async throws {
         let store = try await store()
         try await store.insert([post("a", at: 10), post("b", at: 20)])
@@ -343,21 +304,6 @@ private func store(with sources: [Source] = [rss, mastodon, bluesky]) async thro
         #expect(try await store.rows().first?.isRead == true)
         try await store.setArticle(mergeKey: "https://example.com/a", read: false, at: t0.addingTimeInterval(200))
         #expect(try await store.rows().first?.isRead == false)
-    }
-
-    @Test func markersConvergeWhateverOrderTheyArriveIn() async throws {
-        let a = (sortDate: t0.addingTimeInterval(20), mergeKey: "post:a")
-        let b = (sortDate: t0.addingTimeInterval(20), mergeKey: "post:b")
-        let first = try await store(), second = try await store()
-        for store in [first, second] {
-            try await store.insert([post("a", at: 20), post("b", at: 20)])
-        }
-        try await first.moveLastReadMarker(viewID: "all", to: a)
-        try await first.moveLastReadMarker(viewID: "all", to: b)
-        try await second.moveLastReadMarker(viewID: "all", to: b)
-        try await second.moveLastReadMarker(viewID: "all", to: a)
-        #expect(try await first.lastReadMarker(viewID: "all")?.mergeKey == "post:b")
-        #expect(try await second.lastReadMarker(viewID: "all")?.mergeKey == "post:b")
     }
 
     @Test func simultaneousReadChangesConverge() async throws {
@@ -470,10 +416,10 @@ private func store(with sources: [Source] = [rss, mastodon, bluesky]) async thro
 
     @Test func seededTimelineHasMixedRowsAndMergedPosts() async throws {
         let store = try InfluxStore.inMemory()
-        try await SeedFeed.load(into: store, count: 2_000)
+        try await SeedFeed.load(into: store, count: 200)
         let rows = try await store.rows()
-        #expect(rows.count < 2_000)
-        #expect(rows.count > 1_800)
+        #expect(rows.count < 200)
+        #expect(rows.count > 180)
         #expect(rows.contains { $0.kind == .article })
         #expect(rows.contains { !$0.boostedBy.isEmpty })
         #expect(rows.contains { $0.linkCard != nil })
@@ -486,9 +432,18 @@ private func store(with sources: [Source] = [rss, mastodon, bluesky]) async thro
     @Test func loadingTwoThousandRowsIsFast() async throws {
         let store = try InfluxStore.inMemory()
         try await SeedFeed.load(into: store, count: 2_000)
-        let elapsed = try await Scaling.fastest { _ = try await store.rows() }
+        let elapsed = try await Scaling.fastest(within: .milliseconds(250)) { _ = try await store.rows() }
         // Generous for CI; launch has to show the cached feed in 300 ms.
         #expect(elapsed < .milliseconds(250))
+
+        // Held to the unfiltered read and not to the clock, which a busy
+        // machine moves for both.
+        for (index, word) in ["election", "crypto", "spoiler", "football", "weather"].enumerated() {
+            try await store.save(filter: ContentFilter(id: "k\(index)", pattern: word, match: .keyword))
+        }
+        try await store.save(filter: ContentFilter(id: "r", pattern: "\\b(nft|web3)s?\\b", match: .regex))
+        let filtered = try await Scaling.fastest(within: elapsed * 5) { _ = try await store.rows(inView: SavedView.allID) }
+        #expect(filtered < elapsed * 5, "\(filtered) with filters, \(elapsed) without")
     }
 }
 

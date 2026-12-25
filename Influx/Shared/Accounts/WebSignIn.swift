@@ -20,10 +20,8 @@ enum WebSignIn {
         /// The app's own scheme, which Mastodon's redirect uses.
         static let influx = Callback.customScheme("dev.bespokebits.influx")
 
-        /// The scheme of a sign-in's redirect address, so the sheet waits
-        /// for whatever scheme that sign-in's service sends the browser back
-        /// on. Sammy's redirect moves to the app's scheme only once its
-        /// server accepts the new one.
+        /// Wait for the browser to return on the scheme in this
+        /// service's redirect address.
         static func scheme(of redirect: String) -> Callback {
             .customScheme(URLComponents(string: redirect)?.scheme ?? "dev.bespokebits.influx")
         }

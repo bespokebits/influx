@@ -65,6 +65,8 @@ public struct SourceFetchState: Codable, Sendable, Hashable, FetchableRecord, Pe
     func recording(_ page: FetchedPage, direction: FetchDirection, at now: Date) -> SourceFetchState {
         var next = self
         switch direction {
+        case .newer where page.isBeforeFirstFetch:
+            break
         case .newer:
             next.newerCursor = page.newer
             if !hasFetchedItems {
@@ -75,7 +77,7 @@ public struct SourceFetchState: Codable, Sendable, Hashable, FetchableRecord, Pe
             next.olderCursor = page.older
             next.reachedOldest = page.older == nil
         }
-        next.hasFetchedItems = hasFetchedItems || !page.items.isEmpty
+        next.hasFetchedItems = hasFetchedItems || !(page.items.isEmpty || page.isBeforeFirstFetch)
         next.lastAttemptAt = now
         next.lastSuccessAt = now
         next.problem = nil

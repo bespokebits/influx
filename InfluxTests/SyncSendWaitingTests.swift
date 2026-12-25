@@ -23,3 +23,19 @@ import Testing
     #expect(await Sync.outboxEmptied(in: store, within: .seconds(10), poll: .milliseconds(20)))
     try await confirming.value
 }
+
+/// The Mac polls iCloud less while its window can't be seen. iOS never
+/// does: put away, its poll is what tries the reader's last place again.
+@MainActor
+@Test func onlyTheMacPollsLessOffScreen() throws {
+    let sync = Sync(store: try InfluxStore.inMemory(), containerID: "test")
+    #expect(sync.poll.onScreen)
+    sync.setOnScreen(false)
+    #if os(macOS)
+    #expect(!sync.poll.onScreen)
+    #else
+    #expect(sync.poll.onScreen)
+    #endif
+    sync.setOnScreen(true)
+    #expect(sync.poll.onScreen)
+}

@@ -1,7 +1,7 @@
 // Tests for scripts/app-capabilities.mjs. Run: node --test scripts/test_app_capabilities.mjs
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { BUNDLE_IDS, describe, enableBody, matching, run } from "./app-capabilities.mjs";
+import { BUNDLE_IDS, describe, enableBody, run } from "./app-capabilities.mjs";
 
 const bundle = (id, identifier, platform = "UNIVERSAL") => ({ id, attributes: { identifier, platform } });
 
@@ -33,12 +33,6 @@ function fakeAPI() {
   return { api, calls };
 }
 
-test("only the two app IDs count, not one whose identifier starts the same", () => {
-  const data = [bundle("A1", "dev.bespokebits.influx"), bundle("C3", "dev.bespokebits.influx.dev")];
-  assert.deepEqual(matching(data).map((b) => b.id), ["A1"]);
-  assert.deepEqual(BUNDLE_IDS, ["dev.bespokebits.influx", "dev.bespokebits.influx.preview"]);
-});
-
 test("each app ID says whether it has Sign in with Apple", () => {
   const rows = describe([bundle("A1", "dev.bespokebits.influx", "IOS")], { A1: ["ICLOUD", "APPLE_ID_AUTH"] });
   assert.deepEqual(rows, [
@@ -58,6 +52,7 @@ test("show only reads", async () => {
   const { api, calls } = fakeAPI();
   const lines = [];
   assert.equal(await run(["show"], api, (l) => lines.push(l)), 0);
+  assert.deepEqual(BUNDLE_IDS, ["dev.bespokebits.influx", "dev.bespokebits.influx.preview"]);
   assert.ok(calls.every((c) => c.method === "GET"));
   assert.ok(lines.includes("dev.bespokebits.influx (UNIVERSAL): Sign in with Apple off"));
   assert.ok(lines.includes("dev.bespokebits.influx.preview (UNIVERSAL): Sign in with Apple on"));
@@ -83,7 +78,7 @@ test("with --apply it enables Sign in with Apple only where it is missing", asyn
 
 test("a missing app ID is named, and anything else is a usage error", async () => {
   const lines = [];
-  const empty = async (path) => (path.startsWith("/v1/bundleIds?") ? { data: [] } : { data: [] });
+  const empty = async () => ({ data: [] });
   assert.equal(await run(["show"], empty, (l) => lines.push(l)), 0);
   assert.ok(lines.includes("dev.bespokebits.influx: no app ID with this identifier"));
   const { api, calls } = fakeAPI();

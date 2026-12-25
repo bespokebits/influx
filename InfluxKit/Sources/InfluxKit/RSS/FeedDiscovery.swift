@@ -81,8 +81,7 @@ enum FeedDiscovery {
             let name = body[nameStart..<index].lowercased()
             skipSpaces()
             guard index < body.endIndex, body[index] == "=" else {
-                if !name.isEmpty { result[name] = result[name] ?? "" }
-                if index == nameStart { index = body.index(after: index) }
+                result[name] = result[name] ?? ""
                 continue
             }
             index = body.index(after: index)

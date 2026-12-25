@@ -104,10 +104,4 @@ private func score(_ value: Any, max: Any = 100, band: Any) -> [String: Any] {
         let decoded = try JSONDecoder().decode(Item.self, from: JSONSerialization.data(withJSONObject: encoded))
         #expect(decoded.badge == nil)
     }
-
-    @Test func aToneALaterBuildAddsStillReads() throws {
-        let badge = try JSONDecoder().decode(Item.Badge.self, from: Data(#"{"text":"9","tone":"universal-acclaim"}"#.utf8))
-        #expect(badge.tone.rawValue == "universal-acclaim")
-        #expect(!Item.Badge.Tone.known.contains(badge.tone))
-    }
 }

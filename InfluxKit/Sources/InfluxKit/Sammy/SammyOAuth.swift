@@ -169,7 +169,7 @@ public struct SammyOAuth: Sendable, Hashable {
     public func authorizeURL(state: String, codeChallenge: String, scope: String = Self.scope) -> URL {
         var components = URLComponents(url: server.authorizationEndpoint, resolvingAgainstBaseURL: false)!
         let existing = components.percentEncodedQuery.map { $0 + "&" } ?? ""
-        components.percentEncodedQuery = existing + MastodonOAuth.formEncoded([
+        components.percentEncodedQuery = existing + URLRequest.formEncoded([
             ("response_type", "code"),
             ("client_id", Self.clientID),
             ("redirect_uri", redirectURI),
@@ -333,11 +333,8 @@ public struct SammyOAuth: Sendable, Hashable {
     }
 
     private static func formRequest(_ url: URL, _ fields: [(String, String)]) -> URLRequest {
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
-        request.httpMethod = "POST"
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.httpBody = Data(MastodonOAuth.formEncoded(fields).utf8)
+        var request = URLRequest.form(url, fields)
+        request.cachePolicy = .reloadIgnoringLocalCacheData
         return request
     }
 }

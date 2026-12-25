@@ -31,6 +31,8 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     /// The spine beside the timeline while the pane shows beside it, with
     /// its bar over the edge of the open row.
     let spine = SpineView()
+    /// Fades the posts into the window's toolbar above them.
+    let topEdge = TimelineTopEdge()
     /// A wash over the open row, in the collection view's own coordinates
     /// so it scrolls with the row, never drawn into the row's bitmap.
     let openWash = OpenRowWash()
@@ -74,6 +76,7 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
         container.addSubview(scrollView)
         spine.isHidden = true
         container.addSubview(spine)
+        container.addSubview(topEdge)
         openWash.isHidden = true
         collectionView.addSubview(openWash)
 
@@ -232,6 +235,7 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
         let bounds = view.bounds
         if scrollView.frame != bounds { scrollView.frame = bounds }
         spine.frame = CGRect(x: bounds.maxX - 3, y: 0, width: 3, height: bounds.height)
+        topEdge.frame = CGRect(x: 0, y: bounds.maxY - TimelineTopEdge.height, width: bounds.width, height: TimelineTopEdge.height)
     }
 
     /// Puts the wash over the open row and the spine's bar level with it.
@@ -396,7 +400,7 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
 
     private func show(_ item: TimelineItem, row index: Int) {
         let actions = timeline.accessibilityActionsSource(forRow: index)
-        item.show(timeline.image(forRow: index), label: timeline.accessibilityLabel(forRow: index), actions: { [weak self] in
+        item.show(timeline.image(forRow: index), label: timeline.accessibilityLabelSource(forRow: index), actions: { [weak self] in
             actions().map { action in
                 NSAccessibilityCustomAction(name: action.name) {
                     self?.perform(action.hit)
@@ -470,8 +474,8 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
             }
         case .video(let media):
             VideoPlayback.play(media, from: nil)
-        case .image(let media):
-            presentSheet(ImageViewer(media: media) { [weak self] in self?.closeSheet() })
+        case .image(let pictures):
+            presentSheet(ImageViewer(pictures) { [weak self] in self?.closeSheet() })
         case .link(let url):
             NSWorkspace.shared.open(url)
         case .article(let row, let url):

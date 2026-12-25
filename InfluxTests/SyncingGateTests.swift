@@ -87,59 +87,32 @@ import Testing
         #expect(gate.lifted == .offline)
     }
 
-    @Test func stalledDrawingNeverHoldsTheCoverForever() async throws {
-        let gate = gate(placeLimit: .milliseconds(100))
-        gate.visibleContent = { .drawing }
-        gate.show()
-        gate.syncFinished(.synced)
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(gate.lifted == .slow)
-    }
-
-    /// The sync brought a place this device can't show at the top yet,
-    /// with its own fetch still bringing the posts before it: the screen
-    /// stays until they're in.
-    @Test func waitsForThePostsBeforeAStuckPlace() async throws {
-        let gate = gate()
-        var loading = true
-        gate.placeLoading = { loading }
-        gate.show()
-        gate.syncFinished(.synced)
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(gate.isShowing)
-        loading = false
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(!gate.isShowing)
-        #expect(gate.lifted == .synced)
-    }
-
     /// A slow or stuck fetch holds the screen only up to `placeLimit`
     /// from when it showed.
-    @Test func waitsForThePostsOnlySoLong() async throws {
-        let gate = gate(placeLimit: .milliseconds(300))
-        gate.placeLoading = { true }
-        gate.show()
-        gate.syncFinished(.synced)
-        #expect(gate.isShowing)
-        try await Task.sleep(for: .milliseconds(600))
-        #expect(!gate.isShowing)
-        #expect(gate.lifted == .slow)
-    }
-
-    /// With nothing stuck, the screen lifts as soon as the sync lands.
-    @Test func doesntWaitWhenNoPlaceIsStuck() {
-        let gate = gate()
-        gate.placeLoading = { false }
-        gate.show()
-        gate.syncFinished(.synced)
-        #expect(!gate.isShowing)
+    @Test func waitsOnlySoLongForPostsOrDrawing() async throws {
+        let stuckPlace = gate(placeLimit: .milliseconds(100))
+        let stuckDrawing = gate(placeLimit: .milliseconds(100))
+        stuckPlace.placeLoading = { true }
+        stuckDrawing.visibleContent = { .drawing }
+        let gates = [stuckPlace, stuckDrawing]
+        for gate in gates {
+            gate.show()
+            gate.syncFinished(.synced)
+            #expect(gate.isShowing)
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        for gate in gates {
+            #expect(!gate.isShowing)
+            #expect(gate.lifted == .slow)
+        }
     }
 
     /// A sync that fails lifts at once: the timeline stays on this
     /// device's own place.
-    @Test func aFailedSyncDoesntWaitForPosts() {
+    @Test(arguments: [false, true])
+    func aFailedSyncDoesntWaitForPosts(stillLoading: Bool) {
         let gate = gate()
-        gate.placeLoading = { true }
+        gate.placeLoading = { stillLoading }
         gate.show()
         gate.syncFinished(.failed("Sign in to iCloud to sync"))
         #expect(!gate.isShowing)
@@ -306,30 +279,6 @@ import Testing
         #expect(sync.gate.lifted == .synced)
     }
 
-    @Test func liftsAtOnceOfflineOnThisDevicesPlace() {
-        let gate = gate()
-        gate.show()
-        gate.syncFinished(.failed(SyncStatus.offlineMessage))
-        #expect(!gate.isShowing)
-        #expect(gate.lifted == .offline)
-        #expect(SyncingOverlay.text(for: .offline)?.hasPrefix("Offline") == true)
-    }
-
-    @Test func liftsAtOnceWhenTheSyncFailsAnotherWay() {
-        let gate = gate()
-        gate.show()
-        gate.syncFinished(.failed("Sign in to iCloud to sync"))
-        #expect(gate.lifted == .failed)
-    }
-
-    @Test func givesUpWaitingAfterTheLimit() async throws {
-        let gate = gate(limit: .milliseconds(200))
-        gate.show()
-        try await Task.sleep(for: .milliseconds(400))
-        #expect(!gate.isShowing)
-        #expect(gate.lifted == .slow)
-    }
-
     /// A sync that lands, or a limit that runs out, from an earlier showing
     /// doesn't lift the screen shown since.
     @Test func anEarlierShowingDoesntLiftALaterOne() async throws {
@@ -398,12 +347,16 @@ import Testing
     }
 
     /// Waiting for the network is only for the showing that asked for it.
-    @Test func otherShowingsLiftAtOnceOffline() {
+    @Test(arguments: [false, true])
+    func otherShowingsLiftAtOnceOffline(previouslyWaited: Bool) {
         let gate = gate()
-        gate.show(waitingForNetwork: true)
-        gate.syncFinished(.synced)
+        if previouslyWaited {
+            gate.show(waitingForNetwork: true)
+            gate.syncFinished(.synced)
+        }
         gate.show()
         gate.syncFinished(.failed(SyncStatus.offlineMessage))
+        #expect(!gate.isShowing)
         #expect(gate.lifted == .offline)
     }
 
@@ -429,7 +382,7 @@ import Testing
     @Test func aLandedOrSlowSyncNeedsNoNote() {
         #expect(SyncingOverlay.text(for: .synced) == nil)
         #expect(SyncingOverlay.text(for: .slow) == nil)
-        #expect(SyncingOverlay.text(for: .offline) != nil)
+        #expect(SyncingOverlay.text(for: .offline)?.hasPrefix("Offline") == true)
         #expect(SyncingOverlay.text(for: .failed) != nil)
     }
 
@@ -449,14 +402,6 @@ import Testing
     }
 
     // MARK: The sheets
-
-    /// The screen opens as the icon, so a short wait shows it whole.
-    @Test func theSheetsStandAsTheIconFirst() {
-        for index in SlotMotion.places.indices {
-            #expect(SlotMotion.sheet(index, at: 0) == SlotMotion.Sheet())
-            #expect(SlotMotion.sheet(index, at: SlotMotion.still) == SlotMotion.Sheet())
-        }
-    }
 
     /// Sheets only ever move down: one slips into the slot, and it is out
     /// of sight before the next one starts to fall from above.

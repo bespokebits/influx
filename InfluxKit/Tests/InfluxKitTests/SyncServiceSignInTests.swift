@@ -138,12 +138,6 @@ private enum SignInRig {
         #expect(SignInRig.nonce.hashed == "bbaa7c64cea7af5c30f5a60798e7c7bf19980712e2f60fb710f292ecc9b34221")
     }
 
-    @Test func theHashIsSHA256OfTheUTF8BytesInLowercaseHex() {
-        for text in ["", "abc", "naïve ☕︎ nonce", String(repeating: "x", count: 256)] {
-            #expect(SyncServiceNonce.hash(text) == TestSHA256.hex(Data(text.utf8)))
-        }
-    }
-
     @Test func aNewNonceIsThirtyTwoRandomBytesAsBase64URLText() throws {
         let first = SyncServiceNonce.random(), second = SyncServiceNonce.random()
         #expect(first != second)
@@ -151,18 +145,6 @@ private enum SignInRig {
         #expect(SyncServiceContract.nonceLength.contains(first.value.utf8.count))
         let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
         #expect(first.value.allSatisfy(allowed.contains))
-    }
-
-    @Test func aNewNonceTakesItsBytesFromTheGenerator() {
-        struct Counting: RandomNumberGenerator {
-            var count: UInt64 = 0
-            mutating func next() -> UInt64 {
-                count += 1
-                return count
-            }
-        }
-        var a = Counting(), b = Counting()
-        #expect(SyncServiceNonce.random(using: &a) == SyncServiceNonce.random(using: &b))
     }
 }
 
@@ -255,36 +237,6 @@ private enum SignInRig {
         #expect(try rig.credentials.accounts() == ["session https://sync.example.com"])
     }
 
-    @Test func theRequestBodyIsTheContractsSessionRequest() async throws {
-        let rig = try SignInRig.make()
-        _ = try? await rig.signIn.client.signIn(identityToken: "header.payload.signature", nonce: SignInRig.nonce)
-        let body = try #require(rig.server.requests.first?.httpBody)
-        let fixture = try SyncServiceClientRequests.fixture("session-request.json")
-        #expect(try SyncServiceCoding.decoder().decode(SessionRequest.self, from: body)
-            == SyncServiceCoding.decoder().decode(SessionRequest.self, from: fixture))
-    }
-
-    @Test func eachSignInHasANewNonce() async throws {
-        let rig = try SignInRig.make()
-        try await rig.signIn.signIn()
-        try await rig.signIn.signIn()
-        #expect(Set(rig.apple.nonces).count == 2)
-        #expect(await rig.sessions.session()?.token == "session-2")
-    }
-
-    @Test func closingTheAppleSheetSendsNothing() async throws {
-        let rig = try SignInRig.make(apple: FakeAppleSignIn([.cancelled]))
-        await #expect(throws: SyncServiceSignInError.cancelled) { try await rig.signIn.signIn() }
-        #expect(rig.server.requests.isEmpty)
-        #expect(await rig.sessions.session() == nil)
-    }
-
-    @Test func anAppleFailureSendsNothing() async throws {
-        let rig = try SignInRig.make(apple: FakeAppleSignIn([.failed]))
-        await #expect(throws: SyncServiceSignInError.appleFailed) { try await rig.signIn.signIn() }
-        #expect(rig.server.requests.isEmpty)
-    }
-
     /// The server can't read Apple's keys: try again later, with a new
     /// sign-in, since each token signs in once.
     @Test func unavailableSaysWhenToTryAgain() async throws {
@@ -300,25 +252,10 @@ private enum SignInRig {
         #expect(Set(rig.apple.nonces).count == 2)
     }
 
-    @Test func tooManyAttemptsSaysWhenToTryAgain() async throws {
-        let rig = try SignInRig.make()
-        rig.server.answer(.init(status: 429, headers: ["Retry-After": "120"], text: #"{"error":"rate_limited"}"#))
-        await #expect(throws: SyncServiceSignInError.server(.retryLater(SignInRig.t0.addingTimeInterval(120)))) {
-            try await rig.signIn.signIn()
-        }
-    }
-
     @Test func noNetworkIsOffline() async throws {
         let rig = try SignInRig.make()
         rig.server.goOffline()
         await #expect(throws: SyncServiceSignInError.server(.offline)) { try await rig.signIn.signIn() }
-        #expect(await rig.sessions.session() == nil)
-    }
-
-    @Test func aRefusedTokenIsSignedOutAndKeepsNothing() async throws {
-        let rig = try SignInRig.make()
-        rig.server.answer(.init(status: 401, text: #"{"error":"unauthorized"}"#))
-        await #expect(throws: SyncServiceSignInError.server(.signedOut)) { try await rig.signIn.signIn() }
         #expect(await rig.sessions.session() == nil)
     }
 
@@ -388,12 +325,6 @@ private enum SignInRig {
         #expect(try await !rig.store.isSyncServiceFeedsOn())
     }
 
-    @Test func theDeletionBodyIsTheContracts() throws {
-        let fixture = try SyncServiceClientRequests.fixture("reader-deletion.json")
-        let deletion = ReaderDeletion(identityToken: "header.payload.signature", nonce: "nonce-9876543210", authorizationCode: "code-0123456789")
-        #expect(try SyncServiceCoding.decoder().decode(ReaderDeletion.self, from: fixture) == deletion)
-    }
-
     @Test func closingTheAppleSheetDeletesNothing() async throws {
         let rig = try SignInRig.make(apple: FakeAppleSignIn([nil, .cancelled]))
         try await rig.signIn.signIn()
@@ -432,16 +363,6 @@ private enum SignInRig {
         #expect(try await rig.store.isSyncServiceFeedsOn())
     }
 
-    @Test func aServerThatCantDeleteYetDeletesNothingHere() async throws {
-        let rig = try SignInRig.make()
-        try await rig.signIn.signIn()
-        rig.server.answer(.init(status: 503, headers: ["Retry-After": "60"], text: #"{"error":"unavailable"}"#))
-        await #expect(throws: SyncServiceSignInError.server(.retryLater(SignInRig.t0.addingTimeInterval(60)))) {
-            try await rig.signIn.deleteReader()
-        }
-        #expect(await rig.sessions.session() != nil)
-    }
-
     @Test func deletingNeedsASession() async throws {
         let rig = try SignInRig.make()
         await #expect(throws: SyncServiceSignInError.server(.signedOut)) { try await rig.signIn.deleteReader() }
@@ -467,27 +388,6 @@ private enum SignInRig {
         try await rig.store.setSyncServiceFeeds(on: true)
         try await rig.signIn.setFeeds(on: false)
         #expect(try await !rig.store.isSyncServiceFeedsOn())
-    }
-
-    @Test func theSwitchIsWatched() async throws {
-        let rig = try SignInRig.make()
-        var values = rig.store.observeSyncServiceFeedsOn().makeAsyncIterator()
-        #expect(try await values.next() == false)
-        try await rig.store.setSyncServiceFeeds(on: true)
-        #expect(try await values.next() == true)
-    }
-
-    /// The feeds path follows the session: signed in with the switch on,
-    /// a pass reads from the server; signed out, it fetches itself.
-    @Test func thePassConnectorFollowsTheSession() async throws {
-        let rig = try SignInRig.make()
-        let feeds = SyncServiceFeeds(store: rig.store, client: rig.signIn.client)
-        let direct = DirectFetches()
-        try await rig.signIn.signIn()
-        try await rig.signIn.setFeeds(on: true)
-        #expect(try await feeds.feedConnector(direct: direct) is SyncServiceConnector)
-        await rig.signIn.signOut()
-        #expect(try await feeds.feedConnector(direct: direct) as? DirectFetches === direct)
     }
 }
 

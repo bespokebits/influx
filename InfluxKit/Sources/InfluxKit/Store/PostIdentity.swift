@@ -69,20 +69,28 @@ enum PostIdentity {
 
         // The new copies that can join: rich posts by their identities,
         // native posts by their legacy identity. A copy already filed
-        // under another's key (a bridged copy) keeps it.
+        // under another's key (a bridged copy) keeps it, and brings the
+        // other copies of its post in this batch to that row.
         var nodes: [Node] = []
-        for index in items.indices where !(isStored.indices.contains(index) && isStored[index]) && items[index].postKey == nil {
+        for index in items.indices where !(isStored.indices.contains(index) && isStored[index]) {
             let item = items[index]
             guard let kind = kinds[item.sourceID] else { continue }
+            if item.postKey != nil {
+                if let own = nativeIdentity(kind: item.kind, mergeKey: item.mergeKey, postKey: item.postKey, sourceKind: kind),
+                   let legacy = LegacyPostIdentity.alias(of: own) {
+                    nodes.append(Node(index: index, own: own, legacy: legacy, isFiled: true))
+                }
+                continue
+            }
             if let key = richKey(kind: item.kind, mergeKey: item.mergeKey, postKey: nil, sourceKind: kind),
                let authority = SammyPostKey.authority(ofKey: key) {
-                nodes.append(Node(index: index, own: key, sourceKind: kind, authority: authority))
+                nodes.append(Node(index: index, own: key, authority: authority))
             } else if let own = nativeIdentity(kind: item.kind, mergeKey: item.mergeKey, postKey: nil, sourceKind: kind),
                       let legacy = LegacyPostIdentity.alias(of: own) {
-                nodes.append(Node(index: index, own: own, sourceKind: kind, legacy: legacy))
+                nodes.append(Node(index: index, own: own, legacy: legacy))
             }
         }
-        guard !nodes.isEmpty else { return items }
+        guard nodes.contains(where: { !$0.isFiled }) else { return items }
 
         // A rich post's set: the one stored for its key, else the one sent.
         let richKeys = Array(Set(nodes.filter(\.isRich).map(\.own)))
@@ -97,6 +105,19 @@ enum PostIdentity {
         // an article can hold the same key (`separatingKinds`).
         var ownRows: [Int: [Stored]] = [:]
         var identityRows: [Int: [Stored]] = [:]
+        // The row of a copy filed already is the one it was filed under,
+        // and only that one.
+        let filed = Dictionary(grouping: nodes.indices.filter { nodes[$0].isFiled }, by: { Exact(items[nodes[$0].index].mergeKey) })
+        if !filed.isEmpty {
+            let filedKeys = filed.values.map { items[nodes[$0[0]].index].mergeKey }
+            for row in try Row.fetchAll(db, SQLRequest<Row>(literal: """
+                SELECT MIN(id) AS id, mergeKey FROM item
+                WHERE kind = \(Item.Kind.post.rawValue) AND mergeKey IN \(filedKeys) GROUP BY mergeKey
+                """)) {
+                let stored = Stored(id: row["id"], mergeKey: row["mergeKey"])
+                for n in filed[Exact(stored.mergeKey)] ?? [] { ownRows[n] = [stored] }
+            }
+        }
         // Keys compare as bytes, as SQLite compares them: two IDs that are
         // the same text to Swift but differ in their bytes are two posts.
         let byOwn = Dictionary(grouping: nodes.indices, by: { Exact(nodes[$0].own) })
@@ -107,7 +128,7 @@ enum PostIdentity {
             WHERE item.kind = \(Item.Kind.post.rawValue) AND (item.mergeKey IN \(owns) OR item.postKey IN \(owns))
             """)) {
             let stored = Stored(id: row["id"], mergeKey: row["mergeKey"])
-            for n in byOwn[Exact(stored.mergeKey)] ?? [] {
+            for n in byOwn[Exact(stored.mergeKey)] ?? [] where !nodes[n].isFiled {
                 ownRows[n, default: []].append(stored)
             }
             // A copy of the post filed under another row: a rich post's
@@ -120,7 +141,7 @@ enum PostIdentity {
             guard let postKey = row["postKey"] as String?, Exact(postKey) != Exact(stored.mergeKey),
                   let sourceKind = Source.Kind(rawValue: row["sourceKind"]) else { continue }
             let isNative = nativeIdentity(kind: .post, mergeKey: stored.mergeKey, postKey: postKey, sourceKind: sourceKind) != nil
-            for n in byOwn[Exact(postKey)] ?? [] where nodes[n].isRich ? sourceKind == .sammyFeed : isNative {
+            for n in byOwn[Exact(postKey)] ?? [] where !nodes[n].isFiled && (nodes[n].isRich ? sourceKind == .sammyFeed : isNative) {
                 ownRows[n, default: []].append(stored)
             }
         }
@@ -222,8 +243,8 @@ enum PostIdentity {
                       let own = nativeIdentity(kind: kind, mergeKey: mergeKey, postKey: row["postKey"], sourceKind: sourceKind) else { continue }
                 hold(own, in: mergeKey)
             }
-            // New copies that aren't nodes: a bridged copy, filed already.
-            let isNode = Set(nodes.map(\.index))
+            // New copies that aren't placed below: a bridged copy, filed already.
+            let isNode = Set(nodes.filter { !$0.isFiled }.map(\.index))
             for index in items.indices where !isNode.contains(index) && !(isStored.indices.contains(index) && isStored[index]) {
                 guard let kind = kinds[items[index].sourceID],
                       let own = nativeIdentity(kind: items[index].kind, mergeKey: items[index].mergeKey, postKey: items[index].postKey, sourceKind: kind)
@@ -234,7 +255,7 @@ enum PostIdentity {
 
         var result = items
         for plan in plans {
-            for n in plan.members {
+            for n in plan.members where !nodes[n].isFiled {
                 var key = ownRows[n]?.min { $0.id < $1.id }?.mergeKey ?? plan.key
                 let own = nodes[n].own
                 if joinsByIdentity(n, key), let others = held[Exact(key)]?[idService(own)], !others.isEmpty, !others.contains(Exact(own)) {
@@ -322,12 +343,14 @@ enum PostIdentity {
         var index: Int
         /// The copy's own key: a rich post's key, or a native post's ID.
         var own: String
-        var sourceKind: Source.Kind
         /// For a rich post, the server its key names, and its set.
         var authority: String?
         var identities: Set<String> = []
         /// For a native post, its legacy identity.
         var legacy: String?
+        /// Whether the copy is filed under another's key already, which it
+        /// keeps.
+        var isFiled = false
 
         var isRich: Bool { authority != nil }
     }

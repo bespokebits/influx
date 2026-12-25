@@ -159,11 +159,36 @@ private func keysHolding(_ keyID: String) throws -> InMemoryCredentialStore {
 }
 
 private func service(
-    _ http: any HTTPClient, _ attest: FakeAppAttest, keys: InMemoryCredentialStore = InMemoryCredentialStore(), platform: CallerAttestation.Platform = .ios,
+    _ http: any HTTPClient, _ attest: FakeAppAttest, keys: any CredentialStore = InMemoryCredentialStore(), platform: CallerAttestation.Platform = .ios,
     now: @escaping @Sendable () -> Date = { Date() }
 ) -> ClientAssertionService {
     let attestation = CallerAttestation(service: attest, keys: keys, http: http, crypto: .fake(), platform: platform, appID: appID, now: now)
     return ClientAssertionService(url: signer, http: http, attestation: attestation)
+}
+
+/// A keychain that can't be read for a while, as before a device's first
+/// unlock.
+private final class LockedKeys: CredentialStore, @unchecked Sendable {
+    struct Locked: Error {}
+    let keys: InMemoryCredentialStore
+    private let lock = NSLock()
+    private var _unreadable: Set<String>
+
+    init(_ keys: InMemoryCredentialStore, unreadable: Set<String>) {
+        self.keys = keys
+        _unreadable = unreadable
+    }
+
+    func unlock() { lock.withLock { _unreadable = [] } }
+
+    func data(for account: String) throws -> Data? {
+        if lock.withLock({ _unreadable.contains(account) }) { throw Locked() }
+        return try keys.data(for: account)
+    }
+
+    func setData(_ data: Data, for account: String) throws { try keys.setData(data, for: account) }
+    func deleteData(for account: String) throws { try keys.deleteData(for: account) }
+    func accounts() throws -> [String] { try keys.accounts() }
 }
 
 /// `OAuthCrypto.fake()`'s SHA-256.
@@ -450,6 +475,41 @@ private func expectedHash(_ data: Data) -> Data {
 
     /// One failure is never enough to replace a key: a key that fails once
     /// and then signs again is kept.
+    /// A key that can't be read may well be there: none is made in its place,
+    /// and it signs once the keychain can be read.
+    @Test func aKeyThatCannotBeReadIsNotReplaced() async throws {
+        let worker = FakeWorker()
+        let attest = FakeAppAttest()
+        let keys = LockedKeys(try keysHolding("key-kept"), unreadable: [CallerAttestation.keyAccount])
+        let signing = service(worker.http, attest, keys: keys)
+        _ = try await signing.assertion(for: "https://auth.example.com", keyID: nil)
+        _ = try await signing.assertion(for: "https://auth.example.com", keyID: nil)
+        #expect(attest.keysMade == 0)
+        #expect(paths(worker.http) == ["assertion", "assertion"])
+        #expect(reasons(worker.http) == ["register-paused", "register-paused"])
+
+        keys.unlock()
+        _ = try await signing.assertion(for: "https://auth.example.com", keyID: nil)
+        #expect(attest.keysMade == 0)
+        #expect(attest.calls.map(\.keyID) == ["key-kept"])
+        #expect(try storedKey(keys.keys) == "key-kept")
+    }
+
+    /// Nor does a key that fails to sign give way to a new one while the
+    /// date of the last replacement can't be read.
+    @Test func aReplacementWaitsUntilTheLastOnesDateCanBeRead() async throws {
+        let worker = FakeWorker()
+        let attest = FakeAppAttest()
+        attest.failSigning("key-kept", code: 3)
+        let keys = LockedKeys(try keysHolding("key-kept"), unreadable: [CallerAttestation.replacedAccount])
+        let signing = service(worker.http, attest, keys: keys)
+        for _ in 0..<3 { _ = try await signing.assertion(for: "https://auth.example.com", keyID: nil) }
+        #expect(attest.keysMade == 0)
+        keys.unlock()
+        _ = try await signing.assertion(for: "https://auth.example.com", keyID: nil)
+        #expect(attest.keysMade == 1)
+    }
+
     @Test func aKeyThatFailsOnceIsKept() async throws {
         let worker = FakeWorker()
         let attest = FakeAppAttest()

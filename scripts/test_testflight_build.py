@@ -230,6 +230,18 @@ class TestFlightBuildTest(unittest.TestCase):
                 self.assertEqual(result.returncode, 2)
                 self.assertEqual(result.stdout, "")
 
+    def test_influx_can_be_built_without_premium(self) -> None:
+        self.devices.write_text('INFLUX_SYNC_SERVER="https://sync.example.com"\nINFLUX_RELEASE_SYNC_PRODUCT="com.example.app.monthly"\n'
+                                'INFLUX_SYNC_TERMS="https://example.com/terms"\nINFLUX_SYNC_PRIVACY="https://example.com/privacy"\n')
+        printed = " ".join(word for line in self.commands("influx-testflight.sh", INFLUX_PREMIUM="off") for word in line)
+        self.assertNotIn("INFLUX_SYNC_", printed)
+        # Influx Preview has the switch in Settings, and a typo builds nothing.
+        for script, value in (("preview-testflight.sh", "off"), ("influx-testflight.sh", "of")):
+            with self.subTest(script=script, value=value):
+                result = self.run_script(script, "--print", INFLUX_PREMIUM=value)
+                self.assertEqual(result.returncode, 2)
+                self.assertEqual(result.stdout, "")
+
     def test_each_app_sells_only_the_product_named_for_it(self) -> None:
         shared = ('INFLUX_SYNC_SERVER="https://sync.example.com"\nINFLUX_SYNC_TERMS="https://example.com/terms"\n'
                   'INFLUX_SYNC_PRIVACY="https://example.com/legal/privacy"\n')

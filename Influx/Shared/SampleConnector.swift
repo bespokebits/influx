@@ -7,6 +7,8 @@ import InfluxKit
 struct SampleConnector: Connector {
     /// Refuse every action as a signed-out account's would.
     var refuses = false
+    /// The made-up library the run shows, if it isn't the seeded one.
+    var folder: SampleFolder?
 
     func handles(_ source: Source) -> Bool { true }
 
@@ -28,6 +30,7 @@ struct SampleConnector: Connector {
     /// posts missing at both edges, a quote and a quote of a post that is
     /// unavailable.
     func thread(of reference: ItemReference) async throws -> PostThread {
+        if let thread = folder?.thread(of: reference) { return thread }
         try await Task.sleep(for: .milliseconds(300))
         func post(_ id: String, _ author: String, _ body: String) -> Item {
             Item(sourceID: reference.sourceID, remoteID: id, kind: .post, mergeKey: "sample:\(id)",
@@ -38,6 +41,7 @@ struct SampleConnector: Connector {
         var focus = post(id, "Ana Ruiz", "The post you opened.")
         focus.viewer = reference.viewer ?? Item.Viewer()
         focus.url = "https://example.com/sample/\(id)"
+        focus.media = SeedFeed.items().first { $0.remoteID == id }?.media ?? []
         var parent = post("\(id)-parent", "Sam Okafor", "What started the conversation.")
         parent.quote = Item.Quote(mergeKey: "sample:quoted", url: "https://example.org/@trust/2001", authorName: "Riverside Trust",
                                   authorHandle: "@trust@example.org", body: "The boardwalk works finish this week.")

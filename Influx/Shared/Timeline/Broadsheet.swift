@@ -30,7 +30,6 @@ enum Broadsheet {
     /// A liked heart and a boost the reader made.
     static let liked = dynamic(light: (0.784, 0.208, 0.247), dark: (0.941, 0.392, 0.416))
     static let boosted = dynamic(light: (0.180, 0.522, 0.337), dark: (0.384, 0.749, 0.537))
-    /// Something went wrong, as the sync button's "!".
     /// A score badge's colour for each tone (green, amber, red, as the
     /// glyph in the text); ink2 for a tone this build doesn't know.
     static let favorable = dynamic(light: (0.196, 0.557, 0.243), dark: (0.400, 0.765, 0.420))
@@ -46,6 +45,7 @@ enum Broadsheet {
         }
     }
 
+    /// Something went wrong, as the sync button's "!".
     static let alarm = dynamic(light: (0.702, 0.149, 0.118), dark: (0.941, 0.439, 0.404))
     /// A late row's received time and its arrow (#261): warm, 4.5:1 or more on paper in both themes.
     static let late = dynamic(light: (0.584, 0.353, 0.0), dark: (0.886, 0.651, 0.294))

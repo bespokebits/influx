@@ -182,7 +182,6 @@ public struct SyncSubscriptionStatus: Sendable, Hashable {
         case answered(SyncSubscription)
     }
 
-    /// The App Store's product.
     public enum Product: Sendable, Hashable {
         case unknown
         case loaded(SubscriptionProduct)
@@ -803,7 +802,6 @@ public struct SubscriptionPanel: Sendable, Hashable {
         }
     }
 
-    /// A button's title.
     public static func title(_ action: Action) -> String {
         switch action {
         case .startTrial: "Start Free Trial"

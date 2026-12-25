@@ -16,7 +16,6 @@ final class HitchMonitor: NSObject {
     var layoutMilliseconds = 0.0
     /// Rows shown blank because prefetch hadn't reached them.
     var misses = 0
-    var note = ""
 
     private var link: CADisplayLink?
     private var lastTimestamp: CFTimeInterval = 0
@@ -62,8 +61,8 @@ final class HitchMonitor: NSObject {
 
     /// Keeps the next frames out of the scroll figures, for work that isn't
     /// scrolling (a relayout, an append). Its worst frame is shown separately.
-    func exclude(for seconds: CFTimeInterval = 0.5) {
-        excludeUntil = max(excludeUntil, CACurrentMediaTime() + seconds)
+    func exclude() {
+        excludeUntil = max(excludeUntil, CACurrentMediaTime() + 0.5)
     }
 
     func reset() {
@@ -89,7 +88,6 @@ final class HitchMonitor: NSObject {
         var text = String(format: "%.0f Hz · %ld rows · layout %.0f ms · misses %ld\nhitch %.1f ms/s · worst %.0f ms · scrolled %.0f s",
                           frameRate, rows, layoutMilliseconds, misses, tally.ratio, tally.worstFrame * 1000, tally.scrollSeconds)
         if tally.worstExcluded > 0 { text += String(format: "\nresize/append worst %.0f ms (not counted)", tally.worstExcluded * 1000) }
-        if !note.isEmpty { text += "\n" + note }
         onUpdate(text)
     }
 }

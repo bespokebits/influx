@@ -20,6 +20,10 @@ public actor ArticleLibrary {
 
     /// How long a background fill leaves a page that got no answer.
     static let unansweredHold: TimeInterval = 15 * 60
+    /// How long after an article arrives a background fill goes on asking
+    /// for a page that gave no article, once a day. A page behind a paywall
+    /// or drawn by scripts gives none on any later day either.
+    static let retryWindow: TimeInterval = 3 * 86_400
     /// Pages in a row that get no answer before a fill stops: the
     /// device is most likely offline, and the next fill starts again.
     static let unansweredInARow = 3
@@ -81,7 +85,8 @@ public actor ArticleLibrary {
     }
 
     /// One background fetch at a time. A page that was answered but
-    /// couldn't be read is retried at the next day's refresh; one that got
+    /// couldn't be read is retried at the next day's refresh, for the first
+    /// days after its article arrived (`retryWindow`); one that got
     /// no answer, at a fill after `unansweredHold`. Either is retried at
     /// once by opening it in the Reader.
     public func fill() async {
@@ -144,9 +149,10 @@ extension InfluxStore {
             try String.fetchAll(db, sql: """
                 SELECT item.url FROM item LEFT JOIN readerArticle r ON r.url = item.url
                 WHERE item.kind = ? AND item.url IS NOT NULL AND r.body IS NULL
-                    AND (r.fetchedAt IS NULL OR r.fetchedAt < ?)
+                    AND (r.fetchedAt IS NULL OR (r.fetchedAt < ? AND item.fetchedAt > ?))
                 GROUP BY item.url ORDER BY MAX(item.fetchedAt) DESC
-                """, arguments: [Item.Kind.article.rawValue, now.addingTimeInterval(-86400)])
+                """, arguments: [Item.Kind.article.rawValue, now.addingTimeInterval(-86400),
+                                 now.addingTimeInterval(-ArticleLibrary.retryWindow)])
         }
     }
 }

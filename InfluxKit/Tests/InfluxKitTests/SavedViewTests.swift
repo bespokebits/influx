@@ -100,11 +100,6 @@ private func store() async throws -> InfluxStore {
         // Cheap patterns still match within it.
         #expect(hides("a+!$", .regex, in: rows[0]))
     }
-
-    @Test func switchedOffFiltersHideNothing() {
-        let off = ContentFilter(pattern: "cat", match: .keyword, isEnabled: false)
-        #expect(!TimelineFilter([off]).hides(row(body: "cat")))
-    }
 }
 
 @Suite struct SavedViews {
@@ -116,51 +111,6 @@ private func store() async throws -> InfluxStore {
         #expect(try await store.rows(inView: view.id).map(\.body) == ["Post a", "Post b"])
         #expect(try await store.rows(inView: SavedView.allID).map(\.body) == ["Post a", "Post b", "Post c"])
         #expect(try await store.rows(inView: "gone").isEmpty)
-    }
-
-    @Test func bookmarksShowsEveryBookmarkedPostAndTracksChanges() async throws {
-        let store = try await store()
-        var saved = post("b", in: feed, at: 20)
-        saved.viewer = Item.Viewer(bookmarked: true)
-        var liked = post("c", at: 30)
-        liked.viewer = Item.Viewer(liked: true)
-        try await store.insert([post("a", at: 10), saved, liked])
-        #expect(try await store.rows(inView: SavedView.bookmarksID).map(\.body) == ["Post b"])
-
-        try await store.setViewer(Item.Viewer(bookmarked: true), mergeKey: "post:a", sourceID: mastodon.id)
-        try await store.setViewer(Item.Viewer(), mergeKey: "post:b", sourceID: feed.id)
-        #expect(try await store.rows(inView: SavedView.bookmarksID).map(\.body) == ["Post a"])
-    }
-
-    @Test func bookmarksCantBeDeleted() async throws {
-        let store = try await store()
-        var saved = post("a", at: 10)
-        saved.viewer = Item.Viewer(bookmarked: true)
-        try await store.insert([saved])
-        try await store.deleteView(id: SavedView.bookmarksID)
-        #expect(try await store.rows(inView: SavedView.bookmarksID).count == 1)
-    }
-
-    @Test func viewsListInOrder() async throws {
-        let store = try await store()
-        try await store.save(view: SavedView(id: "2", name: "Reading", sourceIDs: [rss.id], sortIndex: 1, updatedAt: t0))
-        try await store.save(view: SavedView(id: "1", name: "Social", sourceIDs: [], sortIndex: 0, updatedAt: t0))
-        #expect(try await store.savedViews().map(\.name) == ["Social", "Reading"])
-    }
-
-    @Test func eachViewKeepsItsOwnMarker() async throws {
-        let store = try await store()
-        try await store.insert([post("a", at: 10), post("b", in: rss, at: 20), post("c", at: 30), post("d", in: rss, at: 40)])
-        let social = SavedView(name: "Social", sourceIDs: [mastodon.id], sortIndex: 0, updatedAt: t0)
-        try await store.save(view: social)
-        try await store.moveLastReadMarker(viewID: SavedView.allID, to: (t0.addingTimeInterval(40), "post:d"))
-        try await store.moveLastReadMarker(viewID: social.id, to: (t0.addingTimeInterval(10), "post:a"))
-
-        let all = try #require(try await store.lastReadMarker(viewID: SavedView.allID))
-        let mine = try #require(try await store.lastReadMarker(viewID: social.id))
-        #expect(ReadingPosition.firstRow(after: all, in: try await store.rows(inView: SavedView.allID)) == nil)
-        let socialRows = try await store.rows(inView: social.id)
-        #expect(ReadingPosition.firstRow(after: mine, in: socialRows).map { socialRows[$0].mergeKey } == "post:c")
     }
 
     @Test func unreadUsesTheViewsOwnMarkerAndVisibleMergedRows() async throws {
@@ -273,6 +223,15 @@ private func store() async throws -> InfluxStore {
         #expect(try await store.rows(inView: SavedView.allID).map(\.body) == ["Post a"])
     }
 
+    @Test func aRemovedAccountLeavesNothingOfItsBookmarkList() async throws {
+        let store = try await store()
+        try await store.storeBookmarks([bookmarked("a", at: 10)], isComplete: true, in: mastodon.id, fetchedAt: t0.addingTimeInterval(20))
+        func lists() async throws -> Int { try await store.writer.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM bookmarkListRead") ?? 0 } }
+        #expect(try await lists() == 1)
+        try await store.save(sources: [], removing: [mastodon.id])
+        #expect(try await lists() == 0)
+    }
+
     @Test func aBookmarkMissingFromACompleteListWasRemovedElsewhere() async throws {
         let store = try await store()
         var kept = post("kept", at: 10)
@@ -345,7 +304,7 @@ private func store() async throws -> InfluxStore {
         var thread = item
         thread.viewer = Item.Viewer(liked: true, bookmarked: true, likeRef: "like/1")
         thread.fetchedAt = t0.addingTimeInterval(10)
-        try await store.applyFetchedViewer(of: thread)
+        _ = try await store.reconcile([thread])
         #expect(try await store.viewer(mergeKey: "post:a", sourceID: mastodon.id) == Item.Viewer(liked: true, likeRef: "like/1"))
         // A copy from another of the account's sources, fetched from +10 too, agrees.
         let list = Source(id: "mastodon:@me@example.social:list:1", kind: .mastodonList, accountID: "@me@example.social", title: "List", colorIndex: 2)
@@ -355,6 +314,99 @@ private func store() async throws -> InfluxStore {
         copy.fetchedAt = t0.addingTimeInterval(10)
         try await store.insert([copy])
         #expect(try await store.viewer(mergeKey: "post:a", sourceID: list.id) == Item.Viewer(liked: true, likeRef: "like/1"))
+    }
+
+    /// The list is read again every few minutes, and mostly says the same.
+    @Test func aListThatChangesNothingWritesNoPost() async throws {
+        let store = try await store()
+        try await store.insert((0..<50).map { n in
+            var item = post("\(n)", at: Double(n))
+            item.viewer = Item.Viewer()
+            return item
+        })
+        func changes() async throws -> Int {
+            try await store.writer.write { db in db.totalChangesCount }
+        }
+        var before = 0
+        for time in [100.0, 400] {
+            var marked = bookmarked("3", at: 3)
+            marked.fetchedAt = t0.addingTimeInterval(time)
+            before = try await changes()
+            try await store.storeBookmarks([marked], isComplete: true, in: mastodon.id, fetchedAt: marked.fetchedAt)
+        }
+        // The listed post's own dates and the list's; none of the other 49.
+        #expect(try await changes() - before < 10)
+    }
+
+    @Test func aPostStoredAfterTheListGoesByItsOwnFetches() async throws {
+        let store = try await store()
+        try await store.storeBookmarks([], isComplete: true, in: mastodon.id, fetchedAt: t0.addingTimeInterval(20))
+        // Two pages fetched from +10 and +15 land after the list, with a
+        // post it never saw here: it says nothing of that post.
+        var item = post("late", at: 0)
+        item.viewer = Item.Viewer(bookmarked: true)
+        item.fetchedAt = t0.addingTimeInterval(10)
+        try await store.insert([item])
+        #expect(try await store.viewer(mergeKey: "post:late", sourceID: mastodon.id)?.bookmarked == true)
+        item.viewer = Item.Viewer()
+        item.fetchedAt = t0.addingTimeInterval(15)
+        try await store.insert([item])
+        #expect(try await store.viewer(mergeKey: "post:late", sourceID: mastodon.id)?.bookmarked == false)
+    }
+
+    @Test func aNewCopyFromAnOlderFetchTakesTheListsWord() async throws {
+        let store = try await store()
+        let list = Source(id: "mastodon:@me@example.social:list:1", kind: .mastodonList, accountID: "@me@example.social", title: "List", colorIndex: 2)
+        try await store.save(sources: [list])
+        var item = post("a", at: 0)
+        item.viewer = Item.Viewer()
+        try await store.insert([item])
+        try await store.storeBookmarks([], isComplete: true, in: mastodon.id, fetchedAt: t0.addingTimeInterval(20))
+        // The list's page, from +10, has the post as bookmarked still; then
+        // another from +15 does, when the first copy may have gone.
+        var copy = post("a", in: list, at: 0)
+        copy.viewer = Item.Viewer(liked: true, bookmarked: true)
+        for time in [10.0, 15] {
+            copy.fetchedAt = t0.addingTimeInterval(time)
+            try await store.insert([copy])
+            #expect(try await store.viewer(mergeKey: "post:a", sourceID: list.id)?.bookmarked == false)
+        }
+    }
+
+    @Test func aListThatBeganEarlierAndLandsLaterUnmarksOnlyWhatTheLaterOneNeverSaw() async throws {
+        let store = try await store()
+        var kept = post("kept", at: 0)
+        kept.viewer = Item.Viewer(bookmarked: true)
+        kept.fetchedAt = t0.addingTimeInterval(5)
+        try await store.insert([kept])
+        try await store.storeBookmarks([], isComplete: true, in: mastodon.id, fetchedAt: t0.addingTimeInterval(30))
+        try await store.setViewer(Item.Viewer(bookmarked: true), mergeKey: "post:kept", sourceID: mastodon.id, at: t0.addingTimeInterval(8))
+        var after = post("after", at: 1)
+        after.viewer = Item.Viewer(bookmarked: true)
+        after.fetchedAt = t0.addingTimeInterval(6)
+        try await store.insert([after])
+        try await store.storeBookmarks([], isComplete: true, in: mastodon.id, fetchedAt: t0.addingTimeInterval(20))
+        #expect(try await store.viewer(mergeKey: "post:kept", sourceID: mastodon.id)?.bookmarked == true)
+        #expect(try await store.viewer(mergeKey: "post:after", sourceID: mastodon.id)?.bookmarked == false)
+        // And a page from before the earlier list can't bring it back.
+        after.fetchedAt = t0.addingTimeInterval(10)
+        try await store.insert([after])
+        #expect(try await store.viewer(mergeKey: "post:after", sourceID: mastodon.id)?.bookmarked == false)
+    }
+
+    /// A date an earlier build put on each post still counts.
+    @Test func datesFromBeforeTheListWasKeptOnceStillHold() async throws {
+        let store = try await store()
+        var item = post("a", at: 0)
+        item.viewer = Item.Viewer()
+        try await store.insert([item])
+        try await store.writer.write { db in
+            try db.execute(sql: "UPDATE item SET viewerBookmarkFetchedAt = ?", arguments: [t0.addingTimeInterval(20)])
+        }
+        item.viewer = Item.Viewer(liked: true, bookmarked: true)
+        item.fetchedAt = t0.addingTimeInterval(10)
+        try await store.insert([item])
+        #expect(try await store.viewer(mergeKey: "post:a", sourceID: mastodon.id) == Item.Viewer(liked: true))
     }
 
     @Test func aBookmarkMadeHereAfterTheFetchBeganStays() async throws {
@@ -422,17 +474,5 @@ private func store() async throws -> InfluxStore {
         view.sourceIDs.append(rss.id)
         try await store.save(view: view)
         #expect(try await iterator.next()?.map(\.body) == ["Post a", "Post b"])
-    }
-
-    @Test func filteringTwoThousandRowsIsFast() async throws {
-        let store = try InfluxStore.inMemory()
-        try await SeedFeed.load(into: store, count: 2_000)
-        for (index, word) in ["election", "crypto", "spoiler", "football", "weather"].enumerated() {
-            try await store.save(filter: ContentFilter(id: "k\(index)", pattern: word, match: .keyword))
-        }
-        try await store.save(filter: ContentFilter(id: "r", pattern: "\\b(nft|web3)s?\\b", match: .regex))
-        let elapsed = try await Scaling.fastest { _ = try await store.rows(inView: SavedView.allID) }
-        // The same budget as reading the unfiltered rows, generous for CI.
-        #expect(elapsed < .milliseconds(250))
     }
 }

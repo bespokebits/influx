@@ -188,6 +188,7 @@ public struct MastodonClient: Sendable {
         }
         var request = URLRequest(url: components.url!)
         request.httpMethod = method
+        if method == "GET" { request.timeoutInterval = AccountReads.timeout }
         if let body {
             request.httpBody = body
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")

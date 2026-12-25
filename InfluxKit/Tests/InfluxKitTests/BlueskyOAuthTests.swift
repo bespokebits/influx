@@ -2,6 +2,7 @@ import Foundation
 #if canImport(FoundationNetworking)
 import FoundationNetworking
 #endif
+import Synchronization
 import Testing
 @testable import InfluxKit
 
@@ -177,23 +178,100 @@ private func confidential(_ http: FakeHTTPClient, _ signer: FakeAssertionSigner)
         ]
         let session = try await client.complete(pending, callback: parts.url!)
 
-        // The PAR was retried for a nonce, with a new assertion each time.
+        // The PAR was retried for a nonce, with the same assertion.
         let pars = http.requests.filter { $0.url?.path == "/oauth/par" }.map(formFields)
-        #expect(pars.map { $0["client_assertion"] } == ["assertion-1", "assertion-2"])
+        #expect(pars.map { $0["client_assertion"] } == ["assertion-1", "assertion-1"])
         #expect(pars.allSatisfy { $0["client_assertion_type"] == "urn:ietf:params:oauth:client-assertion-type:jwt-bearer" })
         #expect(pars.last?["redirect_uri"] == "https://influx.bespokebits.dev/oauth/callback")
         let token = try #require(http.requests.last { $0.url?.path == "/oauth/token" })
-        #expect(formFields(token)["client_assertion"] == "assertion-3")
-        #expect(signer.requests.map(\.issuer) == Array(repeating: "https://auth.example.com", count: 3))
+        #expect(formFields(token)["client_assertion"] == "assertion-2")
+        #expect(signer.requests.map(\.issuer) == Array(repeating: "https://auth.example.com", count: 2))
         // Every assertion after the first names the key the first one used.
-        #expect(signer.requests.map(\.keyID) == [nil, "key-1", "key-1"])
+        #expect(signer.requests.map(\.keyID) == [nil, "key-1"])
         #expect(session.clientKeyID == "key-1")
 
         _ = try await client.refresh(session, nonce: "nonce-1")
         let refresh = try #require(http.requests.last { $0.url?.path == "/oauth/token" })
         #expect(formFields(refresh)["grant_type"] == "refresh_token")
-        #expect(formFields(refresh)["client_assertion"] == "assertion-4")
+        #expect(formFields(refresh)["client_assertion"] == "assertion-3")
         #expect(signer.requests.last?.keyID == "key-1")
+    }
+
+    /// A refresh whose kept nonce is stale, against a server that behaves as
+    /// Bluesky's published one: nonce first, then the assertion's `jti`, then
+    /// the refresh token, which it takes once. `countsRefused` makes it count
+    /// an assertion as seen before it checks the nonce.
+    private func refreshWithAStaleNonce(
+        countsRefused: Bool = false, signerDelay: TimeInterval = 0, spent: Bool = false
+    ) async throws -> (assertions: Int, tokenRequests: [[String: String]], result: Result<BlueskySession, any Error>) {
+        struct Server: Sendable { var seen: Set<String> = []; var live = "refresh-1"; var clock = now }
+        let server = Mutex(Server())
+        server.withLock { if spent { $0.live = "refresh-9" } }
+        let http = FakeHTTPClient { request in
+            let fields = formFields(request)
+            let nonce = try proofClaims(request).nonce
+            func refused(_ error: String) -> FakeHTTPClient.Response {
+                .init(status: 400, headers: ["DPoP-Nonce": "fresh"], body: json(["error": error]))
+            }
+            return server.withLock { server in
+                server.clock += signerDelay
+                let assertion = fields["client_assertion"] ?? ""
+                if countsRefused, !server.seen.insert(assertion).inserted { return refused("invalid_grant") }
+                guard nonce == "fresh" else { return refused("use_dpop_nonce") }
+                if !countsRefused, !server.seen.insert(assertion).inserted { return refused("invalid_grant") }
+                guard fields["refresh_token"] == server.live else { return refused("invalid_grant") }
+                server.live = "refresh-2"
+                return .init(headers: ["DPoP-Nonce": "fresh"], body: json([
+                    "access_token": "access-2", "token_type": "DPoP", "refresh_token": "refresh-2",
+                    "expires_in": 3600, "scope": "atproto", "sub": "did:plc:ana",
+                ]))
+            }
+        }
+        let signer = FakeAssertionSigner()
+        let client = BlueskyOAuth(
+            configuration: confidential(http, signer).configuration, http: http, crypto: .fake(), now: { server.withLock { $0.clock } }
+        )
+        let session = BlueskySession(
+            identity: ATIdentity(did: "did:plc:ana", handle: "ana.bsky.social", pds: URL(string: "https://pds.example.com")!),
+            issuer: "https://auth.example.com", tokenEndpoint: URL(string: "https://auth.example.com/oauth/token")!,
+            accessToken: "access-1", refreshToken: "refresh-1", expiresAt: now,
+            scope: "atproto", dpopKey: Data("key".utf8), clientKeyID: "key-1",
+            clientID: "https://influx.bespokebits.dev/oauth/client-metadata.json"
+        )
+        let result: Result<BlueskySession, any Error>
+        do { result = .success(try await client.refresh(session, nonce: "stale").0) } catch { result = .failure(error) }
+        return (signer.requests.count, http.requests.map(formFields), result)
+    }
+
+    @Test func aRefreshWithAStaleNonceIsSignedOnce() async throws {
+        let (assertions, requests, result) = try await refreshWithAStaleNonce()
+        #expect(try result.get().refreshToken == "refresh-2")
+        #expect(assertions == 1)
+        #expect(requests.map { $0["client_assertion"] } == ["assertion-1", "assertion-1"])
+    }
+
+    /// The mistake that would end sessions: a server that counted the
+    /// refused attempt's assertion refuses the repeat as `invalid_grant`,
+    /// and the refresh token is still good.
+    @Test func aRepeatedAssertionRefusedAsSeenDoesNotEndTheSession() async throws {
+        let (assertions, requests, result) = try await refreshWithAStaleNonce(countsRefused: true)
+        #expect(try result.get().refreshToken == "refresh-2")
+        #expect(assertions == 2)
+        #expect(requests.map { $0["client_assertion"] } == ["assertion-1", "assertion-1", "assertion-2"])
+    }
+
+    @Test func aSpentRefreshTokenStillEndsTheSession() async throws {
+        let (assertions, requests, result) = try await refreshWithAStaleNonce(spent: true)
+        #expect(throws: BlueskyError.signInRequired) { try result.get() }
+        // The answer to the repeated assertion isn't final; the next one is.
+        #expect(assertions == 2)
+        #expect(requests.count == 3)
+    }
+
+    @Test func anAssertionNearItsEndIsNotRepeated() async throws {
+        let (assertions, _, result) = try await refreshWithAStaleNonce(signerDelay: BlueskyOAuth.assertionReuse)
+        #expect(try result.get().refreshToken == "refresh-2")
+        #expect(assertions == 2)
     }
 
     @Test func aConfidentialClientSignsTheRevocation() async throws {
@@ -209,7 +287,8 @@ private func confidential(_ http: FakeHTTPClient, _ signer: FakeAssertionSigner)
         )
         try await client.revoke(session, nonce: nil)
 
-        // Retried for a nonce, with a fresh assertion from the session's key.
+        // Retried for a nonce, with a fresh assertion from the session's key:
+        // the server answers 200 even when it refuses one it has seen.
         let revokes = http.requests.filter { $0.url?.path == "/oauth/revoke" }.map(formFields)
         #expect(revokes.map { $0["client_assertion"] } == ["assertion-1", "assertion-2"])
         #expect(revokes.last?["token"] == "refresh-1")

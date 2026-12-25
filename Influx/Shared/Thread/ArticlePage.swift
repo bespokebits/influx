@@ -197,6 +197,7 @@ private struct ArticleBlock: View {
             if let image = block.image, let media = Self.media(for: image) {
                 VStack(alignment: .leading, spacing: 6) {
                     RemoteImage(media: media, maxHeight: 560, contentMode: .fit, pixels: 1600)
+                        .keepingPictureSize(media, maxHeight: 560, alignment: .center)
                     if !block.text.isEmpty {
                         Text(Self.text(block))
                             .font(.caption)

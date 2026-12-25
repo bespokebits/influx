@@ -31,6 +31,8 @@ public actor SyncServiceFeeds {
     private var requested = 0
     private var covered = 0
     private var running: Task<Int, any Error>?
+    /// The callers waiting for `running` that haven't been cancelled.
+    private var waiting = 0
     private var lastRead: Date?
     /// The latest feed list send. Each send waits for the one before it,
     /// so a newer list can never reach the server before an older one.
@@ -106,16 +108,35 @@ public actor SyncServiceFeeds {
         let mine = requested
         var stored = 0
         while covered < mine {
+            try Task.checkCancellation()
             if let running {
-                _ = try? await running.value
+                _ = try? await outcome(of: running)
                 continue
             }
             let covering = requested
             let task = Task { try await self.pass(covering: covering) }
             running = task
-            stored += try await task.value
+            waiting = 0
+            stored += try await outcome(of: task)
         }
         return stored
+    }
+
+    /// Waits for `task`, the read under way. The read is every waiting
+    /// caller's, so it stops only once all of them have been cancelled.
+    private func outcome(of task: Task<Int, any Error>) async throws -> Int {
+        waiting += 1
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            Task { await self.stopWaiting(for: task) }
+        }
+    }
+
+    private func stopWaiting(for task: Task<Int, any Error>) {
+        guard running == task else { return }
+        waiting -= 1
+        if waiting == 0 { task.cancel() }
     }
 
     /// For a fetch of one of the reader's feeds: nothing when a read ended
@@ -126,8 +147,15 @@ public actor SyncServiceFeeds {
             throw SyncServiceError.refused(status: 403, code: SyncServiceErrorCode.subscriptionRequired.rawValue)
         }
         if let running {
-            _ = try await running.value
-            return
+            do {
+                _ = try await outcome(of: running)
+                return
+            } catch where running.isCancelled && !Task.isCancelled {
+                // Its other callers left before this one came, and stopping
+                // it can fail its request as a lost network does: read afresh.
+                try await read()
+                return
+            }
         }
         if let lastRead, now().timeIntervalSince(lastRead) < freshFor, now() >= lastRead { return }
         try await read()

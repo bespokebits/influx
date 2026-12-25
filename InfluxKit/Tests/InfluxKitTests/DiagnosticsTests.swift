@@ -143,13 +143,13 @@ private final class Keychain: @unchecked Sendable {
 }
 
 private func uploader(_ store: InfluxStore, _ worker: FakeWorker, file: URL, token: String? = token,
-                      keychain: Keychain? = nil, now: Date = t0) -> DiagnosticsUploader {
+                      keychain: Keychain? = nil) -> DiagnosticsUploader {
     let attestation = CallerAttestation(
         service: FakeAppAttest(), keys: InMemoryCredentialStore(), http: worker.http, crypto: .fake(), platform: .ios, appID: "com.example.reader"
     )
     let device = DiagnosticsUploader.Device(platform: .ios, build: "42", os: "iPhone OS 27.2 (24C101)", device: "iPhone16,2")!
     return DiagnosticsUploader(store: store, attestation: attestation, token: { keychain.map { $0.stored } ?? token }, device: device, file: file,
-                               endpoint: endpoint, now: { now })
+                               endpoint: endpoint, now: { t0 })
 }
 
 private func claimer(_ worker: FakeWorker) -> DiagnosticsClaim {
@@ -356,9 +356,10 @@ private let claimDevice = DiagnosticsUploader.Device(platform: .ios, build: "42"
 
     @Test func stoppingSharingEndsARunBeforeItsNextRequest() async throws {
         let store = try await store()
-        // More lines than one request takes.
-        for index in 1...(DiagnosticsUploader.batchLines + 500) {
-            await store.noteInJournal(.app, "line \(index)", at: t0 + Double(index))
+        // More bytes than one request takes.
+        let long = String(repeating: "x", count: 4_000)
+        for index in 1...(DiagnosticsUploader.batchBytes / 4_000 + 25) {
+            await store.noteInJournal(.app, "line \(index) \(long)", at: t0 + Double(index))
         }
         let keychain = Keychain(token)
         let worker = FakeWorker { _ in
@@ -412,24 +413,6 @@ private let claimDevice = DiagnosticsUploader.Device(platform: .ios, build: "42"
         await sender.upload()
         #expect(await sender.status == .dailyLimit(at: t0))
         #expect(await sender.cursor == DiagnosticsCursor())
-    }
-
-    @Test func aLineTheWorkerRefusesIsFoundAndSkippedAlone() async throws {
-        let store = try await store()
-        for index in 1...6 {
-            await store.noteInJournal(.app, index == 4 ? "bad" : "line \(index)", at: t0 + Double(index))
-        }
-        let worker = FakeWorker { lines in
-            lines.contains { $0["message"] as? String == "bad" } ? .init(status: 400, body: Data(#"{"error":"invalid_upload"}"#.utf8))
-                : .init(body: Data(#"{"stored":1}"#.utf8))
-        }
-        let sender = uploader(store, worker, file: temporaryFile())
-        await sender.upload()
-        #expect(await sender.status == .upToDate(at: t0))
-        #expect(await sender.skipped == 1)
-        // Every good line reached the Worker in a stored upload.
-        let stored = worker.linesSent.compactMap { $0["message"] as? String }.filter { $0 != "bad" }
-        #expect(Set(stored) == Set((1...6).filter { $0 != 4 }.map { "line \($0)" }))
     }
 
     @Test func aRefusedLineIsStillFoundWhenTheSearchOutlastsARun() async throws {

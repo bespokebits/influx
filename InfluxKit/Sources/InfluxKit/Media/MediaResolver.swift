@@ -11,6 +11,10 @@ import FoundationNetworking
 public actor MediaResolver {
     /// How long one lookup may take in all, redirects and DNS included.
     static let timeout: Duration = .seconds(5)
+    /// How long a thread waits for the sizes and card of a post around the
+    /// one it was opened on. They are never stored, so one whose link is
+    /// slow shows without.
+    static let threadTimeout: Duration = .milliseconds(1_500)
     /// Pages are only read up to here; the tags are in the head.
     static let pageLimit = 256 * 1024
     /// Lookups remembered, so a link shared by many posts is fetched once.
@@ -25,15 +29,12 @@ public actor MediaResolver {
     // that arrive together share one request.
     private var sizes: [String: Task<Size?, Never>] = [:]
     private var cards: [String: Task<Item.LinkCard?, Never>] = [:]
+    private var plainCards: [String: Task<Item.LinkCard?, Never>] = [:]
     private var icons: [String: Task<String?, Never>] = [:]
 
     private struct Fetched: Sendable {
         var data: Data
         var url: URL
-        var status: Int
-        var contentType: String?
-        var contentLength: String?
-        var contentRange: String?
         var response: HTTPURLResponse
     }
 
@@ -84,6 +85,17 @@ public actor MediaResolver {
         return await lookup.value
     }
 
+    /// The card for `url` for a view that shows no card's picture, such as
+    /// a thread: the page is read, and no size is looked up.
+    func cardWithoutPicture(for url: String) async -> Item.LinkCard? {
+        if let lookup = cards[url] ?? plainCards[url] {
+            return await lookup.value
+        }
+        let lookup = Task { await self.fetchCard(url, sizingPicture: false) }
+        remember(&plainCards, url, lookup)
+        return await lookup.value
+    }
+
     /// The icon the page at `url` declares for its site (`SiteIcon`), or
     /// nil for a page that can't be fetched or declares none worth showing.
     /// Remembered, so each site's page is read once.
@@ -125,6 +137,17 @@ public actor MediaResolver {
         }
     }
 
+    /// Like `fetch(_:upTo:timeout:)`, for an author's picture drawn at
+    /// `pixels`: from the smaller copy its service keeps when there is one
+    /// (`BlueskyPicture`), and from `url` when that brings no picture.
+    public func avatar(_ url: String, pixels: Int, upTo limit: Int, timeout: Duration) async -> Data? {
+        if let small = BlueskyPicture.small(url, pixels: pixels) {
+            if let data = await fetch(small, upTo: limit, timeout: timeout), ImageSize.parse(data) != nil { return data }
+            guard !Task.isCancelled else { return nil }
+        }
+        return await fetch(url, upTo: limit, timeout: timeout)
+    }
+
     /// Like `fetch(_:upTo:timeout:)`, for a player reading a video in
     /// pieces: asks for `range` of the file (or all of it when nil) and
     /// says what came back. A server that ignores ranges answers 200 with
@@ -139,9 +162,12 @@ public actor MediaResolver {
         guard let fetched = await withDeadline(timeout, {
             await self.get(target, limit: limit, headers: request, timeout: timeout)
         }) else { return nil }
-        return RangedResponse(data: fetched.data, statusCode: fetched.status, contentType: fetched.contentType,
-                              totalLength: RangedResponse.totalLength(status: fetched.status, contentLength: fetched.contentLength,
-                                                                      contentRange: fetched.contentRange))
+        let response = fetched.response
+        let total = RangedResponse.totalLength(status: response.statusCode,
+                                               contentLength: response.value(forHTTPHeaderField: "Content-Length"),
+                                               contentRange: response.value(forHTTPHeaderField: "Content-Range"))
+        return RangedResponse(data: fetched.data, statusCode: response.statusCode,
+                              contentType: response.value(forHTTPHeaderField: "Content-Type"), totalLength: total)
     }
 
     /// The successful answer to `url` and its body, at most `limit` bytes,
@@ -186,12 +212,22 @@ public actor MediaResolver {
 
     private func fetchSize(_ url: String) async -> Size? {
         guard let target = URL(string: url),
-              let fetched = await get(target, limit: ImageSize.prefixLength, headers: ["Range": "bytes=0-\(ImageSize.prefixLength - 1)"]),
-              let parsed = ImageSize.parse(fetched.data) else { return nil }
+              let first = await prefix(of: target, length: ImageSize.firstPrefixLength) else { return nil }
+        if let parsed = ImageSize.parse(first) { return Size(width: parsed.width, height: parsed.height) }
+        // Only a JPEG can say its size later, after a long profile or
+        // thumbnail, and only when there was more of it to read.
+        guard first.count == ImageSize.firstPrefixLength, first.starts(with: [0xFF, 0xD8]),
+              let more = await prefix(of: target, length: ImageSize.prefixLength),
+              let parsed = ImageSize.parse(more) else { return nil }
         return Size(width: parsed.width, height: parsed.height)
     }
 
-    private func fetchCard(_ url: String) async -> Item.LinkCard? {
+    /// The first `length` bytes at `url`, or fewer when it has fewer.
+    private func prefix(of url: URL, length: Int) async -> Data? {
+        await get(url, limit: length, headers: ["Range": "bytes=0-\(length - 1)"])?.data
+    }
+
+    private func fetchCard(_ url: String, sizingPicture: Bool = true) async -> Item.LinkCard? {
         // The page and its image share one budget. Stop waiting for the
         // size without cancelling a lookup another caller may be using.
         let timeout = timeout
@@ -208,7 +244,7 @@ public actor MediaResolver {
         if let imageURL = page.imageURL {
             if let width = page.imageWidth, let height = page.imageHeight {
                 image = Item.Media(kind: .image, url: imageURL, width: width, height: height, altText: page.imageAlt)
-            } else if ContinuousClock.now < deadline,
+            } else if sizingPicture, ContinuousClock.now < deadline,
                       let size = await withDeadline(ContinuousClock.now.duration(to: deadline), {
                           await self.imageSize(at: imageURL)
                       }) {
@@ -265,10 +301,7 @@ public actor MediaResolver {
             }
             switch response.statusCode {
             case 200..<300:
-                return .fetched(Fetched(data: data, url: target, status: response.statusCode,
-                                        contentType: response.value(forHTTPHeaderField: "Content-Type"),
-                                        contentLength: response.value(forHTTPHeaderField: "Content-Length"),
-                                        contentRange: response.value(forHTTPHeaderField: "Content-Range"), response: response))
+                return .fetched(Fetched(data: data, url: target, response: response))
             case 300..<400:
                 guard let location = response.value(forHTTPHeaderField: "Location"),
                       let next = URL(string: location, relativeTo: target)?.absoluteURL else { return .refused }
@@ -388,11 +421,12 @@ enum SiteIcon {
     static func parse(_ html: String, at pageURL: URL) -> String? {
         let head = html.range(of: "</head", options: .caseInsensitive).map { html[..<$0.lowerBound] } ?? html[...]
         // Links resolve against the document's first <base href>, wherever
-        // in the head it stands.
+        // in the head it stands; against the page when that one is no
+        // address, never against a later one's.
         let base = FeedDiscovery.tags(named: ["base"], in: head).lazy
-            .compactMap { FeedDiscovery.attributes(of: $0.body)["href"].map(HTMLText.decodeEntities) }
-            .compactMap { URL(string: $0.trimmingCharacters(in: .whitespaces), relativeTo: pageURL)?.absoluteURL }
-            .first ?? pageURL
+            .compactMap { FeedDiscovery.attributes(of: $0.body)["href"] }.first
+            .map { HTMLText.decodeEntities($0).trimmingCharacters(in: .whitespaces) }
+            .flatMap { URL(string: $0, relativeTo: pageURL)?.absoluteURL } ?? pageURL
         var best: (touch: Int, size: Int, url: String)?
         for tag in FeedDiscovery.tags(named: ["link"], in: head) {
             let attributes = FeedDiscovery.attributes(of: tag.body)
@@ -460,19 +494,16 @@ struct OpenGraph: Hashable {
                   url.scheme == "https" || url.scheme == "http" else { return nil }
             return url.absoluteString
         }
-        // A page can state any size. Past the bound a feed's stated size
-        // is held to, the stated size is ignored and the image is measured.
-        func positive(_ string: String?) -> Int? {
-            FeedParser.statedSide(string)
-        }
         let imageKey = meta["og:image:secure_url"] != nil ? "og:image:secure_url" : "og:image"
         return OpenGraph(
             title: title,
             siteName: meta["og:site_name"],
             url: absolute(meta["og:url"]),
             imageURL: absolute(meta[imageKey] ?? meta["og:image:url"] ?? meta["twitter:image"] ?? meta["twitter:image:src"]),
-            imageWidth: positive(meta["og:image:width"]),
-            imageHeight: positive(meta["og:image:height"]),
+            // A page can state any size. Past the bound a feed's stated size
+            // is held to, the stated size is ignored and the image is measured.
+            imageWidth: FeedParser.statedSide(meta["og:image:width"]),
+            imageHeight: FeedParser.statedSide(meta["og:image:height"]),
             imageAlt: meta["og:image:alt"] ?? meta["twitter:image:alt"],
             description: meta["og:description"] ?? meta["twitter:description"] ?? meta["description"]
         )

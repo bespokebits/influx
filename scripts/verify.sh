@@ -9,22 +9,29 @@
 #                                     sync server's where the checkout has
 #                                     it (server/sync-server)
 #   scripts/verify.sh apps            both app schemes' tests (Mac only)
-#   scripts/verify.sh apps --print    the project generation and the two
-#                                     app-test commands, one per line,
-#                                     without running them
+#   scripts/verify.sh apps --print    the project generation, its package
+#                                     pins and the two app-test commands,
+#                                     one per line, without running them
 #
 # A build machine that must run Xcode through a wrapper names it once, in the
 # environment or in ~/.config/influx/devices.conf (a local file of IDs and
 # paths, never committed, no secrets):
 #   INFLUX_XCODEBUILD       the command to run in place of `xcodebuild`, with
-#                           any arguments of its own, split on spaces
+#                           any arguments of its own, split on spaces;
+#                           without it INFLUX_LOCAL_XCODEBUILD does, as in
+#                           scripts/preview-testflight.sh
 #   INFLUX_SIMULATOR_UDID   the iOS simulator to test on, by UDID; without it
 #                           the simulator is chosen by name (INFLUX_SIMULATOR,
 #                           default iPhone 18 Pro)
 # `apps --print` is for a session that may only start a build as a command
 # of its own: it runs each printed line itself, in order, so what it runs is
-# still what this script names. The first line generates Influx.xcodeproj,
-# which is never committed, so the two after it work from a clean checkout.
+# still what this script names. The first lines generate Influx.xcodeproj,
+# which is never committed, and copy Package.resolved into it, so the two
+# tests after them work from a clean checkout and use the packages the
+# archives are built from. They don't pass the archives'
+# -disableAutomaticPackageResolution: a build machine may let a session run
+# only a test command it knows, and Xcode keeps to pins that fit, which
+# scripts/check-swift-pins.py makes sure of.
 # The lines have no quotes when a UDID is set.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -41,7 +48,7 @@ env_simulator_udid="${INFLUX_SIMULATOR_UDID:-}"
 env_simulator="${INFLUX_SIMULATOR:-${FLUX_SIMULATOR:-}}"
 # shellcheck source=/dev/null
 [[ -f "$devices_env" ]] && source "$devices_env"
-read -r -a xcodebuild_cmd <<<"${env_xcodebuild:-${INFLUX_XCODEBUILD:-xcodebuild}}"
+read -r -a xcodebuild_cmd <<<"${env_xcodebuild:-${INFLUX_XCODEBUILD:-${INFLUX_LOCAL_XCODEBUILD:-xcodebuild}}}"
 simulator_udid="${env_simulator_udid:-${INFLUX_SIMULATOR_UDID:-}}"
 simulator_name="${env_simulator:-${INFLUX_SIMULATOR:-${FLUX_SIMULATOR:-iPhone 18 Pro}}}"
 if [[ -n "$simulator_udid" ]]; then
@@ -50,12 +57,16 @@ else
   ios_destination="platform=iOS Simulator,name=$simulator_name"
 fi
 
-# Each scheme tests only its own unit-test target; naming it keeps the
-# command the same whether the scheme or this script chooses.
+# Each scheme tests only its own unit-test targets; naming them keeps the
+# command the same whether the scheme or this script chooses. The iOS one has
+# two: InfluxStoreKitSetup-iOS runs first and readies the simulator.
 mac_tests=("${xcodebuild_cmd[@]}" -project "$PWD/Influx.xcodeproj" -scheme Influx-macOS
   -destination platform=macOS -only-testing:InfluxTests-macOS test)
 ios_tests=("${xcodebuild_cmd[@]}" -project "$PWD/Influx.xcodeproj" -scheme Influx-iOS
-  -destination "$ios_destination" -only-testing:InfluxTests-iOS test)
+  -destination "$ios_destination" -only-testing:InfluxStoreKitSetup-iOS
+  -only-testing:InfluxTests-iOS test)
+# Where Xcode reads the pins: inside the generated project.
+swiftpm="$PWD/Influx.xcodeproj/project.xcworkspace/xcshareddata/swiftpm"
 
 sync_server=server/sync-server
 
@@ -76,9 +87,10 @@ rules() {
   python3 scripts/test_testflight_build.py
   python3 scripts/test_keep_symbols.py
   node --test scripts/test_xcode_cloud_lane.mjs scripts/test_build_number.mjs scripts/test_bluesky_scopes.mjs \
-    scripts/test_bluesky_scope_proof.mjs scripts/test_app_capabilities.mjs scripts/test_diagnostics.mjs
+    scripts/test_bluesky_scope_proof.mjs scripts/test_app_capabilities.mjs scripts/test_diagnostics.mjs \
+    scripts/test_testflight.mjs
   # Private too, as the public copy sells nothing.
-  if [ -d private/app-store ]; then node --test private/app-store/test_app_store_subscription.mjs; fi
+  if [ -d private/app-store ]; then node --test private/app-store/test_app_store_subscription.mjs private/app-store/screenshots/test_collect.mjs; fi
   python3 scripts/check-publication.py
   python3 scripts/check-swift-pins.py --offline --package InfluxKit --copy Package.resolved
   # The public copy has no sync server.
@@ -109,11 +121,15 @@ apps() {
   if [ "${1:-}" = --print ]; then
     # %q quotes only what needs it, so a line can be pasted as it is.
     printf '%q ' xcodegen generate --spec "$PWD/project.yml"; echo
+    printf '%q ' mkdir -p "$swiftpm"; echo
+    printf '%q ' cp "$PWD/Package.resolved" "$swiftpm/Package.resolved"; echo
     printf '%q ' "${mac_tests[@]}"; echo
     printf '%q ' "${ios_tests[@]}"; echo
     return 0
   fi
   xcodegen generate
+  mkdir -p "$swiftpm"
+  cp Package.resolved "$swiftpm/Package.resolved"
   pretty() { if command -v xcbeautify >/dev/null 2>&1; then xcbeautify; else cat; fi; }
   "${mac_tests[@]}" | pretty
   "${ios_tests[@]}" | pretty

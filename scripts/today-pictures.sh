@@ -89,7 +89,8 @@ case "$cmd" in
     IMPORT_ARGS=()
 
     MAC_LOG="$TMP_DIR/mac.log"
-    run_xcodebuild "influx-today-mac" \
+    # Both looks, and the pictures kept (InfluxTests/DeskPictureTests.swift).
+    TEST_RUNNER_INFLUX_PICTURES=1 run_xcodebuild "influx-today-mac" \
       -project "$ROOT/Influx.xcodeproj" \
       -scheme Influx-macOS \
       -configuration Test \

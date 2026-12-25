@@ -148,8 +148,11 @@ extension Mastodon {
         public var url: String
         public var title: String
         public var description: String?
+        /// `link`, `photo`, `video` or `rich`.
+        public var type: String?
         public var providerName: String?
-        /// The preview image and its size in pixels.
+        /// The preview image. The size is in pixels, and its own only on a
+        /// link: a video's is its player's (`MastodonMapper.cardSize`).
         public var image: String?
         public var width: Double?
         public var height: Double?

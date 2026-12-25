@@ -38,14 +38,19 @@ public struct SammyOutboxEntry: Codable, Sendable, Hashable, FetchableRecord, Pe
     public var dropReason: DropReason?
     /// When it was sent or dropped.
     public var settledAt: Date?
+    /// The resolved scope of the bookmark that queued this capture ("own"
+    /// for a rich feed's own bookmark, "account:<id>" for a social account,
+    /// or "source:<id>" when the source had no account). Nil for an article,
+    /// and for a bookmark queued before this was kept.
+    public var originScope: String?
 
     public static let databaseTableName = "sammyOutbox"
 
     enum CodingKeys: String, CodingKey {
-        case key, accountID, kind, title, from = "fromLabel", url, bookmarkedAt, queuedAt, attempts, nextAttemptAt, status, dropReason, settledAt
+        case key, accountID, kind, title, from = "fromLabel", url, bookmarkedAt, queuedAt, attempts, nextAttemptAt, status, dropReason, settledAt, originScope
     }
 
-    init(_ capture: SammyCapture, accountID: String, at now: Date) {
+    init(_ capture: SammyCapture, accountID: String, originScope: String? = nil, at now: Date) {
         key = capture.key
         self.accountID = accountID
         kind = capture.kind
@@ -57,6 +62,7 @@ public struct SammyOutboxEntry: Codable, Sendable, Hashable, FetchableRecord, Pe
         attempts = 0
         nextAttemptAt = nil
         status = .waiting
+        self.originScope = originScope
     }
 
     public var capture: SammyCapture {
@@ -154,20 +160,39 @@ extension InfluxStore {
 
     // MARK: The outbox
 
+    /// Resolves `sourceID` into the durable scope that owns its bookmarks:
+    /// `"own"` for a rich feed's own bookmark, `"account:<id>"` for any
+    /// source of a social account, or `"source:<id>"` otherwise.
+    static func bookmarkOriginScope(for sourceID: String, in db: Database) throws -> String {
+        guard let source = try Source.fetchOne(db, key: sourceID) else { return "source:\(sourceID)" }
+        if source.kind == .sammyFeed { return "own" }
+        if let accountID = source.accountID { return "account:\(accountID)" }
+        return "source:\(sourceID)"
+    }
+
     /// Queues `capture` for each of `accountIDs`. A bookmark already
-    /// waiting or sent for an account is left as it is; one dropped before
-    /// is queued afresh.
+    /// waiting or sent for an account is left as it is (updating a waiting
+    /// entry's origin scope if `origin` names a newer bookmarking source);
+    /// one dropped before is queued afresh. `origin` is the source ID the
+    /// bookmark was made from.
     @discardableResult
-    public func queueCapture(_ capture: SammyCapture, for accountIDs: [String], at now: Date = Date()) async throws -> [SammyOutboxEntry] {
+    public func queueCapture(_ capture: SammyCapture, for accountIDs: [String], origin: String? = nil, at now: Date = Date()) async throws -> [SammyOutboxEntry] {
         try await writer.write { db in
+            let scope = try origin.map { try Self.bookmarkOriginScope(for: $0, in: db) }
             var queued: [SammyOutboxEntry] = []
             for accountID in accountIDs {
-                if let existing = try SammyOutboxEntry.fetchOne(db, key: ["key": capture.key, "accountID": accountID]),
+                if var existing = try SammyOutboxEntry.fetchOne(db, key: ["key": capture.key, "accountID": accountID]),
                    existing.status != .dropped {
-                    if existing.status == .waiting { queued.append(existing) }
+                    if existing.status == .waiting {
+                        if let scope, existing.originScope != scope {
+                            existing.originScope = scope
+                            try existing.update(db)
+                        }
+                        queued.append(existing)
+                    }
                     continue
                 }
-                let entry = SammyOutboxEntry(capture, accountID: accountID, at: now)
+                let entry = SammyOutboxEntry(capture, accountID: accountID, originScope: scope, at: now)
                 try entry.upsert(db)
                 queued.append(entry)
             }
@@ -176,12 +201,27 @@ extension InfluxStore {
     }
 
     /// Removes the bookmark `key` from the outbox wherever it is still
-    /// waiting: its bookmark was removed before it was sent. One already
-    /// sent stays sent; its task stays in Sammy.
-    public func cancelCaptures(key: String) async throws {
+    /// waiting: its bookmark was removed before it was sent. When `origin`
+    /// names the source whose bookmark was removed, a waiting capture is
+    /// cancelled only if the post is no longer bookmarked anywhere else on
+    /// this device and the waiting entry came from that same origin (or had
+    /// no recorded origin). One already sent stays sent; its task stays in
+    /// Sammy.
+    public func cancelCaptures(key: String, origin: String? = nil) async throws {
         try await writer.write { db in
+            guard let origin else {
+                _ = try SammyOutboxEntry
+                    .filter(Column("key") == key && Column("status") == SammyOutboxEntry.Status.waiting)
+                    .deleteAll(db)
+                return
+            }
+            if try Self.isBookmarked(mergeKey: key, kind: .post, originScope: nil, in: db) == true {
+                return
+            }
+            let scope = try Self.bookmarkOriginScope(for: origin, in: db)
             _ = try SammyOutboxEntry
                 .filter(Column("key") == key && Column("status") == SammyOutboxEntry.Status.waiting)
+                .filter(Column("originScope") == nil || Column("originScope") == scope)
                 .deleteAll(db)
         }
     }
@@ -331,19 +371,56 @@ extension InfluxStore {
     /// bookmark (a rich feed's post's) or any stored copy's viewer state,
     /// since a post joined from several copies is in Bookmarks while any
     /// of them is bookmarked. Nil when the store holds none of these, as
-    /// for a post only seen in a thread.
-    public func isBookmarked(mergeKey: String, kind: SammyCapture.Kind) async throws -> Bool? {
+    /// for a post only seen in a thread. When `origin` names the source a
+    /// post bookmark came from, only that origin's own state (the rich
+    /// feed's bookmark or the originating account's stored copies) can
+    /// report it unbookmarked.
+    public func isBookmarked(mergeKey: String, kind: SammyCapture.Kind, origin: String? = nil) async throws -> Bool? {
         try await writer.read { db in
-            let own = try ArticleBookmark.fetchOne(db, key: mergeKey)?.isBookmarked
-            switch kind {
-            case .article:
-                return own
-            case .post:
-                let viewers = try String.fetchAll(db, sql: "SELECT viewer FROM item WHERE mergeKey = ? AND viewer IS NOT NULL", arguments: [mergeKey])
-                let states = viewers.compactMap { try? JSONDecoder().decode(Item.Viewer.self, from: Data($0.utf8)) }
-                if own == true || states.contains(where: \.bookmarked) { return true }
+            let scope = try origin.map { try Self.bookmarkOriginScope(for: $0, in: db) }
+            return try Self.isBookmarked(mergeKey: mergeKey, kind: kind, originScope: scope, in: db)
+        }
+    }
+
+    func isBookmarked(mergeKey: String, kind: SammyCapture.Kind, originScope: String?) async throws -> Bool? {
+        try await writer.read { db in
+            try Self.isBookmarked(mergeKey: mergeKey, kind: kind, originScope: originScope, in: db)
+        }
+    }
+
+    private static func isBookmarked(mergeKey: String, kind: SammyCapture.Kind, originScope: String?, in db: Database) throws -> Bool? {
+        let own = try ArticleBookmark.fetchOne(db, key: mergeKey)?.isBookmarked
+        switch kind {
+        case .article:
+            return own
+        case .post:
+            let viewers = try String.fetchAll(db, sql: "SELECT viewer FROM item WHERE mergeKey = ? AND viewer IS NOT NULL", arguments: [mergeKey])
+            let states = viewers.compactMap { try? JSONDecoder().decode(Item.Viewer.self, from: Data($0.utf8)) }
+            if own == true || states.contains(where: \.bookmarked) { return true }
+            guard let originScope else {
                 return own == nil && states.isEmpty ? nil : false
             }
+            if originScope == "own" {
+                return own == false ? false : nil
+            }
+            let originViewers: [String]
+            if originScope.hasPrefix("account:") {
+                let accountID = String(originScope.dropFirst("account:".count))
+                originViewers = try String.fetchAll(
+                    db,
+                    sql: "SELECT viewer FROM item WHERE mergeKey = ? AND viewer IS NOT NULL AND sourceID IN (SELECT id FROM source WHERE accountID = ?)",
+                    arguments: [mergeKey, accountID]
+                )
+            } else {
+                let sourceID = originScope.hasPrefix("source:") ? String(originScope.dropFirst("source:".count)) : originScope
+                originViewers = try String.fetchAll(
+                    db,
+                    sql: "SELECT viewer FROM item WHERE mergeKey = ? AND viewer IS NOT NULL AND sourceID = ?",
+                    arguments: [mergeKey, sourceID]
+                )
+            }
+            let originStates = originViewers.compactMap { try? JSONDecoder().decode(Item.Viewer.self, from: Data($0.utf8)) }
+            return originStates.isEmpty ? nil : false
         }
     }
 }

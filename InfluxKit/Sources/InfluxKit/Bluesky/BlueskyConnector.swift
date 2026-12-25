@@ -192,12 +192,23 @@ public struct BlueskyConnector: Connector {
         walk(children, depth: 1)
 
         let all = ancestors.map { ($0, 0) } + [(view, 0)] + replies
-        let mapped = all.map { BlueskyMapping.mapped($0.0, sourceID: item.sourceID, fetchedAt: now) }
+        let mapped = all.map { view, _ in
+            // The thread view shows a card's title and never its picture,
+            // so its size isn't looked up.
+            var entry = BlueskyMapping.mapped(view, sourceID: item.sourceID, fetchedAt: now)
+            entry?.lookups.cardImage = nil
+            return entry
+        }
+        let opened = ancestors.count
         let completed = await withTaskGroup(of: (Int, Item?).self) { group in
             for (index, entry) in mapped.enumerated() {
                 group.addTask { [resolver] in
-                    guard let entry else { return (index, nil) }
-                    return (index, entry.lookups.isEmpty ? entry.item : await BlueskyMapping.completing(entry, with: resolver))
+                    guard let entry, !entry.lookups.isEmpty else { return (index, entry?.item) }
+                    let isOpened = index == opened
+                    let completed = await withDeadline(isOpened ? MediaResolver.timeout : MediaResolver.threadTimeout) {
+                        await BlueskyMapping.completing(entry, with: resolver)
+                    }
+                    return (index, completed ?? entry.item)
                 }
             }
             var items = [Item?](repeating: nil, count: all.count)

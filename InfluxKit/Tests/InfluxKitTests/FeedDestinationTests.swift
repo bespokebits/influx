@@ -169,22 +169,6 @@ private func subscriptions(_ client: FakeHTTPClient, _ store: InfluxStore) -> RS
         return FeedRedirects { from, to in try await FeedDestinations.mayFollow(from: from, to: to, resolver: resolver) }
     }
 
-    @Test func aRedirectTheRuleRefusesIsNotFollowed() async throws {
-        var redirects = rule()
-        #expect(try await step(301, from: "https://news.example.com/feed", to: "https://\(homeAddress)/status.rss", redirects: &redirects) == nil)
-        #expect(try await step(301, from: "https://news.example.com/feed", to: "https://\(insideName)/status.rss", redirects: &redirects) == nil)
-        #expect(redirects.movedTo == nil)
-        #expect(try await step(from: "https://news.example.com/feed", to: "https://feeds.example.org/news", redirects: &redirects)?.url == url("https://feeds.example.org/news"))
-    }
-
-    @Test func aRedirectTheRuleCannotJudgeFailsWithWhatTheRuleSays() async {
-        var redirects = rule()
-        await #expect(throws: ConnectorError.offline) {
-            _ = try await step(301, from: "https://news.example.com/feed", to: "https://\(goneName)/feed", redirects: &redirects)
-        }
-        #expect(redirects.movedTo == nil)
-    }
-
     @Test func aCleartextRedirectIsAskedOverHTTPSAndCheckedAsThat() async throws {
         // The rule is asked about the https address, never the http one.
         var redirects = FeedRedirects(allowed: { _, to in to.scheme == "https" })

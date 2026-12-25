@@ -38,12 +38,6 @@ struct FeedViewPost: Decodable, Sendable {
     var post: PostView
     var reply: ReplyRef?
     var reason: Reason?
-
-    init(post: PostView, reply: ReplyRef? = nil, reason: Reason? = nil) {
-        self.post = post
-        self.reply = reply
-        self.reason = reason
-    }
 }
 
 /// `app.bsky.actor.defs#profileViewBasic`
@@ -80,12 +74,6 @@ struct ViewerState: Decodable, Sendable, Hashable {
     var bookmarked: Bool?
 
     enum CodingKeys: String, CodingKey { case like, repost, bookmarked }
-
-    init(like: String? = nil, repost: String? = nil, bookmarked: Bool? = nil) {
-        self.like = like
-        self.repost = repost
-        self.bookmarked = bookmarked
-    }
 
     /// Lenient: a field of a shape Influx doesn't expect is left unset rather
     /// than dropping the post.
@@ -241,8 +229,6 @@ enum Reason: Decodable, Sendable {
 struct AspectRatio: Decodable, Sendable, Hashable {
     var width: Double
     var height: Double
-
-    var value: Double? { width > 0 && height > 0 ? width / height : nil }
 
     /// The size in whole pixels, which is what the lexicon gives.
     var pixels: (width: Int, height: Int)? {

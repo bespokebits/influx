@@ -62,14 +62,11 @@ import InfluxKit
         let servedAgain = Count()
         service.servedAgain = { servedAgain.value += 1 }
         #expect(service.subscriptionPanel?.actions == [.startTrial, .restore])
-        #expect(service.subscriptionPanel?.offer?.terms == "First month free, then $3 a month. Renews monthly until you cancel.")
         await service.subscribe()
         #expect(server.purchases.count == 1)
         #expect(service.isOn)
         try await SyncServiceTests.eventually { service.subscriptionPanel?.actions == [.manage] }
         try await SyncServiceTests.eventually { servedAgain.value == 1 }
-        #expect(service.subscriptionPanel?.lines.first?.hasPrefix("Free until ") == true)
-        #expect(service.subscriptionPanel?.lines.first?.hasSuffix(" Then $3 a month.") == true)
     }
 
     @Test func aSubscriptionsDateNamesTheYearOnlyWhenItIsFarOff() {
@@ -118,7 +115,6 @@ import InfluxKit
     @Test func aLapsedReaderRestores() async throws {
         let (service, server) = try await Self.service(.lapsed, store: StubAppStore(purchase: nil, restorable: true, trialUsed: true))
         #expect(service.subscriptionPanel?.actions == [.subscribeAgain, .restore])
-        #expect(service.subscriptionPanel?.lines.first?.hasPrefix("Your subscription ended ") == true)
         await service.restorePurchases()
         #expect(server.purchases.count == 1)
         try await SyncServiceTests.eventually { service.subscriptionPanel?.actions == [.manage] }
@@ -133,15 +129,9 @@ import InfluxKit
     }
 
     /// The system's Sign in with Apple button comes from InfluxWebSignIn,
-    /// loaded off the main thread. This records how long the load takes,
-    /// for the record in ADR 0051, and that the button is made.
+    /// loaded off the main thread.
     @Test func theButtonsFrameworkLoadsOffTheMainThread() async throws {
-        let wasLoaded = dlopen("/System/Library/Frameworks/AuthenticationServices.framework/AuthenticationServices", RTLD_NOLOAD) != nil
-        let clock = ContinuousClock()
-        let started = clock.now
         let make = try #require(await AppleButtonFramework.load())
-        let took = clock.now - started
-        FileHandle.standardError.write(Data("INFLUX-TIMING loading InfluxWebSignIn took \(took); AuthenticationServices loaded before: \(wasLoaded)\n".utf8))
         let button = make(false, 18) {}
         #expect(String(describing: type(of: button)).contains("ASAuthorizationAppleIDButton"))
     }

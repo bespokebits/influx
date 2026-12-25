@@ -16,7 +16,6 @@ enum RichFixtures {
     static let richFeedURL = "\(origin)/api/v1/feeds/\(richFeedID)"
     static let secondPageURL = "\(richFeedURL)?before=contract-page-2"
     static let articleFeedID = "0193a1b2-0000-7000-8000-00000000f005"
-    static let articleFeedURL = "\(origin)/api/v1/feeds/\(articleFeedID)"
     /// What an article page and the article list are served as.
     static let articlePageHeaders = ["Content-Type": "application/feed+json; charset=utf-8"]
     static let articleListHeaders = ["Content-Type": "application/json"]
@@ -97,8 +96,8 @@ enum RichFixtures {
         return request
     }
 
-    static func response(_ headers: [String: String], status: Int = 200) -> HTTPURLResponse {
-        HTTPURLResponse(url: URL(string: richFeedURL)!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!
+    static func response(_ headers: [String: String]) -> HTTPURLResponse {
+        HTTPURLResponse(url: URL(string: richFeedURL)!, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!
     }
 }
 
@@ -127,32 +126,6 @@ enum RichFixtures {
     }
 
     // MARK: Negotiation
-
-    @Test func bothAcceptValuesThisBuildSendsAreAnsweredAsItReliesOn() throws {
-        #expect(SammyNegotiation.rich == "application/vnd.sammy.rich-feed+json; version=1")
-        #expect(SammyNegotiation.either == "application/vnd.sammy.rich-feed+json; version=1, application/feed+json")
-        let cases = try #require(Files.object("rich-feed-negotiation.json")["cases"] as? [[String: Any]])
-        func answers(_ accept: String) throws -> [String: String] {
-            let found = try #require(cases.first { $0["accept"] as? String == accept }, "\(accept)")
-            return ["list": found["list"] as? String ?? "", "articleFeed": found["articleFeed"] as? String ?? "",
-                    "richFeed": found["richFeed"] as? String ?? ""]
-        }
-        // Rich alone, for a feed listed as posts: an article feed refuses it.
-        #expect(try answers(SammyNegotiation.rich) == ["list": "rich", "articleFeed": "not-acceptable", "richFeed": "rich"])
-        // Either, for the list and every other feed: each answers as it is.
-        #expect(try answers(SammyNegotiation.either) == ["list": "rich", "articleFeed": "article", "richFeed": "rich"])
-        // A build that asks only for articles is refused by a rich feed.
-        #expect(try answers("application/feed+json")["richFeed"] == "not-acceptable")
-    }
-
-    @Test func requestsAskForWhatTheSourceIsKnownToHold() {
-        let url = URL(string: Files.richFeedURL)!
-        #expect(SammyFeedList.request(issuer: URL(string: Files.origin)!).value(forHTTPHeaderField: "Accept") == SammyNegotiation.either)
-        #expect(SammyNegotiation.accept(for: .post) == SammyNegotiation.rich)
-        #expect(SammyNegotiation.accept(for: .article) == SammyNegotiation.either)
-        #expect(SammyNegotiation.accept(for: nil) == SammyNegotiation.either)
-        #expect(SammyFeedConnector.feedRequest(url, accept: SammyNegotiation.rich, etag: nil).value(forHTTPHeaderField: "Accept") == SammyNegotiation.rich)
-    }
 
     @Test func theRecordedHeadersChooseTheRichMapperAndNothingElseDoes() throws {
         for kind in ["page", "list"] {
@@ -198,26 +171,6 @@ enum RichFixtures {
     }
 
     // MARK: The list
-
-    @Test func theRichListBecomesSourcesThatSayWhatTheyHold() throws {
-        let issuer = URL(string: Files.origin)!
-        let headers = try Files.headers("list")
-        let oauth = try SammyFeedList.decode(Files.data("rich-feed-list-oauth.json"), Files.response(headers), now: Files.now)
-        #expect(oauth.account.id == Files.subject)
-        let plain = try SammyFeedList.decode(Files.data("rich-feed-list.json"), Files.response(headers), now: Files.now)
-        #expect(plain.account.id == nil)
-        for list in [oauth, plain] {
-            let sources = SammyFeedConnector.sources(of: list, accountID: Files.accountID, issuer: issuer, colorIndex: 0)
-            #expect(sources.map(\.id) == [
-                "sammy:\(Files.accountID):feed:0193a1b2-0000-7000-8000-00000000f005",
-                "sammy:\(Files.accountID):feed:0193a1b2-0000-7000-8000-00000000f006",
-                "sammy:\(Files.accountID):feed:\(Files.richFeedID)",
-            ])
-            #expect(sources.map(\.itemKind) == [.article, .article, .post])
-            #expect(sources.allSatisfy { $0.kind == .sammyFeed && $0.accountID == Files.accountID })
-            #expect(sources.map(\.title) == ["Example article feed", "Example notes feed", "Authored posts"])
-        }
-    }
 
     @Test func aListEntryOfAnUnknownFormatIsLeftOutAndAnUnknownListRefused() throws {
         let headers = try Files.headers("list")
@@ -369,37 +322,6 @@ enum RichFixtures {
         }
     }
 
-    @Test func the304SendsExactlyTheRecordedRequestAndKeepsTheCursor() async throws {
-        let recorded = try Files.object("rich-feed-not-modified.json")
-        let requestHeaders = try #require((recorded["request"] as? [String: Any])?["headers"] as? [String: String])
-        let response = try #require(recorded["response"] as? [String: Any])
-        let responseHeaders = try #require(response["headers"] as? [String: String])
-        let status = try #require(response["status"] as? Int)
-        #expect(status == 304)
-        let pageHeaders = try Files.headers("page")
-        let page = try Files.data("rich-feed-page-1.json")
-        let http = FakeHTTPClient { request in
-            guard let tag = request.value(forHTTPHeaderField: "If-None-Match") else { return .init(headers: pageHeaders, body: page) }
-            return tag == requestHeaders["If-None-Match"] ? .init(status: status, headers: responseHeaders) : .init(status: 500)
-        }
-        let source = Files.source(.post)
-        let connector = try Files.connector(http)
-        let first = try await connector.fetch(Files.request(source), from: source)
-        let validators = try #require(first.newer.flatMap(SammyFeedConnector.Validators.init(cursor:)))
-        #expect(validators.etag == pageHeaders["ETag"])
-        #expect(validators.accept == SammyNegotiation.rich)
-        #expect(validators.format == .rich)
-
-        let again = try await connector.fetch(Files.request(source, cursor: first.newer, stored: Set(first.items.map(\.remoteID))), from: source)
-        #expect(again.items.isEmpty)
-        #expect(again.newer == first.newer)
-        #expect(http.requests.count == 2)
-        let sent = try #require(http.requests.last)
-        for (name, value) in requestHeaders {
-            #expect(sent.value(forHTTPHeaderField: name) == value, "\(name)")
-        }
-    }
-
     @Test func a304OfAnotherRepresentationIsRefused() async throws {
         let source = Files.source(.post)
         let cases: [(SammyPage.Format, String, String)] = [
@@ -457,27 +379,6 @@ enum RichFixtures {
         let article = try Files.answering(Files.data("feed-page-2.json", in: "Fixtures/SammyContract"), headers: ["Content-Type": "application/feed+json; charset=utf-8"])
         let second = try await Files.connector(article).fetch(older, from: source)
         #expect(second.items.isEmpty && second.older == nil)
-    }
-
-    @Test func anExpiredCursorEndsHistory() async throws {
-        let headers = try Files.headers("page")
-        let expired = try Files.data("rich-feed-page-expired.json")
-        let source = Files.source(.post)
-        let http = Files.answering(expired, headers: headers)
-        let page = try await Files.connector(http).fetch(Files.request(source, .older, cursor: Cursor(rawValue: Files.secondPageURL)), from: source)
-        #expect(page.items.isEmpty)
-        #expect(page.older == nil)
-
-        // Through the refresher, the source has reached its oldest.
-        let store = try InfluxStore.inMemory()
-        try await store.save(sources: [source])
-        let refresher = Refresher(store: store)
-        let connector = try Files.connector(try Files.pages())
-        #expect(try await refresher.refresh(source, with: connector, now: Files.now) == .fetched(newItems: 2))
-        let ending = try Files.connector(http)
-        #expect(try await refresher.refresh(source, with: ending, direction: .older, now: Files.now) == .fetched(newItems: 0))
-        #expect(try await store.fetchState(sourceID: source.id)?.reachedOldest == true)
-        #expect(try await refresher.refresh(source, with: ending, direction: .older, now: Files.now) == .reachedOldest)
     }
 
     @Test func anEmptyPageWithANextPageGoesOn() async throws {

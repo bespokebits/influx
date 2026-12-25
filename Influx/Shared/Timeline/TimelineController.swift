@@ -131,10 +131,15 @@ final class TimelineController {
     #if os(iOS)
     /// Sample only while the cover is up. A cache hit alone doesn't say
     /// whether the collection has put the bitmap into its cell yet.
-    static func visibleContent(in store: InfluxStore) -> SyncingGate.Content {
+    ///
+    /// `isRefreshing`: whether the feeds or accounts are being fetched. A
+    /// screen with posts doesn't wait for that, since new posts arrive
+    /// below the reader; one with none does, for a moment, so it doesn't
+    /// lift on an empty timeline that is about to fill.
+    static func visibleContent(in store: InfluxStore, isRefreshing: Bool = false) -> SyncingGate.Content {
         let open = started.allObjects.filter { $0.store === store && $0.isOpen }
         guard !open.isEmpty else { return .drawing }
-        var loading = false
+        var loading = isRefreshing && open.allSatisfy { $0.model.count == 0 }
         for timeline in open {
             guard !timeline.isUpdating, timeline.latest == nil, !timeline.showsOpeningWindow else { return .drawing }
             if timeline.model.count == 0 {
@@ -358,7 +363,7 @@ final class TimelineController {
                     async let stored = try? store.lastReadMarker(viewID: viewID)
                     async let place = try? store.readingPlace(viewID: viewID)
                     let opening = await TimelineOpening(marker: Self.furthest(stored, Self.recentMarkers[recentKey]),
-                                                        place: PlaceTracker.standing(place, Self.recentPlaces[recentKey]), rows: [])
+                                                        place: place, rows: [])
                     self?.begin(with: opening)
                 }
             }
@@ -414,7 +419,7 @@ final class TimelineController {
         openingMarker = opened
         marker = opened
         savedMarkerKey = opened?.mergeKey
-        tracker.begin(with: opening.place)
+        tracker.begin(with: opening.place, writing: Self.recentPlaces[recentKey])
         guard !opening.rows.isEmpty else { return }
         LaunchClock.mark("rows")
         prepared = opening.prepared
@@ -459,11 +464,6 @@ final class TimelineController {
     func image(forRow index: Int) -> CGImage? {
         guard index < model.count else { return nil }
         return images.image(for: model.rows[index], geometry: model.geometries[index])
-    }
-
-    func accessibilityLabel(forRow index: Int) -> String {
-        guard index < model.count else { return "" }
-        return RowText.accessibilityLabel(model.rows[index])
     }
 
     /// The row's VoiceOver text, built only when something asks for it:
@@ -816,7 +816,8 @@ final class TimelineController {
         let last = lastRowOnScreen()
         tellStore(rowToHoldBelow: rowToHoldBelow(lastOnScreen: last))
         let count = last.map { model.count - ($0 + 1) } ?? 0
-        probe()
+        // The pause after scrolling writes the settled place.
+        if !readerIsMoving || AppSettings.syncDrivePeriod > 0 { probe() }
         guard count != shownUnread else { return }
         let time = ContinuousClock.now
         guard now || count == 0 || unreadShownAt.duration(to: time) >= .milliseconds(200) else { return }
@@ -1406,6 +1407,15 @@ final class TimelineController {
             let outcome = try? await store.moveReadingPlace(viewID: viewID, to: (place.sortDate, place.mergeKey), at: place.updatedAt,
                                                             knowing: save.knowing, because: save.why)
             self?.wrote(save, as: outcome)
+            // Another timeline may have opened on this move meanwhile.
+            let settled: ReadingPlace? = switch outcome {
+            case .moved(let stored), .unchanged(let stored), .stayedLocal(let stored): stored
+            case nil: try? await store.readingPlace(viewID: viewID)
+            }
+            guard let settled, settled.identity != place.identity else { return }
+            for timeline in Self.started.allObjects where timeline !== self && timeline.recentKey == recentKey {
+                if timeline.tracker.holdsFallen(place) { timeline.placeArrived(settled) }
+            }
         }
     }
 

@@ -41,12 +41,25 @@ private func status(_ id: String, account: String, content: String = "<p>Hi</p>"
         #expect(noPicture.boostedByAvatar == nil)
     }
 
-    @Test func cardsKeepTheirDescription() throws {
-        let card = #", "card": {"url": "https://news.example/a", "title": "Big news", "description": "What happened today.", "provider_name": "News", "image": "https://news.example/a.jpg", "width": 1200, "height": 630}"#
-        let item = try #require(MastodonMapper.item(from: try mastodonStatus(status("4", account: account("8", "daisy"), extra: card)),
-                                                    source: home.id, instanceHost: "example.social", fetchedAt: fetchedAt))
-        #expect(item.linkCard?.summary == "What happened today.")
-        #expect(item.linkCard?.image?.width == 1200)
+    /// Mastodon gives a video's card the size of the player, not of the
+    /// picture, which must not make it a small picture on its card or a quote's.
+    @Test func aVideosCardKeepsItsShapeAndNotItsPlayersSize() throws {
+        func card(_ type: String, _ width: Int, _ height: Int) -> String {
+            #", "card": {"url": "https://video.example/w", "title": "A film", "description": "", "type": "\#(type)", "provider_name": "Video", "image": "https://video.example/w.jpg", "width": \#(width), "height": \#(height)}"#
+        }
+        func item(_ extra: String) throws -> Item {
+            try #require(MastodonMapper.item(from: try mastodonStatus(status("5", account: account("8", "daisy"), extra: extra)),
+                                             source: home.id, instanceHost: "example.social", fetchedAt: fetchedAt))
+        }
+        func size(_ image: Item.Media?) -> [Int?] { [image?.width, image?.height] }
+        #expect(try size(item(card("video", 200, 113)).linkCard?.image) == [480, 271])
+        #expect(try size(item(card("video", 640, 360)).linkCard?.image) == [640, 360])
+        // A link's is the picture's own, however small.
+        #expect(try size(item(card("link", 200, 113)).linkCard?.image) == [200, 113])
+        #expect(try item(card("video", 0, 0)).linkCard?.image == nil)
+        let quoted = status("6", account: account("9", "wnba"), extra: card("video", 200, 113))
+        #expect(try size(item(#", "quote": {"state": "accepted", "quoted_status": \#(quoted)}"#).quote?.image) == [480, 271])
+        #expect(MastodonMapper.stillWidth >= MediaGrid.leastCardWidth)
     }
 
     @Test func acceptedQuotesAreKept() throws {
@@ -190,15 +203,6 @@ private func status(_ id: String, account: String, content: String = "<p>Hi</p>"
             """) == "https://example.com/icon.png")
     }
 
-    @Test func aPlainHTTPFeedIconIsPassedOver() throws {
-        #expect(try icon("""
-            <rss><channel><title>E</title><link>https://www.example.org/</link>
-            <image><url>http://www.example.org/logo.png</url></image>
-            <item><title>A</title><link>https://www.example.org/a</link></item>
-            </channel></rss>
-            """) == "https://www.example.org/apple-touch-icon.png")
-    }
-
     @Test func otherwiseTheSitesTouchIcon() throws {
         #expect(try icon("""
             <rss><channel><title>E</title><link>https://www.example.org/</link>
@@ -235,6 +239,19 @@ private func status(_ id: String, account: String, content: String = "<p>Hi</p>"
     @Test func relativeIconsResolveAgainstTheFirstBase() {
         let html = #"<link rel="apple-touch-icon" href="icon.png"><base href="https://cdn.example.com/site/"><base href="/ignored/">"#
         #expect(SiteIcon.parse(html, at: page) == "https://cdn.example.com/site/icon.png")
+    }
+
+    /// Only the first base counts, as in a browser. One that is no address
+    /// leaves the page's own; it never hands the icon to a later one's host.
+    @Test func aFirstBaseThatIsNoAddressLeavesThePagesOwn() {
+        for base in ["https://exa mple.com:port/", "http://[bad"] {
+            let html = #"<link rel="apple-touch-icon" href="icon.png"><base href="\#(base)"><base href="https://other.example.com/">"#
+            #expect(SiteIcon.parse(html, at: page) == "https://www.example.com/icon.png")
+        }
+        // A base with no address at all, as one that only names a target,
+        // is not the first.
+        let html = #"<base target="_blank"><base href="https://cdn.example.com/"><link rel="apple-touch-icon" href="icon.png">"#
+        #expect(SiteIcon.parse(html, at: page) == "https://cdn.example.com/icon.png")
     }
 
     @Test func plainIconsOnlyWhenLargeEnough() {

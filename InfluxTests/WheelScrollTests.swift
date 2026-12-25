@@ -62,6 +62,8 @@ struct WheelScrollTests {
     }
 
     @Test func aDirectScrollCancelsAnInFlightAnimatedScroll() async throws {
+        UserDefaults.standard.register(defaults: ["InfluxShowScrollDiagnostics": true])
+        defer { UserDefaults.standard.register(defaults: ["InfluxShowScrollDiagnostics": false]) }
         let controller = TimelineViewController(app: .sample(count: 200), viewID: "all",
                                                 jumps: TimelineJumps(), items: TimelineItems())
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 900),
@@ -101,6 +103,22 @@ struct WheelScrollTests {
         // not snap the viewport back to `animatedTarget`.
         try await Task.sleep(for: .milliseconds(400))
         #expect(abs(controller.viewportTop - directTarget) < 1)
+
+        // Exercise real input on the same timeline. The cancelled animation
+        // and any late row updates must leave the reader where they scrolled.
+        controller.resetDiagnostics()
+        let beforeWheel = controller.viewportTop
+        for _ in 0..<5 {
+            scrollView.scrollWheel(with: try wheel(lines: -3))
+            try await Task.sleep(for: .milliseconds(66))
+        }
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(controller.viewportTop - beforeWheel >= 15 * TimelineScrollView.wheelLineScroll * 0.9)
+        let beforeTrackpad = controller.viewportTop
+        scrollView.scrollWheel(with: try pixels(-120))
+        try await wait("the trackpad to move the timeline") { controller.viewportTop > beforeTrackpad }
+        #expect(controller.viewportTop > beforeTrackpad)
+        #expect(controller.diagnosticsText?.contains("hitch") == true)
     }
 
     @Test func anOffScreenWindowMovesImmediatelyWhenAskedToAnimate() async throws {
@@ -123,67 +141,7 @@ struct WheelScrollTests {
         #expect(abs(controller.viewportTop - target) < 1)
     }
 
-    /// Wheels through the sample timeline for a few seconds, a three-line
-    /// notch at a time as a quick spin would, and prints the hitch counter.
-    /// The Test configuration is a debug build, so its figure is a
-    /// pessimistic bound on the real one.
-    @Test func wheelScrollingTheSampleTimeline() async throws {
-        let travelled = try await scrollSampleTimeline(label: "wheel scroll", every: .milliseconds(66)) { try wheel(lines: -3) }
-        #expect(travelled.points >= CGFloat(travelled.events) * 3 * TimelineScrollView.wheelLineScroll * 0.9)
-    }
-
-    /// The same distance per second as the wheel run, as a trackpad sends
-    /// it: a small precise step every frame or so, to tell hitches that come
-    /// from the speed apart from ones the wheel's bigger steps add.
-    @Test func trackpadScrollingTheSampleTimelineAtTheSameSpeed() async throws {
-        let travelled = try await scrollSampleTimeline(label: "trackpad scroll", every: .milliseconds(8)) { try pixels(-15) }
-        #expect(travelled.points > 0)
-    }
-
     // MARK: -
-
-    /// Sends `event` every `interval` for 8 s through the sample timeline
-    /// and prints the hitch counter as a INFLUX-PERF line.
-    private func scrollSampleTimeline(label: String, every interval: Duration,
-                                      event: () throws -> NSEvent) async throws -> (events: Int, points: CGFloat) {
-        UserDefaults.standard.register(defaults: ["InfluxShowScrollDiagnostics": true])
-        defer { UserDefaults.standard.register(defaults: ["InfluxShowScrollDiagnostics": false]) }
-        let controller = TimelineViewController(app: .sample(count: 2_000), viewID: "all",
-                                                jumps: TimelineJumps(), items: TimelineItems())
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 900),
-                              styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentViewController = controller
-        window.makeKeyAndOrderFront(nil)
-        defer {
-            controller.tearDown()
-            window.close()
-        }
-        let scrollView = controller.scrollView
-        try await wait("the sample timeline to load") {
-            (scrollView.documentView?.frame.height ?? 0) > scrollView.contentSize.height * 50
-        }
-        controller.setViewportTop(0, animated: false)
-        try await Task.sleep(for: .seconds(1))
-        // Only the scrolling frames count.
-        controller.resetDiagnostics()
-
-        let start = scrollView.contentView.bounds.minY
-        let clock = ContinuousClock()
-        let end = clock.now + .seconds(8)
-        var events = 0
-        while clock.now < end {
-            scrollView.scrollWheel(with: try event())
-            events += 1
-            try await Task.sleep(for: interval)
-        }
-        try await Task.sleep(for: .milliseconds(500))
-        let travelled = scrollView.contentView.bounds.minY - start
-        let report = controller.diagnosticsText ?? ""
-        print("INFLUX-PERF \(label): \(events) events, \(Int(travelled)) pt · \(report.replacingOccurrences(of: "\n", with: " · "))")
-        #expect(report.contains("hitch"))
-        return (events, travelled)
-    }
 
     private func wheel(lines: Int32) throws -> NSEvent {
         let event = try #require(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,

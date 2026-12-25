@@ -157,15 +157,6 @@ enum SammyMediaSources {
         var bitrate: Int
     }
 
-    /// A value that is nil, rather than failing what holds it, when it
-    /// doesn't decode.
-    private struct Lenient<Value: Decodable>: Decodable {
-        var value: Value?
-        init(from decoder: any Decoder) throws {
-            value = try? decoder.singleValueContainer().decode(Value.self)
-        }
-    }
-
     private static func answer(_ entry: Entry, keys: Set<String>, now: Date) -> SammyDirectAnswer {
         switch entry.use {
         case "gone": return keys == ["id", "use"] ? .gone : .grant

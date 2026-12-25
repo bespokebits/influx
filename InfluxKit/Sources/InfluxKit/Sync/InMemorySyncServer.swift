@@ -1,7 +1,7 @@
 import Foundation
 import Synchronization
 
-/// A sync server in memory, standing in for iCloud in tests and previews.
+/// A sync server in memory, standing in for iCloud in tests.
 /// It keeps the parts of CloudKit's behaviour the merge rules have to cope
 /// with: a change tag per record, a save rejected when the tag is stale,
 /// and a change token that only returns what happened after it.

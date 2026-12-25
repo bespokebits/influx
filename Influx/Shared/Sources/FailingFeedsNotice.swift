@@ -1,9 +1,8 @@
 import SwiftUI
 import InfluxKit
 
-/// Over the timeline while any feed has kept failing for more than a day
-///: names it, and opens Settings when tapped. It stays until
-/// the feed fetches again or is removed.
+/// Names a feed that has failed for more than a day and opens Settings
+/// on tap. Stays over the timeline until the feed fetches or is removed.
 struct FailingFeedsNotice: View {
     let feeds: Feeds
     let open: () -> Void

@@ -1,6 +1,5 @@
 import CoreGraphics
 import Foundation
-import ImageIO
 import Testing
 import InfluxKit
 @testable import Influx
@@ -29,6 +28,15 @@ import InfluxKit
         let geometry = RowLayout.geometry(for: scored, in: environment)
         let badge = try #require(geometry.badge)
         let title = try #require(geometry.title)
+        #expect(badge.width >= badge.height)
+        for score in [Item.Badge(text: "74", tone: .favorable), Item.Badge(text: "54", tone: .mixed), Item.Badge(text: "31", tone: .unfavorable)] {
+            let article = try await row(badge: score)
+            for dark in [false, true] {
+                let style = RowEnvironment(width: 390, scale: 2, dark: dark, typography: Typography(scale: 1))
+                let layout = RowLayout.geometry(for: article, in: style)
+                #expect(RowRenderer.render(article, geometry: layout, in: style)?.image != nil)
+            }
+        }
         #expect(badge.maxY < title.minY)
         #expect(badge.minX == title.minX)
         // The row grows by the badge's line, and nothing else moves.
@@ -38,37 +46,5 @@ import InfluxKit
         #expect(RowText.accessibilityLabel(scored).contains("Score 74, favorable. Example Film"))
         #expect(RowText.accessibilityLabel(scored).contains("🟢 74"))
         #expect(!RowText.accessibilityLabel(plain).contains("Score"))
-    }
-
-    @Test(arguments: [false, true])
-    func theRowIsDrawnWithItsBadgeAndGlyph(dark: Bool) async throws {
-        let environment = RowEnvironment(width: 390, scale: 2, dark: dark, typography: Typography(scale: 1))
-        var images: [CGImage] = []
-        for badge in [Item.Badge(text: "74", tone: .favorable), Item.Badge(text: "54", tone: .mixed), Item.Badge(text: "31", tone: .unfavorable)] {
-            let scored = try await row(badge: badge)
-            let geometry = RowLayout.geometry(for: scored, in: environment)
-            let image = try #require(RowRenderer.render(scored, geometry: geometry, in: environment)?.image)
-            images.append(image)
-        }
-        // Kept with the test results as the row's evidence in each
-        // appearance.
-        Attachment.record(try png(stacking: images), named: "sammy-row-\(dark ? "dark" : "light").png")
-    }
-
-    private func png(stacking images: [CGImage]) throws -> Data {
-        let width = images.map(\.width).max() ?? 1
-        let height = images.map(\.height).reduce(0, +)
-        let context = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-                                             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        var y = height
-        for image in images {
-            y -= image.height
-            context.draw(image, in: CGRect(x: 0, y: y, width: image.width, height: image.height))
-        }
-        let data = NSMutableData()
-        let destination = try #require(CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil))
-        CGImageDestinationAddImage(destination, try #require(context.makeImage()), nil)
-        #expect(CGImageDestinationFinalize(destination))
-        return data as Data
     }
 }

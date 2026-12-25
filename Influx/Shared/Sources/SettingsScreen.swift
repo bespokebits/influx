@@ -358,12 +358,11 @@ struct SourceRow: View {
 /// A source's coloured dot.
 struct SourceDot: View {
     let color: Color
-    var size: CGFloat = 8
 
     var body: some View {
         Circle()
             .fill(color)
-            .frame(width: size, height: size)
+            .frame(width: 8, height: 8)
             .accessibilityHidden(true)
     }
 }

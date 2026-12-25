@@ -119,7 +119,7 @@ struct ReaderPage: View {
                     Text(quote.authorName).font(.headline)
                     Text(quote.authorHandle).font(.caption)
                     Text(quote.body).font(.system(.title3, design: .serif)).textSelection(.enabled)
-                    if let image = quote.image { RemoteImage(media: image) }
+                    if let image = quote.image { RemoteImage(media: image).keepingPictureSize(image) }
                     if let address = quote.url, let url = URL(string: address), ["https", "http"].contains(url.scheme?.lowercased()) {
                         Divider()
                         ReaderExternalLinks(url: url)
@@ -154,13 +154,8 @@ private struct ThreadPage: View {
     @State private var ownBookmarks: Set<String> = []
     @State private var notice: String?
     @State private var replyTarget: Item?
-    @State private var shownImage: ShownImage?
+    @State private var shownPictures: PostPictures?
     @Environment(\.isTopReaderPage) private var isTopPage
-
-    private struct ShownImage: Identifiable {
-        let media: Item.Media
-        var id: String { media.url }
-    }
 
     var body: some View {
         ScrollViewReader { scroller in
@@ -230,9 +225,9 @@ private struct ThreadPage: View {
         .onAppear { refreshActions() }
         .onChange(of: isTopPage) { if isTopPage { refreshActions() } }
         #if os(iOS)
-        .fullScreenCover(item: $shownImage) { shown in ImageViewer(media: shown.media) { shownImage = nil } }
+        .fullScreenCover(item: $shownPictures) { shown in ImageViewer(shown) { shownPictures = nil } }
         #else
-        .sheet(item: $shownImage) { shown in ImageViewer(media: shown.media) { shownImage = nil } }
+        .sheet(item: $shownPictures) { shown in ImageViewer(shown) { shownPictures = nil } }
         #endif
     }
 
@@ -251,7 +246,7 @@ private struct ThreadPage: View {
                               longform: article.map { ArticleDestination.Longform.article($0) },
                               opensThread: opensThread,
                               actions: ownBookmark ? [.bookmark] : [.boost, .like, .bookmark],
-                              reply: interactions.replyConnector(for: item) == nil ? nil : { replyTarget = item }, open: open) { toggle in
+                              reply: interactions.replyConnector(for: item) == nil ? nil : { replyTarget = item }, open: { open(item, at: $0) }) { toggle in
             // Shows the change at once, as the timeline does.
             let viewer = shown.viewer ?? Item.Viewer()
             if viewer.unconfirmed != true { viewers[shown.mergeKey] = viewer.applying(viewer.action(toggle)) }
@@ -271,16 +266,17 @@ private struct ThreadPage: View {
     }
 
     /// A video or gif plays as it does from the timeline; an image opens
-    /// as large as fits.
-    private func open(_ media: Item.Media) {
+    /// as large as fits, with the post's others beside it.
+    private func open(_ item: Item, at index: Int) {
+        let media = item.media[index]
         if VideoPlayback.canPlay(media) {
             #if os(iOS)
             VideoPlayback.play(media, from: Self.topViewController())
             #else
             VideoPlayback.play(media, from: nil)
             #endif
-        } else if media.kind == .image {
-            shownImage = ShownImage(media: media)
+        } else {
+            shownPictures = PostPictures(in: item.media, openedAt: index)
         }
     }
 
@@ -307,9 +303,11 @@ private struct ThreadPage: View {
         }
     }
 
-    /// Finds which of `posts` have Influx's own bookmark, with its state.
+    /// Finds which of `posts` have Influx's own bookmark, with its state. A
+    /// post that came with its service's viewer state never has one, so the
+    /// store isn't asked about it.
     private func findOwnBookmarks(of posts: [Item]) async {
-        for item in posts {
+        for item in posts where item.viewer == nil {
             guard let viewer = await interactions.ownBookmark(of: item) else { continue }
             ownBookmarks.insert(item.mergeKey)
             viewers[item.mergeKey] = viewer
@@ -356,7 +354,8 @@ private struct ThreadPostView: View {
     /// The icons under the post, shown when it has viewer state.
     let actions: [RowAction]
     let reply: (() -> Void)?
-    let open: (Item.Media) -> Void
+    /// Opens what is at a place in the post's media.
+    let open: (Int) -> Void
     let toggle: (Item.Viewer.Toggle) -> Void
 
     /// Replies nest, but never so deep the text gets too narrow to read.
@@ -380,9 +379,11 @@ private struct ThreadPostView: View {
                     .background(Color.paint(Broadsheet.wash))
                 }
             }
-            ForEach(Array(item.media.prefix(4).enumerated()), id: \.offset) { _, media in
-                Button { open(media) } label: { RemoteImage(media: media) }
+            ForEach(Array(item.media.prefix(4).enumerated()), id: \.offset) { index, media in
+                Button { open(index) } label: { RemoteImage(media: media) }
                     .buttonStyle(.plain)
+                    .accessibilityIdentifier("thread-media")
+                    .keepingPictureSize(media)
             }
             if let quote = item.quote {
                 ThreadQuoteCard(quote: quote).padding(.top, 4)
@@ -535,7 +536,7 @@ struct ThreadQuoteCard: View {
     private var card: some View {
         VStack(alignment: .leading, spacing: 0) {
             if !quote.isUnavailable, let image = quote.image {
-                RemoteImage(media: image, maxHeight: 280)
+                RemoteImage(media: image, maxHeight: 280).keepingPictureSize(image, maxHeight: 280)
             }
             VStack(alignment: .leading, spacing: 4) {
                 if quote.isUnavailable {
@@ -576,6 +577,17 @@ struct ThreadQuoteCard: View {
     }
 }
 
+extension View {
+    /// Keeps a `RemoteImage` of `media` at the left of its column, as the
+    /// timeline does (an article's page centres it), and no wider than its
+    /// picture: a small one isn't blown up, and beside a narrow one nothing
+    /// answers a tap.
+    func keepingPictureSize(_ media: Item.Media, maxHeight: CGFloat = 420, alignment: Alignment = .leading) -> some View {
+        frame(maxWidth: MediaGrid.widest(media, maxHeight: maxHeight, enlarging: MediaGrid.enlarging(media)))
+            .frame(maxWidth: .infinity, alignment: alignment)
+    }
+}
+
 /// An image or a video's still, loaded at the size it is shown through the
 /// pinned media loader, with its box sized before it loads. In `.fill`
 /// mode it fills its box (a thread's tiles); in `.fit` mode the whole
@@ -588,6 +600,17 @@ struct RemoteImage: View {
     var pixels: Int?
     @State private var image: CGImage?
     @Environment(\.displayScale) private var scale
+
+    init(media: Item.Media, maxHeight: CGFloat = 420, contentMode: ContentMode = .fill, pixels: Int? = nil) {
+        self.media = media
+        self.maxHeight = maxHeight
+        self.contentMode = contentMode
+        self.pixels = pixels
+        // An image that is ready at a known size shows at once.
+        if let pixels, media.kind == .image {
+            _image = State(initialValue: MediaImages.shared.image(for: MediaRequest(url: media.url, pixels: pixels)))
+        }
+    }
 
     var body: some View {
         let aspect = CGFloat(media.aspect)
@@ -618,44 +641,3 @@ struct RemoteImage: View {
             }
     }
 }
-
-/// An image opened from the timeline or a thread: all of it, as large as
-/// fits, with pinch-to-zoom on iOS.
-struct ImageViewer: View {
-    let media: Item.Media
-    var close: () -> Void
-
-    var body: some View {
-        ZStack(alignment: .topTrailing) {
-            Color.black.ignoresSafeArea()
-            #if os(iOS)
-            ZoomableImageView(media: media, close: close)
-                .ignoresSafeArea()
-            #else
-            // Decoded at its own size (within the decode budget), so text in
-            // a screenshot stays sharp at full screen.
-            RemoteImage(media: media, maxHeight: .infinity, contentMode: .fit,
-                        pixels: MediaGrid.largestDecode(pixelWidth: media.width, pixelHeight: media.height))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            #endif
-            Button("Done", action: close)
-                .buttonStyle(InkPillStyle())
-                .padding(16)
-                .accessibilityIdentifier("image-done")
-        }
-        #if os(macOS)
-        .onTapGesture(perform: close)
-        .frame(minWidth: 480, idealWidth: Self.idealSize(media).width, minHeight: 360, idealHeight: Self.idealSize(media).height)
-        #endif
-    }
-
-    #if os(macOS)
-    /// The window's first size: the image's own shape, at most 1100 by 800
-    /// points, so a tall or wide image isn't letterboxed in a fixed window.
-    static func idealSize(_ media: Item.Media) -> CGSize {
-        let fit = min(1100 / CGFloat(media.width), 800 / CGFloat(media.height), 1)
-        return CGSize(width: max(480, CGFloat(media.width) * fit), height: max(360, CGFloat(media.height) * fit))
-    }
-    #endif
-}
-

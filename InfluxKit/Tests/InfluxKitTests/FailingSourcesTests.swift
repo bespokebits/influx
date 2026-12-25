@@ -17,10 +17,11 @@ import Testing
         return state
     }
 
-    @Test func aProblemUnderADayIsQuiet() {
+    @Test(arguments: [0.0, FailingSources.threshold - 60])
+    func aProblemIsQuietUntilAnotherAttemptAfterADay(triedAfter: TimeInterval) {
         let states = [
-            state("feed", failing: .offline, since: t0, tried: t0 + day - 60),
-            state("other", succeeded: t0 + day),
+            state("feed", failing: .offline, since: t0, tried: t0 + triedAfter),
+            state("other", succeeded: t0 + 2 * day),
         ]
         #expect(FailingSources.ids(in: states).isEmpty)
     }
@@ -33,30 +34,14 @@ import Testing
         #expect(FailingSources.ids(in: states) == ["feed"])
     }
 
-    @Test func aDeviceThatWasOfflineRaisesNothing() {
-        let states = [
-            state("feed", failing: .offline, since: t0, tried: t0 + day + 60),
-            state("other", failing: .offline, since: t0 + 10, tried: t0 + day + 60, succeeded: t0 - 60),
-        ]
-        #expect(FailingSources.ids(in: states).isEmpty)
-    }
-
-    @Test func aDeviceThatWentOfflineSinceRaisesNothing() {
-        // Another source fetched after the day was up, then the device lost
-        // its connection and every source failed.
+    @Test(arguments: [false, true])
+    func anOfflineDeviceRaisesNothing(fetchedBeforeGoingOffline: Bool) {
+        // Exercise both an outage from the start and losing the
+        // connection after another source fetched successfully.
+        let lastSuccess = fetchedBeforeGoingOffline ? t0 + day + 30 : t0 - 60
         let states = [
             state("feed", failing: .offline, since: t0, tried: t0 + day + 600),
-            state("other", failing: .offline, since: t0 + day + 600, tried: t0 + day + 600, succeeded: t0 + day + 30),
-        ]
-        #expect(FailingSources.ids(in: states).isEmpty)
-    }
-
-    @Test func aDayWithoutTryingAgainRaisesNothing() {
-        // The app was closed: the problem is old, but no attempt has
-        // failed since a day after it started.
-        let states = [
-            state("feed", failing: .offline, since: t0, tried: t0),
-            state("other", succeeded: t0 + 2 * day),
+            state("other", failing: .offline, since: t0 + day + 600, tried: t0 + day + 600, succeeded: lastSuccess),
         ]
         #expect(FailingSources.ids(in: states).isEmpty)
     }

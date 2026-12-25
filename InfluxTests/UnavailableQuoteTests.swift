@@ -34,24 +34,26 @@ import InfluxKit
     }
 
     @Test func itsBoxHasAFixedHeightSetByTheTextSizeAlone() async throws {
+        let short = try await row(.unavailable(url: "https://example.com/a"))
+        let long = try await row(.unavailable(url: "https://www.a-very-long-host-name-for-a-quoted-post.example.com/"
+                                              + String(repeating: "path/", count: 40)))
         for scale in [CGFloat(1), 1.6] {
             let type = Typography(scale: scale)
-            for width in [CGFloat(320), 390, 900] {
-                let environment = RowEnvironment(width: width, scale: 3, dark: false, typography: type)
-                var heights: Set<CGFloat> = []
-                for url in ["https://example.com/a", "https://www.a-very-long-host-name-for-a-quoted-post.example.com/"
-                            + String(repeating: "path/", count: 40)] {
-                    let geometry = RowLayout.geometry(for: try await row(.unavailable(url: url)), in: environment)
-                    let box = try #require(geometry.quote)
-                    #expect(geometry.quoteBody == nil && geometry.quoteImage == nil)
-                    // One line each: never wrapped, whatever the address.
-                    #expect(try #require(geometry.quoteHeader).height == Broadsheet.lineHeight(type.quoteUnavailable))
-                    #expect(try #require(geometry.quoteSite).height == Broadsheet.lineHeight(type.meta))
-                    #expect(abs(box.height - expectedHeight(type, site: true)) < 0.001)
-                    heights.insert(geometry.height)
-                }
-                #expect(heights.count == 1, "the row's height moved with the address at \(width) × \(scale)")
+            // The narrowest, where a line would wrap first.
+            let width = CGFloat(320)
+            let environment = RowEnvironment(width: width, scale: 3, dark: false, typography: type)
+            var heights: Set<CGFloat> = []
+            for article in [short, long] {
+                let geometry = RowLayout.geometry(for: article, in: environment)
+                let box = try #require(geometry.quote)
+                #expect(geometry.quoteBody == nil && geometry.quoteImage == nil)
+                // One line each: never wrapped, whatever the address.
+                #expect(try #require(geometry.quoteHeader).height == Broadsheet.lineHeight(type.quoteUnavailable))
+                #expect(try #require(geometry.quoteSite).height == Broadsheet.lineHeight(type.meta))
+                #expect(abs(box.height - expectedHeight(type, site: true)) < 0.001)
+                heights.insert(geometry.height)
             }
+            #expect(heights.count == 1, "the row's height moved with the address at \(width) × \(scale)")
         }
     }
 
@@ -115,28 +117,6 @@ import InfluxKit
     }
 
     // MARK: - The thread view
-
-    @MainActor
-    @Test(arguments: [false, true])
-    func theThreadsQuoteCardsAndNotesDraw(dark: Bool) throws {
-        let quote = Item.Quote(mergeKey: "q", url: "https://example.org/@trust/2001", authorName: "Riverside Trust",
-                               authorHandle: "@trust@example.org", body: "The boardwalk works finish this week.")
-        let note = try #require(PostThread(
-            ancestors: [], post: Item(sourceID: "s", remoteID: "f", kind: .post, mergeKey: "f", authorName: "A", authorHandle: "@a",
-                                      body: "x", url: "https://example.com/posts/f", publishedAt: .now, fetchedAt: .now),
-            replies: [], gaps: [.init(position: .ancestors, reason: .deleted), .init(position: .ancestors, reason: .unavailable)]
-        ).missingNote(at: .ancestors))
-        let pieces: [(String, AnyView)] = [
-            ("quote", AnyView(ThreadQuoteCard(quote: quote))),
-            ("unavailable", AnyView(ThreadQuoteCard(quote: .unavailable(url: "https://example.net/@notices/1134028")))),
-            ("missing", AnyView(ThreadMissingNoteView(note: note, wholeThread: (URL(string: "https://example.com/posts/f")!, "example.com")))),
-        ]
-        for (name, view) in pieces {
-            let image = try #require(snapshot(view, dark: dark))
-            #expect(image.width > 0 && image.height > 0)
-            Attachment.record(try png(image), named: "thread-\(name)-\(dark ? "dark" : "light").png")
-        }
-    }
 
     /// The unavailable card's lines are cut short, so its height doesn't
     /// move with its address.

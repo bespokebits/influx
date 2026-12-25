@@ -441,8 +441,8 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
             }
         case .video(let media):
             VideoPlayback.play(media, from: self)
-        case .image(let media):
-            let viewer = UIHostingController(rootView: ImageViewer(media: media) { [weak self] in self?.dismiss(animated: true) })
+        case .image(let pictures):
+            let viewer = UIHostingController(rootView: ImageViewer(pictures) { [weak self] in self?.dismiss(animated: true) })
             viewer.modalPresentationStyle = .fullScreen
             present(viewer, animated: true)
         case .link(let url):
@@ -732,18 +732,20 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
         sync?.tapped()
         Task { [weak self, app] in
             let began = ContinuousClock.now
-            await app.refreshNow()
-            // Chasing until the sync lands, for a little while at most.
-            while let sync, sync.status.isCatchingUp, ContinuousClock.now - began < .seconds(10) {
-                try? await Task.sleep(for: .milliseconds(100))
-            }
+            // Chasing until the refresh and the sync end, for a little while
+            // at most: new posts land as they come, and one slow feed can
+            // keep the refresh going long after. It goes on without the ring.
+            let finished = await PullToRefresh.finishes(since: began, refresh: { await app.refreshNow() }, isSyncing: { @MainActor in
+                sync?.status.isCatchingUp == true
+            })
             // At least one turn of the chase, so a quick refresh isn't a flicker.
             let shown = ContinuousClock.now - began
             if shown < .milliseconds(1_200) { try? await Task.sleep(for: .milliseconds(1_200) - shown) }
             guard let self else { return }
-            // A sync still going after the wait isn't shown as done: the
-            // space closes on the chasing arcs, and the bar's mark goes on.
-            if sync?.status.isCatchingUp != true {
+            // A refresh or a sync still going after the wait isn't shown as
+            // done: the space closes on the chasing arcs, and the bar's mark
+            // goes on for the sync.
+            if finished, sync?.status.isCatchingUp != true {
                 let failed: Bool
                 if case .failed? = sync?.status.phase { failed = true } else { failed = false }
                 let end: RingMark.Phase = failed ? .failed : .synced

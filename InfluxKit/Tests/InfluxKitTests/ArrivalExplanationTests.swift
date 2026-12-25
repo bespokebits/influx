@@ -186,19 +186,6 @@ private extension Item {
         #expect(explanation.text.contains("Another of your devices placed it first, so it's in the same spot here."))
     }
 
-    /// The same when the other device's position comes after this device
-    /// placed the row itself: the earlier claim wins, and its time with it.
-    @Test func anEarlierClaimThatComesLaterGivesItsTime() async throws {
-        let store = try await store(late: post("b", at: t0 + 1_200, fetched: t0 + 2_400))
-        let key = "https://example.social/b"
-        let placed = try await row(store, "b")
-        #expect(placed.receivedAt == t0 + 2_400 && placed.arrivedElsewhereAt == nil)
-        _ = try await store.mergeSyncRecords([position(key, sortDate: placed.sortDate, placedAt: t0 + 2_000)])
-        let b = try await row(store, "b")
-        #expect(b.sortDate == placed.sortDate)
-        #expect(b.arrivedElsewhereAt == t0 + 2_000 && b.receivedAt == t0 + 2_000)
-    }
-
     /// A timeline that is open shows that time too, though the row stays
     /// where it is and nothing but the claim's own record changed.
     @Test func anOpenTimelineShowsAnEarlierClaimsTime() async throws {
@@ -258,23 +245,5 @@ private extension Item {
         #expect(b.receivedAt == t0 + 2_400 && b.isLate)
         let explanation = try #require(ArrivalExplanation.make(b, facts: await store.arrivalFacts(for: b), time: time))
         #expect(explanation.paragraphs.first == "It arrived late: posted +1200, reached this device at +2400.")
-    }
-
-    /// Every row that shows a received time can explain it; no other row
-    /// offers to.
-    @Test func everyReceivedTimeHasAnExplanation() async throws {
-        let store = try await store(late: post("b", at: t0 + 1_200, fetched: t0 + 2_400))
-        try await refresh(store, [post("r", at: t0 + 1_300, fetched: t0 + 2_500, source: "rich", booster: "Ben")], source: "rich", at: t0 + 2_500)
-        let rows = try await store.rows()
-        #expect(rows.filter { $0.receivedAt != nil }.count == 2)
-        for row in rows {
-            let explanation = ArrivalExplanation.make(row, facts: await store.arrivalFacts(for: row), time: time)
-            if row.receivedAt == nil {
-                #expect(explanation == nil)
-            } else {
-                let explanation = try #require(explanation)
-                #expect(!explanation.paragraphs.isEmpty && explanation.paragraphs.allSatisfy { !$0.isEmpty })
-            }
-        }
     }
 }

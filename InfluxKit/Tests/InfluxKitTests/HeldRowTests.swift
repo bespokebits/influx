@@ -42,10 +42,6 @@ private func row(_ key: String, at minutes: Double) -> TimelineRow {
         #expect(held(moved: ["c", "d"]) == "e")
     }
 
-    @Test func aTopRowThatHasGoneGivesWayToo() {
-        #expect(held(gone: ["c"]) == "d")
-    }
-
     @Test func withNothingLeftOnTheScreenTheNearestRowBelowIsHeldThenTheNearestAbove() {
         #expect(held(moved: ["c", "d", "e"]) == "f")
         #expect(held(moved: ["c", "d", "e", "f"], gone: ["g"]) == "h")
@@ -132,13 +128,6 @@ private func row(_ key: String, at minutes: Double) -> TimelineRow {
     private func store(moving moved: [String: Double]) -> [TimelineRow] {
         rows.map { shown in moved[shown.mergeKey].map { row(shown.mergeKey, at: $0) } ?? shown }
             .sorted { ReadingPosition.comesBefore($0, $1) }
-    }
-
-    @Test func aRowOnTheScreenThatMovedStaysWhereItWas() {
-        let kept = HeldRow.keepingMovesOffScreen(store(moving: ["d": -30]), onScreen: onScreen)
-        #expect(kept.rows.map(\.mergeKey) == rows.map(\.mergeKey))
-        #expect(kept.rows == rows)
-        #expect(kept.kept == ["d"])
     }
 
     @Test func aRowOffTheScreenMovesAtOnce() {

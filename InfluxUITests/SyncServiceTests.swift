@@ -42,6 +42,11 @@ final class SyncServiceTests: XCTestCase {
         XCTAssertFalse(app.switches["sync-service-switch"].exists)
         XCTAssertFalse(app.staticTexts["sync-service-status"].exists)
         XCTAssertFalse(app.buttons["sync-service-sign-in"].exists)
+
+        let version = app.staticTexts["version-line"]
+        reveal(version, in: app)
+        XCTAssertTrue(version.waitForExistence(timeout: 5))
+        XCTAssertTrue(version.label.hasPrefix("Influx "), version.label)
     }
 
     @MainActor
@@ -71,6 +76,9 @@ final class SyncServiceTests: XCTestCase {
 
         flip(toggle)
         XCTAssertTrue(toggle.waitForValue("1"))
+        // A server that serves every reader shows no price and sells nothing.
+        XCTAssertFalse(app.staticTexts["sync-subscription-terms"].exists)
+        XCTAssertFalse(app.buttons["sync-subscription-restore"].exists)
 
         // Signing out leaves the switch, which is every device's.
         signOut.tap()
@@ -117,19 +125,6 @@ extension SyncServiceTests {
         reveal(signIn, in: app)
         signIn.tap()
         XCTAssertTrue(app.buttons["sync-service-sign-out"].waitForExistence(timeout: 5))
-    }
-
-    @MainActor
-    func testAServerThatServesEveryReaderShowsNoPrice() throws {
-        let app = openSettings(["-InfluxSyncServiceStub", "YES"])
-        let signIn = app.buttons["sync-service-sign-in"]
-        reveal(signIn, in: app)
-        XCTAssertTrue(signIn.waitForExistence(timeout: 10))
-        reveal(signIn, in: app)
-        signIn.tap()
-        XCTAssertTrue(app.buttons["sync-service-sign-out"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.staticTexts["sync-subscription-terms"].exists)
-        XCTAssertFalse(app.buttons["sync-subscription-subscribe"].exists)
     }
 
     @MainActor

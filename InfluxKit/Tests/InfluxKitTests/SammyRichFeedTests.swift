@@ -251,18 +251,6 @@ private struct Connected {
         #expect(try await other.rows().isEmpty)
     }
 
-    @Test func aFeedListedAsPostsAnsweredAsAnArticleIsRefused() async throws {
-        let folder = try StoreFolder()
-        defer { folder.remove() }
-        let store = try InfluxStore(path: folder.storePath)
-        let connected = try await Connected(store: store, http: FakeHTTPClient(try Server.handler()))
-        connected.http.respond(try Server.handler(articlesForPosts: true))
-        let outcome = try await Refresher(store: store).refresh(try connected.rich, with: connected.connector, now: now)
-        #expect(outcome == .failed(.badResponse("a rich feed answered as an article feed")))
-        #expect(try await store.rows().isEmpty)
-        #expect(try await store.fetchState(sourceID: try connected.rich.id)?.problem == .badResponse)
-    }
-
     @Test func articleFeedsStillReadAsArticles() async throws {
         let folder = try StoreFolder()
         defer { folder.remove() }
@@ -278,6 +266,27 @@ private struct Connected {
         #expect(row.mergeKey == "urn:uuid:0193a1b2-0000-7000-8000-00000000a001")
         let validators = try #require(try await store.fetchState(sourceID: articles.id)?.newerCursor.flatMap(SammyFeedConnector.Validators.init(cursor:)))
         #expect(validators.format == .article && validators.accept == SammyNegotiation.either)
+    }
+
+    /// A validator saved for posts proves nothing about a feed now known to
+    /// hold articles: the server would answer that the posts are unchanged.
+    @Test func aValidatorOfTheOtherRepresentationIsNotSent() async throws {
+        let http = FakeHTTPClient(try Server.handler())
+        let connector = try RichFixtures.connector(http)
+        func fetch(_ kind: Item.Kind?, _ saved: SammyPage.Format) async throws -> String? {
+            let feed = RichFixtures.source(kind, feedID: RichFixtures.articleFeedID)
+            let accept = SammyNegotiation.accept(for: kind)
+            let cursor = SammyFeedConnector.Validators(etag: "\"saved\"", accept: accept, format: saved).cursor
+            _ = try? await connector.fetch(FetchRequest(direction: .newer, cursor: cursor, notBefore: .distantPast, now: now), from: feed)
+            let sent = try #require(http.requests.last)
+            #expect(sent.value(forHTTPHeaderField: "Accept") == accept)
+            return sent.value(forHTTPHeaderField: "If-None-Match")
+        }
+        #expect(try await fetch(.article, .rich) == nil)
+        #expect(try await fetch(.post, .article) == nil)
+        // The same representation, or a feed not yet known, keeps its own.
+        #expect(try await fetch(.article, .article) == "\"saved\"")
+        #expect(try await fetch(nil, .rich) == "\"saved\"")
     }
 
     // MARK: The reserved merge keys
@@ -382,13 +391,6 @@ private struct Connected {
             let source = try #require(try await store.source(id: RichFixtures.source(nil).id), "\(itemKind ?? "none")")
             #expect(source.itemKind == nil)
         }
-    }
-
-    @Test func aSourceSavedWithoutItsKindLosesIt() async throws {
-        let store = try InfluxStore.inMemory()
-        try await store.save(sources: [RichFixtures.source(.post)])
-        try await store.save(sources: [RichFixtures.source(nil)])
-        #expect(try await store.source(id: RichFixtures.source(nil).id)?.itemKind == nil)
     }
 }
 

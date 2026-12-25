@@ -1,8 +1,7 @@
 import Foundation
 
-/// Where the reader of a saved view is. The view's last-read marker is the
-/// newest row they have scrolled past, and the timeline opens on the row
-/// after it.
+/// The saved reading place and last-read marker for a view. When the
+/// place has no matching row, open after the marker.
 public enum ReadingPosition {
     /// The one view the v1 timeline shows: every source.
     public static let allViewID = "all"

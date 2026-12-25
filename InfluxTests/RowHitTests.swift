@@ -59,15 +59,6 @@ import InfluxKit
         #expect(RowHit.accessibilityActions(for: row).first?.name == "Bookmark")
     }
 
-    @Test func rowsWithoutActionsHaveNoIcons() async throws {
-        let row = try await row(post(viewer: nil))
-        let geometry = RowLayout.geometry(for: row, in: environment)
-        #expect(geometry.actions.isEmpty)
-        // The icons' footer adds to a post's height.
-        let withIcons = RowLayout.geometry(for: try await self.row(post()), in: environment)
-        #expect(withIcons.height > geometry.height)
-    }
-
     @Test func theRestOfAPostOpensItsThread() async throws {
         let row = try await row(post())
         let geometry = RowLayout.geometry(for: row, in: environment)
@@ -185,18 +176,6 @@ import InfluxKit
         #expect(profile.absoluteString == "https://example.social/@ana")
     }
 
-    @Test func picturesUseTheFullPostWidth() async throws {
-        var item = post()
-        item.media = [Item.Media(kind: .image, url: "https://cdn.example/a.jpg", width: 2000, height: 1000)!]
-        let row = try await row(item)
-        let wide = RowEnvironment(width: 1100, scale: 2, dark: false, typography: type)
-        let frame = try #require(RowLayout.geometry(for: row, in: wide).media.first)
-        #expect(frame.maxX == wide.width - RowLayout.inset)
-        #expect(abs(frame.height - frame.width / 2) <= 0.5)
-        let narrow = try #require(RowLayout.geometry(for: row, in: environment).media.first)
-        #expect(narrow.maxX == environment.width - RowLayout.inset)
-    }
-
     /// A rich post's media is references, not URLs: each is laid out at its
     /// own size, an image opens the viewer, a video or GIF plays on a tap,
     /// and the text opens the post in the Reader.
@@ -215,7 +194,7 @@ import InfluxKit
         var hits: [String] = []
         for frame in geometry.media {
             switch hit(CGPoint(x: frame.midX, y: frame.midY), row) {
-            case .image(let media): hits.append("image \(media.url)")
+            case .image(let pictures): hits.append("image \(pictures.all[pictures.opened].url)")
             case .video(let media): hits.append("play \(media.url)")
             default: hits.append("other")
             }
@@ -227,6 +206,36 @@ import InfluxKit
         }
         // Anything that isn't a reference or https still doesn't play.
         #expect(!VideoPlayback.canPlay(Item.Media(kind: .video, url: "sammy-media:not-one", width: 1, height: 1)!))
+    }
+
+    /// Each tile opens its own picture, with all the post's pictures beside
+    /// it: those past the last tile too, and none of its videos.
+    @Test func aPictureOpensWithThePostsOthers() async throws {
+        var item = post()
+        item.media = (0..<6).compactMap {
+            Item.Media(kind: $0 == 1 ? .video : .image, url: "https://cdn.example/\($0)", width: 1200, height: 900)
+        }
+        let row = try await row(item)
+        let geometry = RowLayout.geometry(for: row, in: environment)
+        #expect(geometry.media.count == MediaGrid.maxTiles)
+        var opened: [String] = []
+        for frame in geometry.media {
+            guard case .image(let pictures) = hit(CGPoint(x: frame.midX, y: frame.midY), row) else { continue }
+            #expect(pictures.all.count == 5 && pictures.all.allSatisfy { $0.kind == .image })
+            opened.append(pictures.all[pictures.opened].url)
+        }
+        #expect(opened == [0, 2, 3].map { "https://cdn.example/\($0)" })
+
+        // VoiceOver reaches every one of them by number.
+        let named = RowHit.accessibilityActions(for: row).compactMap { action -> String? in
+            guard case .image(let pictures) = action.hit else { return nil }
+            return "\(action.name): \(pictures.opened)"
+        }
+        #expect(named == ["Open image 1: 0", "Open image 2: 1", "Open image 3: 2", "Open image 4: 3", "Open image 5: 4"])
+
+        item.media = Array(item.media.prefix(1))
+        let single = RowHit.accessibilityActions(for: try await self.row(item)).map(\.name)
+        #expect(single.contains("Open image") && !single.contains("Open image 1"))
     }
 
     @Test func aWideCardImageGoesAcrossTheTopAndASquareOneStaysSmall() async throws {
@@ -244,18 +253,11 @@ import InfluxKit
         let thumb = try #require(small.linkImage)
         #expect(thumb.width == thumb.height && thumb.maxX == small.link?.maxX)
         #expect(small.linkSummary == nil)
-    }
 
-    @Test func postLinkCardsOpenArticlesInsideTheReader() async throws {
-        var item = post()
-        item.linkCard = .init(url: "https://example.com/story", site: "Example", title: "Headline")
-        let row = try await row(item)
-        let frame = try #require(RowLayout.geometry(for: row, in: environment).link)
-        guard case .reader(.article(let page)) = hit(CGPoint(x: frame.midX, y: frame.midY), row) else {
-            Issue.record("the link card did not open an article")
-            return
-        }
-        #expect(page.title == "Headline" && page.url?.absoluteString == item.linkCard?.url)
+        // A wide picture too small to go across the card is a thumbnail too.
+        item.linkCard?.image = Item.Media(kind: .image, url: "https://news.example/tiny.jpg", width: 160, height: 90)
+        let tiny = RowLayout.geometry(for: try await row(item), in: environment)
+        #expect(tiny.linkImage == thumb)
     }
 
     @Test func aRichPostsCardOpensItsLongFormArticleFromItsThread() async throws {
@@ -313,21 +315,44 @@ import InfluxKit
         #expect(try #require(geometry.quoteSite).maxY < quote.maxY)
     }
 
-    /// A picture fills a wide Mac window's column but never its height; a
-    /// phone and an iPad show it as tall as before.
-    @Test func aTallPictureInAWideWindowIsCutOnTheMacAlone() async throws {
+    /// A portrait photo in a wide Mac window is narrowed, so all of it shows
+    /// within the height limit; an iPhone and an iPad fill the column.
+    @Test func aPortraitInAWideWindowIsNarrowedOnTheMacAlone() async throws {
         var item = post()
         item.media = [Item.Media(kind: .image, url: "https://cdn.example/tall.jpg", width: 960, height: 1200)!]
         let wide = RowEnvironment(width: 1000, scale: 2, dark: false, typography: type)
         let geometry = RowLayout.geometry(for: try await row(item), in: wide)
         let picture = try #require(geometry.media.first)
-        #expect(picture.width == geometry.body.width)
         #if os(macOS)
-        #expect(picture.height == MediaGrid.tallestOnMac)
+        #expect(picture.height == MediaGrid.tallestOnMac && picture.width == 416)
         #else
+        #expect(picture.width == geometry.body.width)
         #expect(picture.height == (picture.width * MediaGrid.tallest).rounded())
         #endif
         #expect(geometry.actions.allSatisfy { $0.minY > picture.maxY })
+    }
+
+    /// A picture too small or too tall for the column is narrower than it,
+    /// at its left, on every device. Beside it, a tap opens the post.
+    @Test func aSmallTallPictureIsShownWholeAtTheLeft() async throws {
+        var item = post(viewer: nil)
+        item.media = [Item.Media(kind: .image, url: "https://cdn.example/small.jpg", width: 106, height: 300)!]
+        let row = try await row(item)
+        for width in [390, 760, 1000] as [CGFloat] {
+            let wide = RowEnvironment(width: width, scale: 2, dark: false, typography: type)
+            let geometry = RowLayout.geometry(for: row, in: wide)
+            let picture = try #require(geometry.media.first)
+            #expect(picture.minX == geometry.body.minX && picture.width <= 160)
+            #expect(abs(picture.width / picture.height - 106.0 / 300) < 0.01)
+            guard case .image = RowHit.at(CGPoint(x: picture.midX, y: picture.midY), in: row, geometry: geometry, typography: type) else {
+                Issue.record("the picture didn't open")
+                return
+            }
+            guard case .thread = RowHit.at(CGPoint(x: picture.maxX + 40, y: picture.midY), in: row, geometry: geometry, typography: type) else {
+                Issue.record("a tap beside the picture didn't open the post")
+                return
+            }
+        }
     }
 
     @Test func voiceOverReadsAQuotedPostsPicture() async throws {

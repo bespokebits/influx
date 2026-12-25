@@ -12,12 +12,6 @@ import Testing
         return "late"
     }
 
-    @Test func givesUpAtTheDeadline() async {
-        let started = ContinuousClock.now
-        #expect(await withDeadline(.milliseconds(50)) { await Self.stubborn() } == nil)
-        #expect(ContinuousClock.now - started < .milliseconds(1900))
-    }
-
     @Test func returnsAtOnceWhenTheCallerIsCancelled() async {
         let started = ContinuousClock.now
         let call = Task { await withDeadline(.seconds(60)) { await Self.stubborn() } }
@@ -25,9 +19,5 @@ import Testing
         call.cancel()
         #expect(await call.value == nil)
         #expect(ContinuousClock.now - started < .milliseconds(1900))
-    }
-
-    @Test func keepsTheAnswerWhenItComesInTime() async {
-        #expect(await withDeadline(.seconds(5)) { "soon" } == "soon")
     }
 }

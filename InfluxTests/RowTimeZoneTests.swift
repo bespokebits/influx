@@ -8,11 +8,6 @@ import Testing
 @Suite struct RowTimeZone {
     private let type = Typography(scale: 1)
 
-    @Test func rowsAreDrawnInTheCurrentZone() {
-        let environment = RowEnvironment(width: 390, scale: 3, dark: false, typography: type)
-        #expect(environment.timeZone == TimeZone.current.identifier)
-    }
-
     /// `TimelineController.use` and `RowImageCache.use` lay out and draw
     /// every row again only for an environment that differs.
     @Test func anotherZoneIsAnotherEnvironment() {

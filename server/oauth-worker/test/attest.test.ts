@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createWorker, type Env } from "../src/index.ts";
-import { verifyAssertion, verifyAttestation, type Attestation, type Roots } from "../src/attest.ts";
+import { APPLE_APP_ATTESTATION_ROOT_CA, APPLE_ROOTS, pemToDer, verifyAssertion, verifyAttestation, type Attestation, type Roots } from "../src/attest.ts";
 import { Refusal } from "../src/bytes.ts";
 import { decodeCbor } from "../src/cbor.ts";
 import { ecdsaSignatureToRaw, parseCertificate, readElement } from "../src/der.ts";
@@ -105,7 +105,6 @@ async function expectError(response: Response, status: number, code: string) {
 /** A valid attestation's input, for checking verifyAttestation directly. */
 async function input(
   options: Parameters<typeof makeAttestation>[1] & {
-    requestKeyId?: Uint8Array;
     appId?: string;
     environment?: "production" | "development";
     platform?: "ios" | "mac";
@@ -115,7 +114,7 @@ async function input(
   const made = await makeAttestation(pki, options);
   return {
     attestation: made.attestation,
-    keyId: options.requestKeyId ?? made.keyId,
+    keyId: made.keyId,
     challenge: options.challenge,
     appId: options.appId ?? `${TEAM}.${options.bundle ?? RELEASE}`,
     environment: options.environment ?? (options.bundle === DEBUG ? "development" : "production"),
@@ -550,7 +549,6 @@ test("the deployed Worker chains only to Apple's root", async () => {
   // No root given: Apple's embedded one, which never signed the test PKI.
   await assert.rejects(verifyAttestation(await input({ challenge: CHALLENGE })), (e: unknown) => e instanceof Refusal && /chain/.test(e.message));
   // Its root parses, and is P-384, signed with SHA-384, in date until 2045.
-  const { APPLE_APP_ATTESTATION_ROOT_CA, pemToDer } = await import("../src/attest.ts");
   const der = pemToDer(APPLE_APP_ATTESTATION_ROOT_CA);
   const root = parseCertificate(der);
   assert.equal(root.signatureAlgorithm, "1.2.840.10045.4.3.3");
@@ -561,7 +559,6 @@ test("the deployed Worker chains only to Apple's root", async () => {
     "1CB9823BA28BA6AD2D33A006941DE2AE4F513EF1D4E831B9F7E0FA7B6242C932",
   );
   // Receipts chain to Apple Root CA - G3: P-384, in date until 2039.
-  const { APPLE_ROOTS } = await import("../src/attest.ts");
   const g3 = parseCertificate(APPLE_ROOTS.receipt);
   assert.equal(g3.publicKey.curve, "1.3.132.0.34");
   assert.equal(new Date(g3.notAfter).toISOString(), "2039-04-30T18:19:06.000Z");
@@ -1030,13 +1027,21 @@ test("malformed base64, CBOR and DER are refusals, never crashes", async () => {
 
 test("every corrupted byte of an attestation is refused or harmless", async () => {
   const valid = await input({ challenge: CHALLENGE });
+  // The receipt container can include ignored bytes. Compare the verified
+  // fields that the Worker uses, including the key and its certificate.
+  const verifiedFields = async (attestation: Uint8Array) => {
+    const { receipt, ...identity } = await verifyAttestation({ ...valid, attestation }, pki.roots);
+    return { ...identity, receipt: storedReceiptFields(receipt) };
+  };
+  const original = await verifiedFields(valid.attestation);
   for (let i = 0; i < valid.attestation.length; i += 7) {
     const attestation = valid.attestation.slice();
     attestation[i] ^= 0x5a;
     try {
-      await verifyAttestation({ ...valid, attestation }, pki.roots);
+      const result = await verifiedFields(attestation);
+      assert.deepEqual(result, original, `byte ${i} changed the verified result`);
     } catch (e) {
-      assert.ok(e instanceof Refusal, `byte ${i}: ${e}`);
+      if (!(e instanceof Refusal)) throw e;
     }
   }
   for (let length = 0; length < valid.attestation.length; length += 13) {

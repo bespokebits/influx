@@ -266,7 +266,7 @@ public actor DiagnosticsUploader {
         var upload: Upload
     }
 
-    private struct Refusal: Decodable {
+    struct Refusal: Decodable {
         var error: String?
     }
 

@@ -33,11 +33,9 @@ private func simPost(_ minute: Int) -> Item {
 
 /// The time every device goes by. Tests move it on themselves.
 final class SimClock {
-    private let base = ContinuousClock.now
     private(set) var seconds = 0.0
 
     var now: Date { simStart.addingTimeInterval(seconds) }
-    var instant: ContinuousClock.Instant { base + .milliseconds(Int(seconds * 1000)) }
 
     func advance(by seconds: Double) {
         self.seconds += seconds
@@ -146,7 +144,7 @@ final class SimDevice {
 
     /// With `placeServer`, the device carries places through Influx Sync
     /// too, sealed with `key`.
-    init(_ name: String, server: InMemorySyncServer, clock: SimClock, screenHeight: Int = 5,
+    init(_ name: String, server: InMemorySyncServer, clock: SimClock,
          placeServer: FakePlaceServer? = nil, key: SyncServicePlaceKey = .test()) throws {
         self.name = name
         self.clock = clock
@@ -156,7 +154,7 @@ final class SimDevice {
         places = placeServer.map { placeServer in
             SyncServicePlaces(store: store, client: placeServer.client(FakeSyncSessions()), keys: .test(key))
         }
-        screen = SimScreen(height: screenHeight)
+        screen = SimScreen(height: 5)
         onScreen = store.timelineOnScreen(viewID: Self.viewID)
         listen()
     }

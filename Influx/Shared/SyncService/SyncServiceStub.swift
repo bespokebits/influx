@@ -4,9 +4,6 @@
 // that ships can be pointed at it, or at any server but the one its build
 // setting names.
 import Foundation
-#if canImport(FoundationNetworking)
-import FoundationNetworking
-#endif
 import InfluxKit
 
 enum SyncServiceStub {

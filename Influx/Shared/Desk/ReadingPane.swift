@@ -162,8 +162,7 @@ extension ReaderDestination {
 }
 
 #if os(macOS)
-/// The pane hosted in a view of its own, as the Reader panel was: its
-/// pages set navigation titles that are none of the window's.
+/// Hosts the pane separately so its page titles stay out of the main window.
 private struct PaneHost: NSViewRepresentable {
     let desk: Desk
 

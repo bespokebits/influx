@@ -39,8 +39,8 @@ public struct ATIdentity: Sendable, Hashable, Codable {
 /// Resolves handles and DIDs (atproto.com/specs/handle, /specs/did).
 struct ATIdentityResolver: Sendable {
     let http: any HTTPClient
-    /// Resolves handles whose domain can't be reached over HTTPS (DNS TXT
-    /// handles), and is the PLC directory's neighbour for did:plc.
+    /// Resolves handles served through DNS TXT when the domain is
+    /// unreachable over HTTPS.
     var appView = URL(string: "https://public.api.bsky.app")!
     var plcDirectory = URL(string: "https://plc.directory")!
 

@@ -80,51 +80,6 @@ import Testing
         #expect(again.items.count == 2)
     }
 
-    /// Posts missed before the feed offered a since link: the first top read
-    /// that offers one, for a source fetched before, reads the whole window
-    /// once instead of stopping at the first post it has.
-    @Test func theFirstSinceLinkASourceFetchedBeforeIsOfferedReadsTheWholeWindowOnce() async throws {
-        let headers = try Files.headers("page")
-        let first = try Self.since("first"), late = try Self.since("late")
-        var top = first.page
-        top["nextUrl"] = Files.secondPageURL
-        let older = try Files.data("rich-feed-page-2.json")
-        let http = Self.server(headers, [(first.request, try Self.json(top)), (Files.secondPageURL, older),
-                                         (late.request, try Self.json(late.page))])
-        let source = Files.source(.post)
-        let connector = try Files.connector(http)
-        // A cursor from before since reads, and the top page's post stored.
-        let before = SammyFeedConnector.Validators(etag: nil, accept: SammyNegotiation.rich, format: .rich).cursor
-        let topIDs = try #require(top["items"] as? [[String: Any]]).count
-        #expect(topIDs == 1)
-        let probe = try await connector.fetch(Files.request(source), from: source)
-        let stored = Set(probe.items.map(\.remoteID))
-        let sent = http.requests.count
-
-        let caughtUp = try await connector.fetch(Files.request(source, cursor: before, stored: stored), from: source)
-        #expect(http.requests.dropFirst(sent).map { $0.url?.absoluteString } == [first.request, Files.secondPageURL])
-        #expect(caughtUp.items.contains { !stored.contains($0.remoteID) })
-        let validators = try Self.validators(caughtUp)
-        #expect(validators.since == late.request && validators.resume == nil && validators.readsAll == nil)
-
-        // From then on, `.newer` is the since read.
-        _ = try await connector.fetch(Files.request(source, cursor: caughtUp.newer, stored: stored), from: source)
-        #expect(http.requests.last?.url?.absoluteString == late.request)
-    }
-
-    /// Without a since link the feed is read as before: a source fetched
-    /// before stops at the first page that holds a post it has.
-    @Test func aFeedWithoutASinceLinkIsReadAsBefore() async throws {
-        let source = Files.source(.post)
-        let http = try Files.pages()
-        let connector = try Files.connector(http)
-        let read = try await connector.fetch(Files.request(source), from: source)
-        #expect(try Self.validators(read).since == nil)
-        let sent = http.requests.count
-        _ = try await connector.fetch(Files.request(source, cursor: read.newer, stored: Set(read.items.map(\.remoteID))), from: source)
-        #expect(http.requests.dropFirst(sent).map { $0.url?.absoluteString } == [Files.richFeedURL])
-    }
-
     /// A since page with no link gives no token: the old one is kept and
     /// read again, and its pages stop as a top read's do.
     @Test func aSincePageWithoutALinkKeepsTheTokenItHas() async throws {

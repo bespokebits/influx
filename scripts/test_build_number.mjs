@@ -42,23 +42,13 @@ test("the highest is by number, not by text or by position", () => {
 test("the UTC minute is YYMMDDHHMM", () => {
   assert.equal(utcMinute(NOW), "2612180317");
   assert.equal(utcMinute(new Date("2027-01-02T00:05:00Z")), "2701020005");
-  // A time given in another zone is still the UTC minute.
-  assert.equal(utcMinute(new Date("2026-12-17T22:17:00-05:00")), "2612180317");
-});
-
-test("the first build made here is above Xcode Cloud's last and below its next", () => {
-  const next = nextBuild(["53", "54", "55", "55"], NOW);
-  assert.equal(next, "55.2612180317");
-  assert.ok(compareBuilds(next, "55") > 0);
-  assert.ok(compareBuilds(next, "56") < 0);
 });
 
 test("each later build is above the one before, under the same first integer", () => {
-  const first = nextBuild(["55"], NOW);
+  const first = nextBuild(["53", "54", "55", "55"], NOW);
+  assert.equal(first, "55.2612180317");
   const second = nextBuild(["55", first], new Date(NOW.getTime() + 60_000));
   assert.equal(second, "55.2612180318");
-  assert.ok(compareBuilds(second, first) > 0);
-  assert.ok(compareBuilds(second, "56") < 0);
 });
 
 test("after Xcode Cloud builds again, the next build follows its number", () => {

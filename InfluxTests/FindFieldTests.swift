@@ -66,8 +66,22 @@ import Testing
         window.contentViewController = NSHostingController(rootView: RootView(app: app, desk: Desk(app: app)))
         window.makeKeyAndOrderFront(nil)
         defer { window.close() }
-        try await Task.sleep(for: .seconds(2))
-        #expect(!(window.firstResponder is NSTextView))
+        // The field is a toolbar item's, outside the content view.
+        func field() -> NSTextField? {
+            var views = window.toolbar?.items.compactMap(\.view) ?? []
+            while let view = views.popLast() {
+                if let found = view as? NSTextField, found.isEditable { return found }
+                views.append(contentsOf: view.subviews)
+            }
+            return nil
+        }
+        _ = try await wait { field() != nil }
+        try #require(field() != nil)
+        // The keyboard would go to it just after it appears.
+        for _ in 0..<10 {
+            #expect(!(window.firstResponder is NSTextView))
+            try await Task.sleep(for: .milliseconds(50))
+        }
     }
 }
 #endif

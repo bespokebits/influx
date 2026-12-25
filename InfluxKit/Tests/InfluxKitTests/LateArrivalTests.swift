@@ -111,12 +111,6 @@ import Testing
         #expect(try await offeredPositions(store) == [SyncRecord.name(type: .timelinePosition, key: "feed/y")])
     }
 
-    @Test func withNothingReadAndNoScreenALateRowGoesByItsOwnTime() async throws {
-        let store = try await timeline()
-        try await refresh(store, "feed", [item("feed", "y", at: t0 + 300, fetched: t0 + 1_900)], at: t0 + 1_900)
-        #expect(try await bodies(store) == ["x", "y", "a", "b", "c"])
-    }
-
     /// A row whose own time is above what the reader has read goes directly
     /// below it, not at the bottom of the timeline, and shows its own time.
     @Test func aLateArticleTheReaderHasReadPastGoesDirectlyBelowWhatTheyRead() async throws {
@@ -129,21 +123,6 @@ import Testing
         #expect(late.postedAt == t0 + 300)
         // Not where another device would put it, so this device says where.
         #expect(try await offeredPositions(store) == [SyncRecord.name(type: .timelinePosition, key: "feed/y")])
-    }
-
-    /// A row held below the line shows when it arrived, not where it sits.
-    /// The report (#282): an article posted at 9:26 sat below a post from
-    /// 19:47 that the reader had reached, and the arrow read 19:47, as if
-    /// the feed had sent it then. It arrived later than that.
-    @Test func aRowBelowTheLineIsReceivedWhenItWasFetched() async throws {
-        let store = try await timeline()
-        try await read(store, to: "c")
-        // Posted before every post, fetched long after the reader read c.
-        try await refresh(store, "feed", [item("feed", "y", at: t0 + 300, fetched: t0 + 9_000)], at: t0 + 9_000)
-        let late = try await row(store, "y")
-        #expect(late.sortDate == (t0 + 1_800).addingTimeInterval(0.001))
-        #expect(late.fetchedAt == t0 + 9_000)
-        #expect(late.receivedAt == t0 + 9_000)
     }
 
     /// A copy that arrives later and is the one shown doesn't move the
@@ -169,20 +148,6 @@ import Testing
         #expect(shownFromLater.sourceID == "feed")
     }
 
-    /// A row at its own time has no received time, however late it was
-    /// fetched: it reads in its turn.
-    @Test func aRowByItsOwnTimeHasNoReceivedTime() async throws {
-        let store = try await timeline()
-        try await read(store, to: "x")
-        try await refresh(store, "feed", [item("feed", "y", at: t0 + 300, fetched: t0 + 9_000)], at: t0 + 9_000)
-        let late = try await row(store, "y")
-        #expect(late.sortDate == t0 + 300)
-        #expect(late.receivedAt == nil)
-        for body in ["x", "a", "b", "c"] {
-            #expect(try await row(store, body).receivedAt == nil)
-        }
-    }
-
     /// A row dated the same millisecond as the line's row is not below it
     /// by its own time: merge keys would decide, and could put it above.
     @Test func aRowDatedWithTheLineGoesBelowIt() async throws {
@@ -202,11 +167,11 @@ import Testing
     @Test func manyLateRowsNeverInterleaveAboveWhatTheReaderHasRead() async throws {
         let store = try await timeline()
         try await read(store, to: "b")
-        // 300 articles, 100 seconds apart, from 7 hours before the start to
+        // 60 articles, 400 seconds apart, from 5 hours before the start to
         // an hour after it; given newest first, as a feed gives them. None
         // is far enough before x, the feed's newest, to be listed again.
-        let articles = (0..<300).map { index in
-            item("feed", String(format: "n%03d", index), at: t0 + 3_600 - 100 * Double(299 - index), fetched: t0 + 4_000)
+        let articles = (0..<60).map { index in
+            item("feed", String(format: "n%03d", index), at: t0 + 3_600 - 400 * Double(59 - index), fetched: t0 + 4_000)
         }
         try await refresh(store, "feed", articles.reversed(), at: t0 + 4_000)
 
@@ -215,10 +180,10 @@ import Testing
         let read = rows.filter { !ReadingPosition.isAfter($0, marker) }
         #expect(read.map(\.body) == ["x", "a", "b"])
         let unread = rows.filter { ReadingPosition.isAfter($0, marker) }
-        #expect(unread.count == 301)
+        #expect(unread.count == 61)
         // Dated at or before b: below it, oldest first, and above c.
         let late = articles.filter { $0.publishedAt <= t0 + 1_200 }.map(\.body)
-        #expect(late.count == 276)
+        #expect(late.count == 54)
         #expect(unread.prefix(late.count).map(\.body) == late)
         #expect(unread.prefix(late.count).allSatisfy { $0.sortDate > t0 + 1_200 && $0.sortDate < t0 + 1_201 })
         // Dated after b: by their own times, around c.

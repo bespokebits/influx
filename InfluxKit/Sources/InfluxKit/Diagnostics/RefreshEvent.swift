@@ -55,7 +55,7 @@ public struct RefreshEvent: Codable, Sendable, Hashable, FetchableRecord, Persis
     init(_ outcome: Refresher.Outcome, sourceID: String, direction: Direction, startedAt: Date, at: Date) {
         self.init(at: at, startedAt: startedAt, sourceID: sourceID, direction: direction, outcome: "")
         switch outcome {
-        case let .fetched(newItems):
+        case let .fetched(newItems), let .partly(newItems):
             self.outcome = "fetched"
             self.newItems = newItems
         case let .waiting(until):

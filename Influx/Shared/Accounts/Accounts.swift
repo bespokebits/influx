@@ -73,7 +73,9 @@ final class Accounts {
     /// that order.
     @ObservationIgnored private var listChanges: [String: (accountID: String, task: Task<Void, Never>)] = [:]
     /// Accounts being signed out of. A list change for one of them does
-    /// nothing, so no source is saved after sign-out has removed them.
+    /// nothing, so no source is saved after sign-out has removed them; its
+    /// streams are closed, and nothing is fetched or sent for it, so no
+    /// request goes out with a session about to be revoked.
     @ObservationIgnored private var signingOut: Set<String> = []
     /// For tests: runs as each list change starts, after the ones before it,
     /// so a test can hold one up.
@@ -91,6 +93,9 @@ final class Accounts {
     /// The fetch under way, which overlapping calls join.
     @ObservationIgnored private var pass: Task<Void, Never>?
     @ObservationIgnored private var refreshAgain = false
+    /// The bookmark lists being read for the Bookmarks view, which
+    /// overlapping calls join.
+    @ObservationIgnored private var bookmarksRead: Task<Void, Never>?
     /// When each source is next fetched: as often as its service allows
     /// while the app is on screen, every 5 minutes otherwise
     /// (`RefreshCadence`, ADR 0036).
@@ -98,7 +103,7 @@ final class Accounts {
     /// When the next pass over the accounts is due: their list, bookmarks
     /// and gaps back to the reader's place, which don't need the sources'
     /// own cadence.
-    @ObservationIgnored private var nextPassAt = Date.distantPast
+    @ObservationIgnored private(set) var passes = PassSchedule()
     /// Sources due between passes being fetched.
     @ObservationIgnored private var fetchingDue = false
     /// Each Mastodon account's home stream while the app is on screen
@@ -125,8 +130,11 @@ final class Accounts {
     /// between passes, is under way.
     var isRefreshing: Bool { pass != nil || fetchingDue }
 
-    /// `credentials` is for tests; the app's own store is the keychain.
-    init(store: InfluxStore, isSample: Bool, credentials: (any CredentialStore)? = nil) {
+    /// `credentials` and `http` are for tests; the app's own are the
+    /// keychain and URLSession. With credentials given, change streams open
+    /// only through the `eventTransport` given.
+    init(store: InfluxStore, isSample: Bool, credentials: (any CredentialStore)? = nil,
+         eventTransport: (any EventStreamTransport)? = nil, http: any HTTPClient = URLSession.shared) {
         self.store = store
         self.isSample = isSample
         let injected = credentials != nil
@@ -140,8 +148,8 @@ final class Accounts {
         #endif
         self.credentials = credentials
         streamTransport = isSample || injected ? nil : WebSocketStreamTransport()
-        eventTransport = isSample || injected ? nil : EventStreamSessionTransport()
-        let socialHTTP = ActiveSocialHTTP()
+        self.eventTransport = eventTransport ?? (isSample || injected ? nil : EventStreamSessionTransport())
+        let socialHTTP = ActiveSocialHTTP(sending: http)
         self.socialHTTP = socialHTTP
         mastodon = MastodonSignIn(http: socialHTTP, crypto: .system, credentials: credentials)
         sammy = SammySignIn(crypto: .system, credentials: credentials)
@@ -179,8 +187,8 @@ final class Accounts {
     /// Waits for the next source or pass to fall due, then runs the pass,
     /// or fetches the sources due.
     private func refreshDue() async {
-        await timer.sleep(until: signedInSources, or: nextPassAt)
-        if Date() >= nextPassAt {
+        await timer.sleep(until: signedInSources, or: passes.nextPassAt)
+        if Date() >= passes.nextPassAt {
             return await refresh(onlyDue: true)
         }
         var work: [(connector: any Connector, sources: [Source])] = []
@@ -217,7 +225,7 @@ final class Accounts {
     }
 
     private func canRefresh(_ account: Account) -> Bool {
-        account.service == .sammy || timer.onScreen
+        !signingOut.contains(account.id) && (account.service == .sammy || timer.onScreen)
     }
 
     /// Fetches every signed-in account's sources once. A call that arrives
@@ -244,54 +252,110 @@ final class Accounts {
         var onlyDue = onlyDue
         repeat {
             refreshAgain = false
+            let started = passes.begin()
             await load()
             timer.keep(only: Set(accounts.flatMap { $0.sources.map(\.id) }))
             let store = store
             // Back to the reader's place, so every post after it is here,
             // as it is on their other devices.
             let place = try? await store.earliestLastReadDate()
-            var renamed = false
-            for account in accounts where account.isSignedIn && canRefresh(account) {
-                guard let connector = connector(for: account) else { continue }
-                // A Sammy feed's name can change on the server, and only
-                // its feed list says so: read beside the fetches, so it
-                // never holds them up.
-                let readsFeeds = account.service == .sammy && !account.isRefused
-                async let listed = Self.listedFeeds(with: connector, reads: readsFeeds)
-                let refresher = Refresher(store: store)
-                if onlyDue {
-                    let due = timer.begin(account.sources)
-                    let outcomes = (try? await refresher.refreshAll(due, with: connector)) ?? [:]
-                    timer.finish(outcomes, begun: due)
-                } else {
-                    timer.record((try? await refresher.refreshAll(account.sources, with: connector)) ?? [:])
-                }
-                if let place {
-                    for source in account.sources {
-                        _ = try? await refresher.fillGap(of: source, with: connector, backTo: place)
+            let fetchesDue = onlyDue
+            // Side by side, so an account whose server is slow, or never
+            // answers, holds no other up. The pass ends when all have.
+            let renamed = await withTaskGroup(of: AccountPass.self, returning: Bool.self) { group in
+                for account in accounts where account.isSignedIn && canRefresh(account) {
+                    guard let connector = await connectorOffMain(for: account) else { continue }
+                    let begun = fetchesDue ? timer.begin(account.sources) : nil
+                    let home = Self.home(of: account)
+                    group.addTask {
+                        await Self.accountPass(over: account, begun: begun, home: home, place: place, with: connector, store: store)
                     }
                 }
-                // After the timelines, so posts they hold aren't stored twice.
-                if let home = account.sources.first(where: { Self.homeKinds.contains($0.kind) }) {
-                    _ = try? await refresher.refreshBookmarks(of: home, with: connector)
-                }
-                if let feeds = await listed {
-                    if await updateTitles(from: feeds, of: account) { renamed = true }
+                var renamed = false
+                // Each account ends once, whatever became of its fetches,
+                // so none of its sources stays marked as being fetched.
+                for await each in group {
+                    if let begun = each.begun {
+                        timer.finish(each.outcomes, begun: begun)
+                    } else {
+                        timer.record(each.outcomes)
+                    }
+                    guard let feeds = each.feeds else { continue }
+                    if await updateTitles(from: feeds, of: each.account) { renamed = true }
                     // A feed added on the server since: fetch it in one more pass.
-                    if await addArrivals(from: feeds, of: account) { refreshAgain = true }
+                    if await addArrivals(from: feeds, of: each.account) { refreshAgain = true }
                 }
+                return renamed
             }
             if renamed { await load() }
-            nextPassAt = Date().addingTimeInterval(RefreshCadence.slow * RefreshSchedule.randomJitter())
+            passes.end(started, at: Date())
             onlyDue = false
         } while refreshAgain
     }
 
+    /// What one account's part of a pass brought back.
+    private struct AccountPass: Sendable {
+        var account: Account
+        /// The sources the timer began for it, to be finished; nil when the
+        /// pass fetched all of them, due or not.
+        var begun: [Source]?
+        var outcomes: [String: Refresher.Outcome]
+        /// The feeds a Sammy account lists now; nil when they weren't read.
+        var feeds: [Source]?
+    }
+
+    /// One account's part of a pass, off the main actor: its timelines,
+    /// gaps and bookmarks (`Refresher.pass`). A Sammy feed's name can
+    /// change on the server, and only its feed list says so: read beside
+    /// the fetches, so it never holds them up.
+    private nonisolated static func accountPass(over account: Account, begun: [Source]?, home: Source?, place: Date?,
+                                                with connector: any Connector, store: InfluxStore) async -> AccountPass {
+        let readsFeeds = account.service == .sammy && !account.isRefused
+        async let listed = listedFeeds(with: connector, reads: readsFeeds)
+        let outcomes = await Refresher(store: store)
+            .pass(over: account.sources, due: begun ?? account.sources, home: home, place: place, with: connector)
+        let feeds = await listed
+        return AccountPass(account: account, begun: begun, outcomes: outcomes, feeds: feeds)
+    }
+
+    /// Reads the signed-in accounts' bookmark lists, side by side, and
+    /// nothing else: what opening Bookmarks needs, without waiting for the
+    /// timelines. A call made while the lists are being read joins it. A
+    /// pass under way may read them too, which does no harm: the store goes
+    /// by the list that was asked for last.
+    func refreshBookmarks() async {
+        guard !isSample else { return }
+        if let bookmarksRead { return await bookmarksRead.value }
+        let read = Task { [weak self] in
+            await self?.readBookmarks()
+            self?.bookmarksRead = nil
+        }
+        bookmarksRead = read
+        await read.value
+    }
+
+    private func readBookmarks() async {
+        let store = store
+        await withTaskGroup(of: Void.self) { group in
+            for account in accounts where account.isSignedIn && canRefresh(account) {
+                guard let home = Self.home(of: account), let connector = await connectorOffMain(for: account) else { continue }
+                group.addTask { _ = try? await Refresher(store: store).refreshBookmarks(of: home, with: connector) }
+            }
+        }
+    }
+
+    /// The account's main timeline, which its bookmarks are kept under; a
+    /// Sammy account has none.
+    private static func home(of account: Account) -> Source? {
+        account.sources.first { homeKinds.contains($0.kind) }
+    }
+
     /// The account's connector, with any keychain read off the main actor:
-    /// a Mastodon connector is made from its stored session each time, and
-    /// sources due between passes ask every minute.
+    /// a Mastodon connector is made from its stored session each time, a
+    /// pass makes every account's at its start, and sources due between
+    /// passes ask every minute.
     private func connectorOffMain(for account: Account) async -> (any Connector)? {
-        guard account.service == .mastodon else { return connector(for: account) }
+        guard account.service == .mastodon, !signingOut.contains(account.id) else { return connector(for: account) }
         let mastodon = mastodon, id = account.id, http = socialHTTP
         return await Task.detached { (try? mastodon.stored(id)).map { MastodonConnector(session: $0, http: http) } }.value
     }
@@ -299,12 +363,17 @@ final class Accounts {
     // MARK: Streaming
 
     /// Says whether the reader can see the app: the poll cadence follows,
-    /// and Mastodon home timelines stream only while it is so.
-    func setOnScreen(_ onScreen: Bool) {
+    /// and Mastodon home timelines stream only while it is so. Coming on
+    /// screen also starts a pass if the last full one is too old
+    /// (`PassSchedule`). Hearing again that it is on screen, as when the
+    /// reader closes Control Centre, starts nothing. `now` is for tests.
+    func setOnScreen(_ onScreen: Bool, now: Date = Date()) {
+        let cameOnScreen = onScreen && !timer.onScreen
         socialHTTP.setActive(onScreen)
-        if onScreen && !timer.onScreen { nextPassAt = .distantPast }
+        // Before the timer, which wakes the loop to look at both.
+        passes.setOnScreen(onScreen, at: now)
         timer.setOnScreen(onScreen)
-        if onScreen {
+        if cameOnScreen {
             withoutStream.removeAll()
             withoutSammyStream.removeAll()
         }
@@ -312,12 +381,13 @@ final class Accounts {
     }
 
     /// Opens a home stream for each signed-in Mastodon account while the
-    /// app is on screen, and closes every other: off screen, signed out,
-    /// or gone.
+    /// app is on screen, and closes every other: off screen, signed out or
+    /// being signed out of, or gone.
     private func updateStreams() {
         var wanted: [String: Source] = [:]
         if timer.onScreen, streamTransport != nil {
-            for account in accounts where account.service == .mastodon && account.isSignedIn && !withoutStream.contains(account.id) {
+            for account in accounts where account.service == .mastodon && account.isSignedIn && !withoutStream.contains(account.id)
+                && !signingOut.contains(account.id) {
                 if let home = account.sources.first(where: { $0.kind == .mastodonHome }) {
                     wanted[account.id] = home
                 }
@@ -406,7 +476,7 @@ final class Accounts {
         var wanted: [String: [Source]] = [:]
         if timer.onScreen, eventTransport != nil {
             for account in accounts where account.service == .sammy && account.isSignedIn && !account.isRefused
-                && !withoutSammyStream.contains(account.id) {
+                && !withoutSammyStream.contains(account.id) && !signingOut.contains(account.id) {
                 let feeds = account.sources.filter { $0.kind == .sammyFeed }
                 if feeds.contains(where: { $0.itemKind == .post }) { wanted[account.id] = feeds }
             }
@@ -512,8 +582,7 @@ final class Accounts {
     /// its first fetch carries on in the background. Throws
     /// `WebSignIn.Cancelled` when the reader closes the browser, and
     /// `CancellationError` when the task is cancelled first.
-    @discardableResult
-    func signInToMastodon(instance: String, expecting: String? = nil, step: (SignInStep) -> Void = { _ in }) async throws -> String {
+    func signInToMastodon(instance: String, expecting: String? = nil, step: (SignInStep) -> Void = { _ in }) async throws {
         // The pending sign-in lives only in memory, for the length of the
         // browser session.
         step(.contactingServer)
@@ -534,12 +603,11 @@ final class Accounts {
                 }
                 throw SignInAgainError.differentAccount(session.accountID)
             }
-            return session.accountID
+            return
         }
         let home = MastodonMapper.homeSource(accountID: session.accountID, colorIndex: 0)
         try await save([home])
         refreshSoon()
-        return session.accountID
     }
 
     /// Starts a fetch without waiting for it. Signing in must not wait on
@@ -615,13 +683,11 @@ final class Accounts {
         return try await Task { try await flow.complete(callbackURL: callback) }.value
     }
 
-    /// Saves the feeds the reader ticked and the account's sign-in, and
-    /// returns the account's ID. A connector already made for the account
-    /// takes up the new session.
-    @discardableResult
+    /// Saves the selected feeds and the sign-in. An existing connector
+    /// for this account takes up the new session.
     /// `offered` are the feeds the reader chose from: every one becomes
     /// known, so one left unticked is never added by the refresh after.
-    func saveSammy(_ flow: SammyConnectFlow, selected: Set<String>, offered: [Source] = []) async throws -> String {
+    func saveSammy(_ flow: SammyConnectFlow, selected: Set<String>, offered: [Source] = []) async throws {
         let session = try await flow.save(selected: selected)
         for feed in offered where feed.kind == .sammyFeed && feed.accountID == session.accountID {
             knownFeeds?.add(feed.id, for: session.accountID)
@@ -632,7 +698,6 @@ final class Accounts {
         withoutSammyStream.remove(session.accountID)
         await load()
         refreshSoon()
-        return session.accountID
     }
 
     /// Signs the Sammy account `accountID` in again in place, keeping its
@@ -947,6 +1012,9 @@ final class Accounts {
         // first, so none saves a source after the ones read here are gone.
         signingOut.insert(account.id)
         defer { signingOut.remove(account.id) }
+        // Its streams close now, before anything below waits: a hint read
+        // after this finds its stream gone (`readHinted`).
+        updateStreams()
         for (_, change) in listChanges where change.accountID == account.id {
             await change.task.value
         }
@@ -995,8 +1063,11 @@ final class Accounts {
         return connector(for: account)
     }
 
+    /// Nil for an account being signed out of, so none is made again from
+    /// credentials that are about to go.
     private func connector(for account: Account) -> (any Connector)? {
-        switch account.service {
+        guard !signingOut.contains(account.id) else { return nil }
+        return switch account.service {
         case .mastodon:
             (try? mastodon.stored(account.id)).map { MastodonConnector(session: $0, http: socialHTTP) }
         case .bluesky:
@@ -1013,6 +1084,7 @@ final class Accounts {
     }
 
     private func sammyConnector(for accountID: String) -> SammyFeedConnector? {
+        guard !signingOut.contains(accountID) else { return nil }
         if let connector = sammyConnectors[accountID] { return connector }
         guard let account = try? sammy.account(accountID) else { return nil }
         let connector = SammyFeedConnector(account: account)
@@ -1193,40 +1265,24 @@ func signInMessage(for error: any Error) -> String {
         "The sign-in window couldn't open. Try again."
     case MastodonSignInError.notAnInstance:
         "That doesn't look like a Mastodon server. Try an address like mastodon.social."
-    case MastodonSignInError.callback(.denied):
+    case MastodonSignInError.callback(.denied), SammySignInError.callback(.denied):
         "The server didn't allow the sign-in."
-    case MastodonSignInError.callback:
+    case MastodonSignInError.callback, SammySignInError.callback:
         "The sign-in didn't finish. Try again."
-    case MastodonSignInError.timedOut:
+    case MastodonSignInError.timedOut, SammySignInError.timedOut:
         "That server didn't answer. Check the address, or try again in a moment."
-    case MastodonSignInError.failed(.offline):
+    case MastodonSignInError.failed(.offline), SammySignInError.failed(.offline):
         "Couldn't reach that server. Check the address and your connection."
-    case MastodonSignInError.failed(.rateLimited):
+    case MastodonSignInError.failed(.rateLimited), SammySignInError.failed(.rateLimited):
         "The server is busy. Try again in a few minutes."
-    case MastodonSignInError.failed(.unauthorized):
+    case MastodonSignInError.failed(.unauthorized), SammySignInError.failed(.unauthorized):
         "That server didn't accept the sign-in. Try again."
-    case MastodonSignInError.failed(let error):
+    case MastodonSignInError.failed(let error), SammySignInError.failed(let error):
         "That server didn't accept the sign-in (\(error))."
-    case MastodonSignInError.couldNotStore(let detail):
+    case MastodonSignInError.couldNotStore(let detail), SammySignInError.couldNotStore(let detail):
         "Signed in, but Influx couldn't save the sign-in on this device (\(detail))."
     case SammySignInError.notAnAddress, SammySignInError.notASammyServer:
         "That doesn't look like a Sammy server. Check the address and try again."
-    case SammySignInError.callback(.denied):
-        "The server didn't allow the sign-in."
-    case SammySignInError.callback:
-        "The sign-in didn't finish. Try again."
-    case SammySignInError.timedOut:
-        "That server didn't answer. Check the address, or try again in a moment."
-    case SammySignInError.failed(.offline):
-        "Couldn't reach that server. Check the address and your connection."
-    case SammySignInError.failed(.rateLimited):
-        "The server is busy. Try again in a few minutes."
-    case SammySignInError.failed(.unauthorized):
-        "That server didn't accept the sign-in. Try again."
-    case SammySignInError.failed(let error):
-        "That server didn't accept the sign-in (\(error))."
-    case SammySignInError.couldNotStore(let detail):
-        "Signed in, but Influx couldn't save the sign-in on this device (\(detail))."
     default:
         "Couldn't sign in (\(error))."
     }
@@ -1301,6 +1357,12 @@ struct SammyKnownFeeds {
 /// while visible. Let an in-flight token exchange finish storing its reply.
 final class ActiveSocialHTTP: HTTPClient {
     private let active = Mutex(false)
+    private let http: any HTTPClient
+
+    /// `http` is for tests; the app sends through URLSession.
+    init(sending http: any HTTPClient = URLSession.shared) {
+        self.http = http
+    }
 
     func setActive(_ value: Bool) { active.withLock { $0 = value } }
 
@@ -1310,21 +1372,21 @@ final class ActiveSocialHTTP: HTTPClient {
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         try requireActive()
-        return try await URLSession.shared.send(request)
+        return try await http.send(request)
     }
 
     func send(_ request: URLRequest, upTo limit: Int, at address: [UInt8]) async throws -> (Data, HTTPURLResponse) {
         try requireActive()
-        return try await URLSession.shared.send(request, upTo: limit, at: address)
+        return try await http.send(request, upTo: limit, at: address)
     }
 
     func sendRefusingRedirects(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         try requireActive()
-        return try await URLSession.shared.sendRefusingRedirects(request)
+        return try await http.sendRefusingRedirects(request)
     }
 
     func send(_ request: URLRequest, followingRedirectsOnlyTo allowed: @escaping @Sendable (URL) -> Bool) async throws -> (Data, HTTPURLResponse) {
         try requireActive()
-        return try await URLSession.shared.send(request, followingRedirectsOnlyTo: allowed)
+        return try await http.send(request, followingRedirectsOnlyTo: allowed)
     }
 }

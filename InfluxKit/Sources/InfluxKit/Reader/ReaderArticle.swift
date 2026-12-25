@@ -28,14 +28,6 @@ public struct ReaderArticle: Codable, Sendable, Hashable {
         public var number: Int?
         /// For an image block; its text is the caption or credit.
         public var image: Image?
-
-        init(text: String, links: [Item.Link], kind: Kind? = nil, number: Int? = nil, image: Image? = nil) {
-            self.text = text
-            self.links = links
-            self.kind = kind
-            self.number = number
-            self.image = image
-        }
     }
 
     public var paragraphs: [Paragraph]
@@ -146,7 +138,6 @@ private struct ReaderExtractor {
     /// its items is still open, since HTML lets `</li>` be left out.
     var lists: [(next: Int?, step: Int, depth: Int, open: Bool)] = []
     var itemNumber: Int?
-    var figureDepth = 0
     /// Inside an article's own header, plain lines are its kicker, byline
     /// and share line; only its headings, pictures and summary are kept.
     var headerDepth = 0
@@ -167,11 +158,6 @@ private struct ReaderExtractor {
     var metaAuthor: String?
     var metaPublished: Date?
     var published: Date?
-
-    init(html: String, base: URL?) {
-        self.html = html
-        self.base = base
-    }
 
     var level: Int { sections.contains("article") ? 2 : sections.isEmpty ? 0 : 1 }
 
@@ -466,9 +452,6 @@ private struct ReaderExtractor {
                 itemDepth += 1
                 itemNumber = nil
             }
-        case "figure":
-            finish()
-            figureDepth += 1
         case "header":
             finish()
             headerDepth += 1
@@ -543,9 +526,6 @@ private struct ReaderExtractor {
                 itemDepth = max(0, itemDepth - 1)
             }
             itemNumber = nil
-        case "figure":
-            finish()
-            figureDepth = max(0, figureDepth - 1)
         case "header":
             finish()
             headerDepth = max(0, headerDepth - 1)

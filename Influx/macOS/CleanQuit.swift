@@ -10,12 +10,7 @@ import InfluxKit
 enum CleanQuit {
     /// Application Support/<bundle ID>/Running, beside the library. Never
     /// synced.
-    private static let marker: RunMarker? = {
-        guard let support = try? FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
-                                                          appropriateFor: nil, create: true) else { return nil }
-        let folder = support.appending(path: FieldPerformance.releaseBundleID, directoryHint: .isDirectory)
-        return RunMarker(file: folder.appending(path: "Running"))
-    }()
+    private static let marker = (try? FieldPerformance.supportFile("Running")).map { RunMarker(file: $0) }
 
     private static var begun = false
 

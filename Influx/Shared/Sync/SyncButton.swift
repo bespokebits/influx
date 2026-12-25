@@ -97,12 +97,13 @@ struct RingMarkView: View {
         }
     }
 
-    /// When the current phase began, and where the chase had turned to then.
+    /// When the current phase began, and where the chase had turned to then;
+    /// nil when the phase before it had none.
     @MainActor
     final class Clock {
         private(set) var phase: RingMark.Phase = .starting
         private(set) var since = Date.distantPast
-        private(set) var fromAngle: Double = 0
+        private(set) var fromAngle: Double?
         private var started = false
 
         func moved(to next: RingMark.Phase, entering: Bool, reduceMotion: Bool) -> Clock {
@@ -114,9 +115,8 @@ struct RingMarkView: View {
                 phase = next
                 since = next == .starting || entering ? now : .distantPast
             } else if next != phase {
-                if phase == .starting || phase == .syncing {
-                    fromAngle = RingMark.chaseAngle(now.timeIntervalSince(since), reduceMotion: reduceMotion)
-                }
+                fromAngle = phase == .starting || phase == .syncing
+                    ? RingMark.chaseAngle(now.timeIntervalSince(since), reduceMotion: reduceMotion) : nil
                 phase = next
                 since = now
             }

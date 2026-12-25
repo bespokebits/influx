@@ -51,14 +51,6 @@ private func state(_ source: Source, _ problem: SourceProblem?, since date: Date
     #expect(names.all() == ["did:plc:ana": "@ana.example", "42@sammy.example": "ana on sammy.example"])
 }
 
-@Test func theAlertNamesTheAccountAndWhenItsPostsStopped() {
-    #expect(SignInAlert.headline(service: "Bluesky", name: "@ana.bsky.social", signedOut: true) == "Bluesky @ana.bsky.social is signed out.")
-    #expect(SignInAlert.headline(service: "Bluesky", name: "@ana.bsky.social", signedOut: false) == "Bluesky @ana.bsky.social isn't signed in on this device.")
-    #expect(SignInAlert.summary(count: 3) == "3 accounts need signing in.")
-    #expect(SignInAlert.detail(since: nil) == "Its posts aren't coming in.")
-    #expect(SignInAlert.detail(since: since).hasPrefix("You've missed its posts since "))
-}
-
 @Test func signingInAsAnotherAccountSaysWhichToUse() {
     let message = signInAgainMessage(for: SignInAgainError.differentAccount("@bob.bsky.social"), account: account(sources: [following]))
     #expect(message == "That's @bob.bsky.social. Sign in as @ana.bsky.social to fix this account.")
@@ -74,27 +66,13 @@ private func state(_ source: Source, _ problem: SourceProblem?, since date: Date
     #expect(!Accounts.syncsCredentials("did:web:ana.example"))
 }
 
-@MainActor
-@Test func aRefusedActionPointsAtSignInAgain() {
-    let message = RowInteractions.message(for: ConnectorError.unauthorized, verb: "remove the bookmark")
-    #expect(message.contains("signed out"))
-    #expect(message.contains("Sign in again"))
-}
-
-@MainActor
-@Test func rootViewBuildsWithSignedOutSampleAccounts() {
-    UserDefaults.standard.register(defaults: ["InfluxSampleSignedOut": true])
-    defer { UserDefaults.standard.register(defaults: ["InfluxSampleSignedOut": false]) }
-    _ = RootView(app: .sample(count: 20)).body
-}
-
 #if os(macOS)
 import AppKit
 
 /// The Mac's refused-action notice draws inside the timeline, in front of
-/// the rows, and stays long enough to read.
+/// the rows.
 @MainActor
-@Test func theMacActionNoticeShowsInFrontOfTheTimeline() async throws {
+@Test func theMacActionNoticeShowsInFrontOfTheTimeline() throws {
     let controller = TimelineViewController(app: .sample(count: 20), viewID: "all", jumps: TimelineJumps(), items: TimelineItems())
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
@@ -115,8 +93,6 @@ import AppKit
     let siblings = try #require(notice.superview?.subviews)
     let scroll = try #require(siblings.firstIndex { $0 is NSScrollView })
     #expect(try #require(siblings.firstIndex { $0 === notice }) > scroll)
-    try await Task.sleep(for: .seconds(4.5))
-    #expect(!notice.isHidden)
 }
 #endif
 

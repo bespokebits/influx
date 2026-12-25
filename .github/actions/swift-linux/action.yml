@@ -46,7 +46,7 @@ runs:
             name=swift-linux
             # The tests hold InfluxKit's record types to the two last files.
             INPUTS='InfluxKit CloudKit/schema.ckdb Influx/Sync/InfluxSync.swift'
-            TIMED='\.(Deadline|FeedBodyLimit|FeedLoaderRedirects|Filters|FindInTimeline|LookupDeadlines|RegularExpressions|Seed|TextCost)/'
+            TIMED='\.(Deadline|FeedBodyLimit|FeedLoaderRedirects|FindInTimeline|LookupDeadlines|RegularExpressions|Seed|TextCost)/'
             ;;
           server/sync-server)
             name=sync-server

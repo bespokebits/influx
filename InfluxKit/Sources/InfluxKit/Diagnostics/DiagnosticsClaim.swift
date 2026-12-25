@@ -61,10 +61,10 @@ public struct DiagnosticsClaim: Sendable {
             case 503:
                 return .off
             case 429:
-                let code = (try? JSONDecoder().decode(Refusal.self, from: data))?.error
+                let code = (try? JSONDecoder().decode(DiagnosticsUploader.Refusal.self, from: data))?.error
                 return code == "too_many_waiting" ? .off : .failed("busy")
             default:
-                let code = (try? JSONDecoder().decode(Refusal.self, from: data))?.error
+                let code = (try? JSONDecoder().decode(DiagnosticsUploader.Refusal.self, from: data))?.error
                 return .failed(code ?? "answered \(response.statusCode)")
             }
         } catch is DiagnosticsUploader.NotAttested {
@@ -90,9 +90,5 @@ public struct DiagnosticsClaim: Sendable {
 
     private struct Granted: Decodable {
         var token: String
-    }
-
-    private struct Refusal: Decodable {
-        var error: String?
     }
 }

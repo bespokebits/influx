@@ -68,7 +68,7 @@ enum FieldPerformance {
     }
 
     /// Application Support/<bundle ID>/<name>, beside the library.
-    private static func supportFile(_ name: String) throws -> URL {
+    static func supportFile(_ name: String) throws -> URL {
         let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         return support.appending(path: releaseBundleID, directoryHint: .isDirectory).appending(path: name)
     }

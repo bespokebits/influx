@@ -8,7 +8,9 @@
 //   scripts/testflight.mjs lane                         every Xcode Cloud product's runs in progress
 //   scripts/testflight.mjs wait <run number>            until the run ends
 //   scripts/testflight.mjs external                     what external (public) testing has and lacks
-//   scripts/testflight.mjs prepare                      set the test information, review details and public group
+//   scripts/testflight.mjs texts [--premium]            print what prepare would send; asks App Store Connect nothing
+//   scripts/testflight.mjs prepare [--premium]          set the test information, review details and public group;
+//                                                       --premium for a build that offers Influx Premium
 //   scripts/testflight.mjs submit <build> <file>        send a build to the public group and Beta App Review
 //   scripts/testflight.mjs public-link <limit>          open the public group's link to at most <limit> testers
 //
@@ -41,6 +43,10 @@
 //
 // `wait` exits 0 when the run succeeded and its builds are ready for internal
 // testing, 1 when it failed, and 2 on a usage or setup error.
+//
+// Any command exits 4 when App Store Connect could not be reached or stopped
+// halfway an answer. That says nothing about a build: one being waited for may
+// still reach testers, so ask again before making another.
 //
 // Credentials: an App Store Connect API key, from the file named by
 // INFLUX_ASC_ENV (default ~/.config/influx/asc.env, mode 600, never
@@ -97,6 +103,11 @@ const REVIEW_NOTES =
   "Any RSS feed address works, " +
   "for example https://www.apple.com/newsroom/rss-feed.rss. Bluesky and Mastodon timelines need an " +
   "account of the reviewer's own on those services; Influx has no account of its own.";
+// In place of the last clause for a build that names Influx Premium's server.
+const PREMIUM_REVIEW_NOTES =
+  REVIEW_NOTES.replace("; Influx has no account of its own.", ".") +
+  " Influx Premium, in Settings, is optional: it syncs faster than iCloud, and Sign in with Apple is its only sign-in. " +
+  "It costs nothing in this test. To delete its account and data, use the same section of Settings.";
 /** External states in which a build is already with Beta App Review or past it. */
 const SUBMITTED = new Set(["WAITING_FOR_BETA_REVIEW", "IN_BETA_REVIEW", "BETA_APPROVED", "IN_BETA_TESTING"]);
 
@@ -136,16 +147,20 @@ function request(path, init = {}) {
   return fetch(`${API}${path}`, {
     ...init,
     headers: { Authorization: `Bearer ${jwt}`, "Content-Type": "application/json", ...init.headers },
-  });
+  }).catch(unreachable(path, init));
+}
+
+/** Ends the run when a request got no whole answer, which says nothing
+ *  about any build. */
+function unreachable(path, init) {
+  return (error) => fail(`App Store Connect could not be reached (${init.method ?? "GET"} ${path}): ${error.cause?.code ?? error.message}`, 4);
 }
 
 async function api(path, init = {}) {
   const response = await request(path, init);
-  if (!response.ok) {
-    const detail = (await response.text()).slice(0, 400);
-    fail(`${init.method ?? "GET"} ${path} answered ${response.status}: ${detail}`);
-  }
-  return response.status === 204 ? null : response.json();
+  const body = await response.text().catch(unreachable(path, init));
+  if (!response.ok) fail(`${init.method ?? "GET"} ${path} answered ${response.status}: ${body.slice(0, 400)}`);
+  return response.status === 204 ? null : JSON.parse(body);
 }
 
 async function influxApp() {
@@ -447,7 +462,7 @@ async function external() {
   for (const g of groups) {
     const a = g.attributes;
     console.log(`group "${a.name}": ${a.isInternalGroup ? `internal, ${a.hasAccessToAllBuilds ? "gets every build" : "gets only the builds added to it"}` : "external"}` +
-      (a.isInternalGroup ? "" : `, public link ${a.publicLinkEnabled ? `on (${a.publicLink}, limit ${a.publicLinkLimit ?? "none"})` : "off"}`));
+      (a.isInternalGroup ? "" : `, public link ${a.publicLinkEnabled ? `on (${a.publicLink}, ${a.publicLinkLimitEnabled ? `limit ${a.publicLinkLimit ?? "unknown"}` : "no limit"})` : "off"}`));
   }
   if (!groups.some((g) => !g.attributes.isInternalGroup)) console.log("external group: MISSING");
   for (const a of (await api(`/v1/ciWorkflows/${(await workflow(ci.id)).id}`)).data.attributes.actions ?? []) {
@@ -484,7 +499,13 @@ function reviewContact() {
 
 /** Sets what external testing needs and makes the public group, with its
  *  link closed. Safe to run again: it updates what is there. */
-async function prepare() {
+/** What `prepare` sends, for the maintainer to read first. */
+function texts(premium) {
+  console.log(`Test description:\n\n${DESCRIPTION}\n\nFeedback email: ${FEEDBACK_EMAIL}\nPrivacy policy: ${PRIVACY_URL}\n\n` +
+    `Notes for Beta App Review, which testers don't see:\n\n${premium ? PREMIUM_REVIEW_NOTES : REVIEW_NOTES}`);
+}
+
+async function prepare(premium) {
   const app = await influxApp();
   const info = { description: DESCRIPTION, feedbackEmail: FEEDBACK_EMAIL, privacyPolicyUrl: PRIVACY_URL };
   const existing = (await api(`/v1/apps/${app.id}/betaAppLocalizations`)).data.find((l) => l.attributes.locale === LOCALE);
@@ -514,7 +535,7 @@ async function prepare() {
       data: {
         type: "betaAppReviewDetails",
         id: detail.id,
-        attributes: { contactEmail: FEEDBACK_EMAIL, demoAccountRequired: false, notes: REVIEW_NOTES, ...contact },
+        attributes: { contactEmail: FEEDBACK_EMAIL, demoAccountRequired: false, notes: premium ? PREMIUM_REVIEW_NOTES : REVIEW_NOTES, ...contact },
       },
     }),
   });
@@ -685,14 +706,14 @@ async function wait(number) {
   }
 }
 
-const USAGE = "usage: scripts/testflight.mjs start [branch] [--dry-run] [--anyway] | status | lane | external | prepare | submit <build> <what-to-test file> | public-link <limit> | wait <run number> | preview-setup | preview-status | preview-builds | preview-wait <build> | preview-notes <build> <file> | next-build | builds | upload-wait <build>";
+const USAGE = "usage: scripts/testflight.mjs start [branch] [--dry-run] [--anyway] | status | lane | external | texts [--premium] | prepare [--premium] | submit <build> <what-to-test file> | public-link <limit> | wait <run number> | preview-setup | preview-status | preview-builds | preview-wait <build> | preview-notes <build> <file> | next-build | builds | upload-wait <build>";
 const [command, ...rest] = process.argv.slice(2);
 const flags = rest.filter((r) => r.startsWith("-"));
 const args = rest.filter((r) => !r.startsWith("-"));
 // Anything unexpected is refused before any request: a mistyped --dry-run
 // must not start a real build.
-const allowedFlags = command === "start" ? ["--dry-run", "--anyway"] : [];
-const maxArgs = { start: 1, status: 0, lane: 0, external: 0, prepare: 0, submit: 2, "public-link": 1, wait: 1, "preview-setup": 0, "preview-status": 0, "preview-builds": 0, "preview-wait": 1, "preview-notes": 2, "next-build": 0, builds: 0, "upload-wait": 1 }[command];
+const allowedFlags = { start: ["--dry-run", "--anyway"], prepare: ["--premium"], texts: ["--premium"] }[command] ?? [];
+const maxArgs = { start: 1, status: 0, lane: 0, external: 0, texts: 0, prepare: 0, submit: 2, "public-link": 1, wait: 1, "preview-setup": 0, "preview-status": 0, "preview-builds": 0, "preview-wait": 1, "preview-notes": 2, "next-build": 0, builds: 0, "upload-wait": 1 }[command];
 const minArgs = { submit: 2, "public-link": 1, wait: 1, "preview-wait": 1, "preview-notes": 2, "upload-wait": 1 }[command] ?? 0;
 if (maxArgs === undefined || args.length > maxArgs || args.length < minArgs || flags.some((f) => !allowedFlags.includes(f))) fail(USAGE);
 switch (command) {
@@ -708,8 +729,11 @@ switch (command) {
   case "status":
     await status();
     break;
+  case "texts":
+    texts(flags.includes("--premium"));
+    break;
   case "prepare":
-    await prepare();
+    await prepare(flags.includes("--premium"));
     break;
   case "submit":
     // A build made on the build machine has a dotted number.

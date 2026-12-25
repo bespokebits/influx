@@ -12,13 +12,10 @@ import Testing
         #expect(Set(kept) == Set((100 - RowImageCache.keep)..<(104 + RowImageCache.keep)))
     }
 
-    @Test func staysWithinTheBudget() {
+    @Test func visibleRowsFirstThenOnward() {
+        // A partial row must not round the budget up.
         let kept = RowImageCache.keptRows(around: 100..<104, down: true, count: 1_000, budget: 40 * mb) { _ in 3 * mb }
         #expect(kept.count == 13)
-        #expect(kept.count * 3 * mb <= 40 * mb)
-    }
-
-    @Test func visibleRowsFirstThenOnward() {
         let down = RowImageCache.keptRows(around: 100..<104, down: true, count: 1_000, budget: 10 * mb) { _ in mb }
         #expect(down == Array(100..<110))
         let up = RowImageCache.keptRows(around: 100..<104, down: false, count: 1_000, budget: 10 * mb) { _ in mb }

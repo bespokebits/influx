@@ -1,8 +1,5 @@
-// The performance bar, checked by the machine instead of by hand. Run
-// these on an iPhone 15 Pro Max in a Release build. Each test flings the
-// sample timeline itself, reads the app's own hitch counter and prints an
-// INFLUX-PERF line. On a
-// simulator they run but don't hold the numbers to the bar.
+// Run on the iOS simulator. Compare the app's hitch and launch figures
+// with the previous run on the same simulator.
 import XCTest
 
 final class PerformanceTests: XCTestCase {

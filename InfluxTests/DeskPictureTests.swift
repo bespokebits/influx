@@ -16,7 +16,8 @@ import AppKit
 /// article open beside its row or over the timeline. Each picture is
 /// attached to the test and written to the test's temporary folder, whose
 /// path the test prints. Macs draw with `cacheDisplay`, never a capture of
-/// the screen.
+/// the screen. An ordinary run draws the light look alone and keeps no
+/// picture (`Pictures`).
 @MainActor
 @Suite(.serialized) struct DeskPictures {
     struct Shape: Sendable, CustomTestStringConvertible {
@@ -50,7 +51,7 @@ import AppKit
         // for the unit tests.
         guard UIDevice.current.userInterfaceIdiom == .pad else { return }
         #endif
-        for dark in [false, true] {
+        for dark in Pictures.looks {
             let app = AppModel.sample(count: 400, ahead: 60)
             let desk = Desk(app: app)
             let host = Host(RootView(app: app, desk: desk), size: CGSize(width: shape.width, height: shape.height), dark: dark)
@@ -94,6 +95,37 @@ import AppKit
         }
     }
 
+    #if os(macOS)
+    /// The timeline's edge under the toolbar, as the fade and as the line
+    /// that stands in for it: with nothing scrolled, partway through a
+    /// post's words, and partway through a picture.
+    @Test func topEdge() async throws {
+        for dark in [false, true] {
+            let app = AppModel.sample(count: 400, ahead: 60)
+            let host = Host(RootView(app: app, desk: Desk(app: app)), size: CGSize(width: 720, height: 500), dark: dark)
+            defer { host.close() }
+            try await waitForRows(app.store)
+            try await Task.sleep(for: .seconds(2))
+            let feed = try #require(host.timeline)
+            let layout = try #require((feed.documentView as? NSCollectionView)?.collectionViewLayout as? PrecomputedLayout)
+            let model = try #require(layout.model)
+            let edge = try #require(feed.superview?.subviews.compactMap { $0 as? TimelineTopEdge }.first)
+            let post = try #require(model.rows.indices.dropFirst().first { model.rows[$0].kind == .post && model.rows[$0].media.isEmpty })
+            let picture = try #require(model.rows.indices.dropFirst().first { !model.rows[$0].media.isEmpty })
+            let places: [(String, CGFloat)] = [("top", 0), ("text", model.frame(ofRow: post).minY + 50), ("picture", model.frame(ofRow: picture).maxY - 160)]
+            for (place, top) in places {
+                feed.contentView.scroll(to: NSPoint(x: 0, y: top - feed.contentInsets.top))
+                feed.reflectScrolledClipView(feed.contentView)
+                try await Task.sleep(for: .seconds(1))
+                for style in [TimelineTopEdge.Style.fade, .line] {
+                    edge.forcedStyle = style
+                    try record(host.picture(), "mac-top-edge-\(place)-\(style)-\(dark ? "dark" : "light")")
+                }
+            }
+        }
+    }
+    #endif
+
     private func waitForRows(_ store: InfluxStore) async throws {
         for _ in 0..<100 {
             if try await store.rows().count >= 300 { return }
@@ -101,14 +133,25 @@ import AppKit
         }
         Issue.record("the sample timeline didn't load")
     }
+}
 
+/// The pictures are for looking at, and nothing compares them. A run keeps
+/// them, in both looks, when `INFLUX_PICTURES` is set, as
+/// scripts/today-pictures.sh does with xcodebuild's
+/// `TEST_RUNNER_INFLUX_PICTURES`; any other only checks that each page draws.
+private enum Pictures {
+    static let areKept = ProcessInfo.processInfo.environment["INFLUX_PICTURES"] != nil
+    static let looks = areKept ? [false, true] : [false]
+    /// How long a page gets for what it loads as it appears.
+    static let settling = Duration.milliseconds(areKept ? 800 : 50)
 }
 
 /// Attaches a picture to the test and writes it to the temporary folder,
-/// printing its path.
+/// printing its path, when the run keeps them.
 @MainActor
 private func record(_ image: CGImage?, _ name: String) throws {
     let image = try #require(image, "no picture of \(name)")
+    guard Pictures.areKept else { return }
     let data = NSMutableData()
     let destination = try #require(CGImageDestinationCreateWithData(data, "public.png" as CFString, 1, nil))
     CGImageDestinationAddImage(destination, image, nil)
@@ -177,11 +220,29 @@ private func record(_ image: CGImage?, _ name: String) throws {
         .background(Color.paint(Broadsheet.paper)))
     }
 
+    /// Open posts whose pictures are small, tall and ordinary: each is at
+    /// the left of the page, whole, and a small one isn't blown up.
+    @Test func openPosts() async throws {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        #endif
+        let app = AppModel.sample(count: 40)
+        let date = Date(timeIntervalSince1970: 1_800_000_000)
+        for (name, sizes) in [("small-tall", [(106, 300)]), ("mixed", [(300, 120), (1170, 2532), (1600, 900)])] {
+            let post = Item(sourceID: "seed:post", remoteID: name, kind: .post, mergeKey: name, authorName: "Ines Moreau",
+                            authorHandle: "@ines", body: "A post with pictures of awkward shapes.", publishedAt: date, fetchedAt: date,
+                            media: sizes.enumerated().compactMap { index, size in
+                                Item.Media(kind: .image, url: "seed:image/\(name)-\(index)", width: size.0, height: size.1)
+                            })
+            try await draw("open-post-\(name)", ReaderPage(destination: .post(post), interactions: RowInteractions(app: app)))
+        }
+    }
+
     private func draw(_ name: String, _ view: some View) async throws {
-        for dark in [false, true] {
+        for dark in Pictures.looks {
             let host = Host(view, size: Self.size, dark: dark)
             defer { host.close() }
-            try await Task.sleep(for: .milliseconds(800))
+            try await Task.sleep(for: Pictures.settling)
             try record(host.picture(), "\(Self.device)-\(name)-\(dark ? "dark" : "light")")
         }
     }
@@ -194,6 +255,30 @@ private func record(_ image: CGImage?, _ name: String) throws {
         Issue.record("the sample library didn't load")
     }
 }
+
+/// The image viewer in its Mac window: each of three pictures, the second
+/// of them tall, and a post's only one. On iPhone and iPad
+/// `PictureTests` takes its screenshots.
+#if os(macOS)
+@MainActor
+@Suite(.serialized) struct ViewerPictures {
+    @Test func draw() async throws {
+        let media = [(1200, 900), (900, 1200), (1600, 900)].enumerated().compactMap { index, size in
+            Item.Media(kind: .image, url: "seed:image/viewer-\(index)", width: size.0, height: size.1)
+        }
+        for (name, pictures) in [("first", PostPictures(in: media, openedAt: 0)), ("second", PostPictures(in: media, openedAt: 1)),
+                                 ("last", PostPictures(in: media, openedAt: 2)), ("only", PostPictures(in: Array(media.prefix(1)), openedAt: 0))] {
+            let pictures = try #require(pictures)
+            for dark in [false, true] {
+                let host = Host(ImageViewer(pictures) {}, size: ImageViewer.idealSize(pictures.all), dark: dark)
+                defer { host.close() }
+                try await Task.sleep(for: .milliseconds(800))
+                try record(host.picture(), "mac-viewer-\(name)-\(dark ? "dark" : "light")")
+            }
+        }
+    }
+}
+#endif
 
 /// A window of one size holding the view.
 @MainActor

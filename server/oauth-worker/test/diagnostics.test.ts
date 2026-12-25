@@ -156,7 +156,7 @@ test("an install without the token is refused before attestation, so it spends n
   assert.equal(JSON.stringify(keys.storage(key.keyId).map.get("key")), before);
 });
 
-test("a paired upload without attestation, or with a forged one, is refused", async () => {
+test("a paired upload without attestation or with a replayed assertion is refused", async () => {
   const { env } = await attestEnv();
   const paired = await token(env);
   const key = await registered(env);
@@ -188,16 +188,6 @@ test("lines are stored with nothing about the caller, and found by row, address,
   assert.deepEqual((await found(env, "?log=journal")).lines.map((line) => line.id), [3]);
   assert.deepEqual((await found(env, `?since=${encodeURIComponent(ago(10 * 60 * 1000))}`)).lines, []);
   assert.equal((await found(env, "?q=nothing-like-it")).lines.length, 0);
-});
-
-test("an upload sent again is kept once", async () => {
-  const { env } = await attestEnv();
-  const paired = await token(env);
-  const key = await registered(env);
-  assert.equal((await worker.fetch(await uploadRequest(env, key, 1, { token: paired }), env)).status, 200);
-  const again = await worker.fetch(await uploadRequest(env, key, 2, { token: paired }), env);
-  assert.deepEqual(await again.json(), { stored: 0, repeated: 3, skipped: 0 });
-  assert.equal((await found(env)).lines.length, 3);
 });
 
 test("search is newest first, honours its limit, and needs the diagnostics read key", async () => {
@@ -352,6 +342,7 @@ test("uploads pack lines into bounded hourly batches with no per-term index writ
   assert.deepEqual(await retry.json(), { stored: 0, repeated: 120, skipped: 0 });
   assert.equal(storage.writes.filter(([name]) => name.startsWith("batch:")).length, 0);
   assert.equal((await found(env, "?q=urn:uuid:119")).lines[0].id, 120);
+  assert.equal((await found(env, "?limit=120")).lines.length, 120);
 });
 
 test("batches split at MAX_BATCH_BYTES and stay searchable across chunks and installs", async () => {

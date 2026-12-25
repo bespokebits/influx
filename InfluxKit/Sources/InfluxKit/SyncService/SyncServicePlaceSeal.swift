@@ -11,7 +11,6 @@ import CryptoKit
 /// the first device that needs it and shared through iCloud Keychain
 /// (`SyncServicePlaceKeys`). The server never sees it.
 public struct SyncServicePlaceKey: Codable, Sendable, Hashable {
-    /// The key itself.
     public var secret: Data
 
     public init(secret: Data) {
@@ -91,7 +90,6 @@ extension SyncServicePlaceCipher {
 /// to another's ID.
 public enum SyncServicePlaceSeal {
     public enum Failure: Error, Hashable {
-        /// The cipher couldn't seal.
         case unsealable
         /// Not an envelope this build reads: another version, or too short.
         case unknownForm

@@ -582,6 +582,22 @@ private func fetchRequest(_ direction: FetchDirection, cursor: String? = nil) ->
 }
 
 @Suite struct BlueskyConnector_ {
+    /// An answer to a token refresh or a write that comes too late has still
+    /// been acted on, so neither is given up on early.
+    @Test func onlyReadsAreCutShort() async throws {
+        let http = refreshingServer()
+        let account = try makeAccount(http, session: makeSession(expiresAt: now.addingTimeInterval(-10)))
+        let connector = BlueskyConnector(account: account, resolver: .testing(http))
+        _ = try await connector.fetch(fetchRequest(.newer), from: following)
+        try await account.removeBookmark(uri: "at://did:plc:ana/app.bsky.feed.post/p1")
+        let usual = URLRequest(url: URL(string: "https://example.com")!).timeoutInterval
+        #expect(usual > 30)
+        #expect(http.requests.map { $0.url?.path() } == [
+            "/oauth/token", "/xrpc/app.bsky.feed.getTimeline", "/xrpc/app.bsky.bookmark.deleteBookmark",
+        ])
+        #expect(http.requests.map(\.timeoutInterval) == [usual, 30, usual])
+    }
+
     @Test func handlesOnlyItsOwnAccountsSources() throws {
         let connector = try makeConnector(FakeHTTPClient { _ in .init(status: 404) })
         #expect(connector.handles(following))
@@ -661,31 +677,12 @@ private func fetchRequest(_ direction: FetchDirection, cursor: String? = nil) ->
         #expect(try await makeConnector(allOld).fetch(fetchRequest(.older), from: cats).older == Cursor(rawValue: "p9"))
     }
 
-    @Test func aFreshBoostOfAnOldPostIsStored() async throws {
-        let store = try InfluxStore.inMemory()
-        try await store.save(sources: [following])
-        let old = ATDate.format(now.addingTimeInterval(-20 * 24 * 60 * 60))
-        let boosted = ATDate.format(now.addingTimeInterval(-60))
-        let json = """
-            {"feed": [{
-              "post": {"uri": "at://did:plc:sam/app.bsky.feed.post/old", "cid": "c", "author": {"did": "did:plc:sam", "handle": "sam.test"},
-                       "record": {"text": "From weeks ago", "createdAt": "\(old)"}, "indexedAt": "\(old)"},
-              "reason": {"$type": "app.bsky.feed.defs#reasonRepost", "by": {"did": "did:plc:ana", "handle": "ana.test"}, "indexedAt": "\(boosted)"}
-            }]}
-            """
-        let http = FakeHTTPClient { _ in .init(text: json) }
-        let outcome = try await Refresher(store: store).refresh(following, with: makeConnector(http), now: now)
-        #expect(outcome == .fetched(newItems: 1))
-        #expect(try await store.prune(now: now) == 0)
-        #expect(try await store.rows().first?.boostedBy == ["ana.test"])
-    }
-
     @Test func imagesWithoutASizeAreSizedBeforeTheyAreStored() async throws {
         let http = FakeHTTPClient { request in
             switch request.url?.absoluteString {
             case "https://cdn.bsky.app/f2": .init(body: MediaFixtures.png(width: 800, height: 600))
             case "https://cdn.bsky.app/img/feed_thumbnail/plain/x@jpeg": .init(body: MediaFixtures.jpeg(width: 1200, height: 630))
-            default: .init(body: try! blueskyFixture("timeline"))
+            default: .init(body: try! blueskyTimelineFixture())
             }
         }
         let page = try await makeConnector(http).fetch(fetchRequest(.older), from: following)
@@ -730,7 +727,7 @@ private func fetchRequest(_ direction: FetchDirection, cursor: String? = nil) ->
     @Test func boostsAndOriginalsShareOneRow() async throws {
         let store = try InfluxStore.inMemory()
         try await store.save(sources: [following])
-        let http = FakeHTTPClient { _ in .init(body: try! blueskyFixture("timeline")) }
+        let http = FakeHTTPClient { _ in .init(body: try! blueskyTimelineFixture()) }
         let fixtureNow = ATDate.parse("2026-10-24T10:05:00Z")!
         let outcome = try await Refresher(store: store).refresh(following, with: makeConnector(http), now: fixtureNow)
         #expect(outcome == .fetched(newItems: 8))
@@ -923,6 +920,38 @@ private func node(_ rkey: String, parent: [String: Any]? = nil, replies: [[Strin
         #expect(result.replies.map(\.depth) == [1, 2, 1])
         #expect(result.post.sourceID == following.id)
         #expect(BlueskyMapping.ActionRef(result.replies[0].item.actionRef)?.uri == "at://did:plc:ana/app.bsky.feed.post/r1")
+    }
+
+    /// The thread view shows a card's title and never its picture, and a
+    /// picture that never comes holds the thread back for no more than its
+    /// own wait.
+    @Test func aThreadWaitsBrieflyForSizesAndNeverForACardsPicture() async throws {
+        func with(_ embed: [String: Any], _ node: [String: Any]) throws -> [String: Any] {
+            var node = node
+            var post = try #require(node["post"] as? [String: Any])
+            post["embed"] = embed
+            node["post"] = post
+            return node
+        }
+        let card = try with(["$type": "app.bsky.embed.external#view", "external": [
+            "uri": "https://site.example/a", "title": "A page", "description": "", "thumb": "https://cdn.example/thumb",
+        ]], node("r1", replies: [node("r1a")]))
+        let picture = try with(["$type": "app.bsky.embed.images#view", "images": [
+            ["thumb": "https://slow.example/t", "fullsize": "https://slow.example/f", "alt": ""],
+        ]], node("r2"))
+        let response = try JSONSerialization.data(withJSONObject: ["thread": node("p1", parent: node("p0"), replies: [card, picture])])
+        let http = FakeHTTPClient { _ in .init(body: response) }
+        http.silentHosts = ["slow.example"]
+        let started = ContinuousClock.now
+        let result = try await makeConnector(http).thread(of: ItemReference(sourceID: following.id, remoteID: "x", actionRef: postRef))
+        #expect(ContinuousClock.now - started < .seconds(4))
+        #expect(result.ancestors.map(\.body) == ["Post p0"])
+        #expect(result.post.body == "Post p1")
+        #expect(result.replies.map(\.item.body) == ["Post r1", "Post r1a", "Post r2"])
+        #expect(result.replies.map(\.depth) == [1, 2, 1])
+        #expect(result.replies[0].item.linkCard?.title == "A page")
+        #expect(!http.requests.contains { $0.url?.host() == "cdn.example" })
+        #expect(http.requests.contains { $0.url?.host() == "slow.example" })
     }
 
     @Test func aMissingPostIsNotFound() async throws {

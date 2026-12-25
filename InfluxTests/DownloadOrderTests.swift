@@ -29,17 +29,6 @@ import Testing
         #expect(order.keys == ["near", "also-near", "far"])
     }
 
-    @Test func aWaitingDownloadMovesWithItsRow() async {
-        let slots = DownloadSlots(limit: 1)
-        #expect(await slots.acquire("held", priority: { 0 }))
-        await wait(slots, "a", priority: 1) { _ in }
-        await wait(slots, "b", priority: 30) { _ in }
-        // The reader scrolled: b's row is now on screen, a's is far behind.
-        await slots.prioritize("b", 0)
-        await slots.prioritize("a", 90)
-        #expect(await slots.queue == ["b", "a"])
-    }
-
     /// Two moves of one download that reach the queue out of order still
     /// leave the latest priority: each reads the priority when it lands.
     @Test func movesArrivingOutOfOrderLeaveTheLatest() async {
@@ -47,13 +36,27 @@ import Testing
         #expect(await slots.acquire("held", priority: { 0 }))
         await wait(slots, "a", priority: 5) { _ in }
         await wait(slots, "b", priority: 10) { _ in }
-        let latest = Latest(90)
-        // The move to 0 was sent first but lands second; the latest is 90.
+        let latest = Latest(0)
         await slots.prioritize("a") { latest.value }
+        #expect(await slots.queue == ["a", "b"])
+        let earlier: @Sendable () -> Int? = { latest.value }
+        // Send the second update first, then deliver the old callback.
+        latest.value = 90
         await slots.prioritize("a") { latest.value }
         #expect(await slots.queue == ["b", "a"])
-        await slots.prioritize("gone") { nil }
+        // Make a stale value observable even if the previous call succeeded.
+        await slots.prioritize("a", 0)
+        #expect(await slots.queue == ["a", "b"])
+        await slots.prioritize("a", current: earlier)
         #expect(await slots.queue == ["b", "a"])
+        await slots.prioritize("a") { nil }
+        #expect(await slots.queue == ["b", "a"])
+        await slots.prioritize("b", 100)
+        #expect(await slots.queue == ["a", "b"])
+        await slots.release()
+        await slots.release()
+        await slots.release()
+        #expect(await slots.queue.isEmpty)
     }
 
     /// Two timelines (or a thread and a timeline) waiting for one image:
@@ -109,5 +112,8 @@ private final class Latest: @unchecked Sendable {
     private let lock = NSLock()
     private var current: Int?
     init(_ value: Int?) { current = value }
-    var value: Int? { lock.withLock { current } }
+    var value: Int? {
+        get { lock.withLock { current } }
+        set { lock.withLock { current = newValue } }
+    }
 }

@@ -352,14 +352,7 @@ enum LibrarySheet: Identifiable, Hashable {
     case addFeed
     case addAccount(Accounts.Account.Service)
 
-    var id: String {
-        switch self {
-        case .newView: "new-view"
-        case let .editView(viewID): "edit-\(viewID)"
-        case .addFeed: "add-feed"
-        case let .addAccount(service): "add-\(service.name)"
-        }
-    }
+    var id: Self { self }
 }
 
 /// The items of the Add menu: a view, an account or an RSS feed.

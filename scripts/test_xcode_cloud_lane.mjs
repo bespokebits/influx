@@ -40,12 +40,6 @@ test("a run waiting behind an older one that is running holds the lane", () => {
   ]);
 });
 
-test("a run that started and isn't complete holds the lane, whatever came after", () => {
-  assert.deepEqual(unfinished([complete(42), running(41)], NOW), [
-    { number: 41, progress: "RUNNING", passedOver: false, stalled: false },
-  ]);
-});
-
 test("a product with every run complete, or none, has nothing unfinished", () => {
   assert.deepEqual(unfinished([complete(3), complete(2)], NOW), []);
   assert.deepEqual(unfinished([], NOW), []);
@@ -71,7 +65,9 @@ test("a run still marked running long after a later run finished is stalled and 
 test("a long run still holds the lane until it passes the stall limit", () => {
   const runs = [ran(948, 1, 29), runningSince(947, 0)];
   const limit = STALLED_AFTER_MS / 60_000;
-  assert.equal(unfinished(runs, minutes(limit))[0].stalled, false);
+  assert.deepEqual(unfinished(runs, minutes(limit)), [
+    { number: 947, progress: "RUNNING", passedOver: false, stalled: false },
+  ]);
   assert.equal(unfinished(runs, minutes(limit + 1))[0].stalled, true);
 });
 

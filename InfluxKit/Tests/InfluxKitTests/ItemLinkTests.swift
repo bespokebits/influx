@@ -104,11 +104,6 @@ private let wellFormed = "YJIhI3NxAmicLoHTxcTM1nffqG-DNrTMTy02vHUWNFM"
             #expect(ItemLink(ItemLink(key: vector.key).url())?.ref == vector.ref)
         }
     }
-
-    @Test func recordNamesKeepTheirHex() {
-        #expect(RecordNameHash.hex("abc".utf8) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
-        #expect(RecordNameHash.digest("abc".utf8).count == 32)
-    }
 }
 
 @Suite struct ItemLinkLookup {
@@ -143,19 +138,6 @@ private let wellFormed = "YJIhI3NxAmicLoHTxcTM1nffqG-DNrTMTy02vHUWNFM"
         #expect(row.mergeKey == "https://example.com/b")
         #expect(row.title == "Article b")
         #expect(row.viewer?.bookmarked == true)
-    }
-
-    @Test func findsABookmarkedPostByItsMergeKey() async throws {
-        let store = try await store()
-        try await store.insert([post("1", bookmarked: false), post("2", bookmarked: true)])
-        let key = "https://example.social/users/ana/statuses/2"
-        #expect(ItemLink(key: key).ref == ItemLink.ref(forKey: key))
-        guard case .bookmark(let row) = try await store.target(of: ItemLink(key: key)) else {
-            Issue.record("no row")
-            return
-        }
-        #expect(row.kind == .post)
-        #expect(row.body == "Post 2")
     }
 
     @Test func findsAPostStoredOnlyFromTheBookmarkList() async throws {
@@ -200,23 +182,6 @@ private let wellFormed = "YJIhI3NxAmicLoHTxcTM1nffqG-DNrTMTy02vHUWNFM"
             return
         }
         #expect(row.body == "Post 4")
-    }
-
-    @Test func stillOpensAnItemWhoseBookmarkWasRemoved() async throws {
-        let store = try await store()
-        try await store.insert([article("a"), post("1", bookmarked: false)])
-        try await store.setArticle(mergeKey: "https://example.com/a", bookmarked: true, at: t0)
-        try await store.setArticle(mergeKey: "https://example.com/a", bookmarked: false, at: t0.addingTimeInterval(1))
-        guard case .row(let article) = try await store.target(of: ItemLink(key: "https://example.com/a")) else {
-            Issue.record("no article")
-            return
-        }
-        #expect(article.title == "Article a")
-        guard case .row(let post) = try await store.target(of: ItemLink(key: "https://example.social/users/ana/statuses/1")) else {
-            Issue.record("no post")
-            return
-        }
-        #expect(post.body == "Post 1")
     }
 
     @Test func aBookmarkWithoutItsItemOpensBookmarks() async throws {

@@ -167,7 +167,7 @@ public enum MastodonMapper {
             }
         }
         if let card = quoted.card, let image = card.image {
-            let size = pixels(card.width, card.height)
+            let size = cardSize(card)
             return UnsizedMedia(kind: .image, url: image, width: size?.width, height: size?.height, altText: card.imageDescription)
         }
         return nil
@@ -213,10 +213,22 @@ public enum MastodonMapper {
         let provider = card.providerName?.trimmingCharacters(in: .whitespaces) ?? ""
         let site = provider.isEmpty ? (URL(string: card.url)?.host() ?? card.url) : provider
         let image = card.image.flatMap { url in
-            pixels(card.width, card.height).flatMap { Item.Media(kind: .image, url: url, width: $0.width, height: $0.height, altText: card.imageDescription) }
+            cardSize(card).flatMap { Item.Media(kind: .image, url: url, width: $0.width, height: $0.height, altText: card.imageDescription) }
         }
         return Item.LinkCard(url: card.url, site: site, title: card.title, summary: card.description, image: image)
     }
+
+    /// The size of a card's picture. A video's card has the size of its small
+    /// player (YouTube's is 200 by 113), whose shape is right but whose pixels
+    /// aren't the picture's, so it is taken as `stillWidth` wide.
+    static func cardSize(_ card: Mastodon.Card) -> (width: Int, height: Int)? {
+        guard let size = pixels(card.width, card.height) else { return nil }
+        guard card.type == "video", size.width < stillWidth else { return size }
+        return (stillWidth, max(1, (size.height * stillWidth + size.width / 2) / size.width))
+    }
+
+    /// How wide YouTube's own still is, the usual one on a video's card.
+    static let stillWidth = 480
 
     /// The link to make a card for when the instance hasn't made one yet
     /// (it builds cards in the background, so a new status often has none):
@@ -258,8 +270,9 @@ public enum MastodonMapper {
     }
 
     /// Fills in what the mapper couldn't: sizes for attachments the
-    /// instance sent none for, and a card for a link it hasn't carded yet.
-    static func completing(_ item: Item, from status: Mastodon.Status, with resolver: MediaResolver) async -> Item {
+    /// instance sent none for, and a card for a link it hasn't carded yet,
+    /// its picture included unless the view shows none (`cardPictures`).
+    static func completing(_ item: Item, from status: Mastodon.Status, with resolver: MediaResolver, cardPictures: Bool = true) async -> Item {
         var item = item
         let post = status.reblog ?? status
         let media = unsizedMedia(post)
@@ -267,7 +280,7 @@ public enum MastodonMapper {
             item.media = await resolver.sized(media)
         }
         if item.linkCard == nil, let link = cardLink(post) {
-            item.linkCard = await resolver.card(for: link)
+            item.linkCard = cardPictures ? await resolver.card(for: link) : await resolver.cardWithoutPicture(for: link)
         }
         if item.quote != nil, item.quote?.image == nil, let quoted = post.quote?.quotedStatus {
             if let still = quoteImage(quoted) {
