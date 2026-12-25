@@ -78,3 +78,5 @@ problems go through [SECURITY.md](SECURITY.md), not public issues.
 
 Influx is licensed under the [GNU General Public License v3.0](LICENSE).
 Contributions are welcome under the terms in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+If this is useful to you, you can [buy us a coffee](https://buymeacoffee.com/bespokebits).
