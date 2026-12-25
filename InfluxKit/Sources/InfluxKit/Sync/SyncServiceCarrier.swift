@@ -198,6 +198,32 @@ enum SyncServiceWork {
         return (saving, deleting)
     }
 
+    /// Evidence that the server appended only this device's saves after
+    /// the cursor it last read. Check the local half in the same write
+    /// that acknowledges those versions.
+    struct Advance: Sendable {
+        let expected: SyncServiceCarrierState
+        let next: String
+
+        func apply(_ saved: [SavedSyncRecord], _ db: Database) throws {
+            guard !saved.isEmpty, !next.isEmpty, next != expected.cursor,
+                  try SyncServiceCarrierState.fetchOne(db, key: 1) == expected else { return }
+            let rows = try SyncServiceRecordState.filter(keys: saved.map(\.name)).fetchAll(db)
+            guard rows.count == saved.count else { return }
+            let byName = Dictionary(uniqueKeysWithValues: rows.map { ($0.recordName, $0) })
+            for record in saved {
+                guard let row = byName[record.name], !row.isDeleted, row.pending == record.version else { return }
+            }
+            // Even a marker with a matching tag can restore a lower
+            // bound from passed rows when its real row is missing.
+            let views = rows.filter { $0.type == .lastReadMarker }.map(\.key)
+            if !views.isEmpty, try PendingLastReadMarker.filter(views.contains(Column("viewID"))).fetchCount(db) > 0 {
+                return
+            }
+            try db.execute(sql: "UPDATE syncServiceCarrier SET cursor = ? WHERE id = 1", arguments: [next])
+        }
+    }
+
     static func didSave(_ saved: [SavedSyncRecord], _ db: Database, at now: Date) throws {
         guard !saved.isEmpty else { return }
         for record in saved {
@@ -380,7 +406,15 @@ extension InfluxStore {
     /// has, and its copies of records whose saves it refused, merged.
     public func applySyncServiceAnswer(saved: [SavedSyncRecord], deleted: [String], unknown: [String],
                                        conflicts: [FetchedSyncRecord], at now: Date = Date()) async throws -> SyncMergeResult {
+        try await applySyncServiceAnswer(saved: saved, deleted: deleted, unknown: unknown, conflicts: conflicts,
+                                         advance: nil, at: now)
+    }
+
+    func applySyncServiceAnswer(saved: [SavedSyncRecord], deleted: [String], unknown: [String],
+                                conflicts: [FetchedSyncRecord], advance: SyncServiceWork.Advance?,
+                                at now: Date) async throws -> SyncMergeResult {
         try await writer.write { db in
+            if deleted.isEmpty, unknown.isEmpty, conflicts.isEmpty { try advance?.apply(saved, db) }
             try SyncServiceWork.didSave(saved, db, at: now)
             try SyncServiceWork.didDelete(deleted, db)
             try SyncServiceWork.forgetSystemFields(unknown, db)

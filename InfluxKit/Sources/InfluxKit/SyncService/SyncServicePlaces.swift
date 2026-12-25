@@ -152,9 +152,19 @@ public actor SyncServicePlaces {
             let names = byID.mapValues(\.name)
             let opened = open(answer.conflicts, key: key, names: names)
             let unknown = answer.unknown.compactMap { names[$0] }
+            var advance: SyncServiceWork.Advance?
+            if let cursors = answer.advance, deleteSlice.isEmpty, !saveSlice.isEmpty,
+               answer.conflicts.isEmpty, answer.deleted.isEmpty, answer.unknown.isEmpty,
+               saved.count == saveSlice.count, answer.saved.count == saveSlice.count,
+               answer.saved.allSatisfy({ !$0.tag.isEmpty }),
+               Set(answer.saved.map(\.id)) == Set(saveSlice.map(\.id)) {
+                let expected = SyncServiceCarrierState(server: client.server.absoluteString, readerID: session.readerID,
+                                                       keyID: key.id, cursor: cursors.previous)
+                advance = .init(expected: expected, next: cursors.next)
+            }
             let merged = try await store.applySyncServiceAnswer(
                 saved: saved, deleted: answer.deleted.compactMap { names[$0] }, unknown: unknown,
-                conflicts: opened.records, at: now())
+                conflicts: opened.records, advance: advance, at: now())
             try await keepTags(of: opened.unopened, failures: opened.failures)
             more = more || !merged.toSend.isEmpty || !unknown.isEmpty || !opened.unopened.isEmpty
         }

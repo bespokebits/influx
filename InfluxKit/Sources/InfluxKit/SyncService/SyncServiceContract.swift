@@ -298,6 +298,19 @@ public struct SealedPlaceResult: Codable, Sendable, Hashable {
         }
     }
 
+    /// The reader's cursors immediately before and after one transaction
+    /// containing only successful saves. Older servers omit this.
+    public struct Advance: Codable, Sendable, Hashable {
+        public var previous: String
+        public var next: String
+
+        public init(previous: String, next: String) {
+            self.previous = previous
+            self.next = next
+        }
+    }
+
+    public var advance: Advance?
     public var saved: [Saved]
     /// The server's copy of each place whose save named another tag.
     public var conflicts: [SealedPlace]

@@ -21,6 +21,12 @@ final class FakePlaceServer: @unchecked Sendable {
     private let lock = NSLock()
     private var rows: [String: Row] = [:]
     private var seq = 0
+    private let returnsCursors: Bool
+
+    init(returnsCursors: Bool = false) {
+        self.returnsCursors = returnsCursors
+    }
+
     private var tagCounter = 0
     private var _bodies: [Data] = []
     private var _puts = 0
@@ -95,6 +101,7 @@ final class FakePlaceServer: @unchecked Sendable {
     }
 
     private func apply(_ changes: SealedPlaceChanges) -> (SealedPlaceResult, Bool) {
+        let previous = seq
         var result = SealedPlaceResult()
         var changed = false
         for save in changes.save {
@@ -125,6 +132,9 @@ final class FakePlaceServer: @unchecked Sendable {
                 changed = true
             }
             result.deleted.append(id)
+        }
+        if returnsCursors, changes.delete.isEmpty, !changes.save.isEmpty, result.saved.count == changes.save.count {
+            result.advance = .init(previous: String(previous), next: String(seq))
         }
         return (result, changed)
     }

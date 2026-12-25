@@ -95,6 +95,36 @@ private struct Pair {
 }
 
 @Suite struct PlacesThroughInfluxSync {
+    @Test(arguments: [true, false])
+    func onlyTheSenderCanSkipItsAcceptedBatch(returnsCursors: Bool) async throws {
+        let server = FakePlaceServer(returnsCursors: returnsCursors)
+        let clock = SimClock()
+        func device(_ name: String) throws -> SimDevice {
+            try SimDevice(name, server: InMemorySyncServer(), clock: clock, placeServer: server)
+        }
+        let first = try device("first")
+        let second = try device("second")
+        let third = try device("third")
+        for reader in [first, second, third] { try await reader.fetch(0..<20) }
+        clock.advance(by: 5)
+        first.scroll(to: 8)
+        try await first.pause()
+        try await first.syncPlaces()
+        let requests = server.requests
+        try await first.syncPlaces()
+        #expect(server.requests - requests == (returnsCursors ? 1 : 2))
+        for reader in [second, third] {
+            try await reader.syncPlaces()
+            #expect(try await reader.storedPlace()?.mergeKey == "post:008")
+        }
+        clock.advance(by: 5)
+        second.scroll(to: 12)
+        try await second.pause()
+        try await second.syncPlaces()
+        try await first.syncPlaces()
+        #expect(try await first.storedPlace()?.mergeKey == "post:012")
+    }
+
     @Test func aPlaceReachesTheOtherDeviceWithoutICloud() async throws {
         let pair = try Pair(sharedICloud: false)
         try await pair.open(0..<20)
@@ -344,6 +374,71 @@ private struct Pair {
     private static func carrier(_ server: FakePlaceServer, sessions: FakeSyncSessions = FakeSyncSessions(),
                                 store: InfluxStore) -> SyncServicePlaces {
         SyncServicePlaces(store: store, client: server.client(sessions), keys: .test())
+    }
+
+    enum Interruption: CaseIterable, Sendable {
+        case anotherDevice, newerSave, changedReader, changedServer, changedKey, failedWrite
+    }
+
+    @Test(arguments: Interruption.allCases)
+    func anInterruptedSaveDoesNotSkipARead(_ interruption: Interruption) async throws {
+        let store = try InfluxStore.inMemory()
+        try await store.startSyncServiceCarrier(server: "example", readerID: "first", keyID: "one")
+        _ = try await store.mergeSyncServiceRecords([], deletions: [], cursor: "a")
+        _ = try await store.moveReadingPlace(viewID: "all", to: (simStart, "post:001"), at: simStart)
+        let sent = try #require(try await store.syncServiceOutgoing().saving.first)
+        let saved = SavedSyncRecord(name: sent.record.name, version: sent.version, systemFields: Data("tag".utf8))
+        var expected = SyncServiceCarrierState(server: "example", readerID: "first", keyID: "one", cursor: "a")
+        switch interruption {
+        case .anotherDevice: expected.cursor = "b"
+        case .newerSave:
+            _ = try await store.moveReadingPlace(viewID: "all", to: (simStart + 1, "post:002"), at: simStart + 1)
+        case .changedReader: expected.readerID = "second"
+        case .changedServer: expected.server = "other"
+        case .changedKey: expected.keyID = "two"
+        case .failedWrite:
+            try await store.writer.write { db in
+                try db.execute(sql: """
+                    CREATE TEMP TRIGGER failSave BEFORE UPDATE ON syncServiceRecord
+                    BEGIN SELECT RAISE(ABORT, 'interrupted'); END
+                    """)
+            }
+        }
+        let proof = SyncServiceWork.Advance(expected: expected, next: "c")
+        func acknowledge() async throws {
+            _ = try await store.applySyncServiceAnswer(saved: [saved], deleted: [], unknown: [], conflicts: [],
+                                                       advance: proof, at: simStart + 2)
+        }
+        if interruption == .failedWrite {
+            await #expect(throws: DatabaseError.self) { try await acknowledge() }
+            #expect(try await store.syncServiceOutgoing().saving.first?.version == sent.version)
+            #expect(try await store.syncServiceCarrierCursor() == "a")
+            try await store.writer.write { db in try db.execute(sql: "DROP TRIGGER failSave") }
+            try await acknowledge()
+            #expect(try await store.syncServiceCarrierCursor() == "c")
+        } else {
+            try await acknowledge()
+            #expect(try await store.syncServiceCarrierCursor() == "a")
+            if interruption == .newerSave {
+                #expect(try await store.syncServiceOutgoing().saving.count == 1)
+            }
+        }
+    }
+
+    @Test func aPendingMarkerStillGetsItsRestorationPass() async throws {
+        let store = try InfluxStore.inMemory()
+        try await store.startSyncServiceCarrier(server: "example", readerID: "first", keyID: "one")
+        _ = try await store.mergeSyncServiceRecords([], deletions: [], cursor: "a")
+        let change = try await store.writer.write { db in
+            try PendingLastReadMarker(viewID: "all", mergeKey: "missing", updatedAt: simStart, sortDate: simStart).insert(db)
+            try SyncServiceLog.queue(db, .lastReadMarker, key: "all")
+            return try #require(try SyncServiceLog.pending(db).first)
+        }
+        let saved = SavedSyncRecord(name: change.recordName, version: try #require(change.pending), systemFields: Data("tag".utf8))
+        let expected = SyncServiceCarrierState(server: "example", readerID: "first", keyID: "one", cursor: "a")
+        _ = try await store.applySyncServiceAnswer(saved: [saved], deleted: [], unknown: [], conflicts: [],
+                                                   advance: .init(expected: expected, next: "b"), at: simStart + 1)
+        #expect(try await store.syncServiceCarrierCursor() == "a")
     }
 
     @Test func signedOutSendsNothing() async throws {
