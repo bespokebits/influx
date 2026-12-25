@@ -192,9 +192,10 @@ public actor MediaResolver {
     }
 
     private func fetchCard(_ url: String) async -> Item.LinkCard? {
-        // The page and its image are each held to the deadline, so an image
-        // that is slow to size still leaves the card its title.
+        // The page and its image share one budget. Stop waiting for the
+        // size without cancelling a lookup another caller may be using.
         let timeout = timeout
+        let deadline = ContinuousClock.now.advanced(by: timeout)
         guard let target = URL(string: url),
               let fetched = await withDeadline(timeout, {
                   await self.get(target, limit: Self.pageLimit, headers: ["Accept": "text/html"])
@@ -207,7 +208,10 @@ public actor MediaResolver {
         if let imageURL = page.imageURL {
             if let width = page.imageWidth, let height = page.imageHeight {
                 image = Item.Media(kind: .image, url: imageURL, width: width, height: height, altText: page.imageAlt)
-            } else if let size = await imageSize(at: imageURL) {
+            } else if ContinuousClock.now < deadline,
+                      let size = await withDeadline(ContinuousClock.now.duration(to: deadline), {
+                          await self.imageSize(at: imageURL)
+                      }) {
                 image = Item.Media(kind: .image, url: imageURL, width: size.width, height: size.height, altText: page.imageAlt)
             }
         }

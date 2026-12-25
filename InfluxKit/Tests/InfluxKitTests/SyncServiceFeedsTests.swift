@@ -866,6 +866,16 @@ private func eventually(_ condition: () async throws -> Bool) async throws {
         (start..<(start + count)).map { Rig.served("n\($0)", published: t0 + TimeInterval($0), arrived: t0 + TimeInterval($0) + 60, feed: feed) }
     }
 
+    @Test func defaultCatchUpFillsEachPageAndChecksForMore() async throws {
+        let store = try await Rig.store()
+        let server = FakeSyncServer()
+        server.store(articles(501))
+        let feeds = Rig.feeds(store, server: server, pageLimit: SyncServiceClient.pageLimit)
+        #expect(try await feeds.read() == 501)
+        #expect(server.gets == [nil, "seq:500", "seq:501"])
+        #expect(try await store.rows().count == 501)
+    }
+
     @Test func theCursorSurvivesACrashBetweenPages() async throws {
         let store = try await Rig.store()
         let server = FakeSyncServer()

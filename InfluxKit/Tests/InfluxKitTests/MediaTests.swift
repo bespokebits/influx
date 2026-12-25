@@ -478,6 +478,33 @@ import Testing
         #expect(card?.image == nil)
     }
 
+    @Test func pageAndImageShareOneDeadline() async {
+        struct SlowImages: HTTPClient {
+            func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+                try await Task.sleep(for: .milliseconds(350))
+                if request.url?.path == "/slow.png" {
+                    return (MediaFixtures.png(width: 200, height: 100),
+                            HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: [:])!)
+                }
+                let page = #"<head><meta property="og:title" content="Kept"><meta property="og:image" content="https://site.example/slow.png"></head>"#
+                return (Data(page.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: [:])!)
+            }
+
+            func send(_ request: URLRequest, upTo limit: Int, at address: [UInt8]) async throws -> (Data, HTTPURLResponse) {
+                try await send(request)
+            }
+            func send(_ request: URLRequest, followingRedirectsOnlyTo allowed: @escaping @Sendable (URL) -> Bool) async throws -> (Data, HTTPURLResponse) {
+                try await send(request)
+            }
+        }
+        // Both responses fit individually, but together run past the deadline.
+        let resolver = MediaResolver.testing(SlowImages(), timeout: .milliseconds(500))
+        let card = await resolver.card(for: "https://site.example/post")
+        #expect(card?.title == "Kept")
+        #expect(card?.image == nil)
+        #expect(await resolver.imageSize(at: "https://site.example/slow.png")?.width == 200)
+    }
+
     @Test func fetchesFollowTheSameRules() async {
         let image = Data(repeating: 7, count: 1_000)
         let http = FakeHTTPClient(routes: [

@@ -73,7 +73,7 @@ public struct SyncServiceClient: Sendable {
     let now: @Sendable () -> Date
 
     /// The most articles asked for in one page.
-    public static let pageLimit = 200
+    public static let pageLimit = 500
     /// A connection to the change stream that sends nothing for this long
     /// has died quietly. The server sends a keepalive more often.
     public static let idleTimeout: TimeInterval = 60
