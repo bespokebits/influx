@@ -18,6 +18,7 @@ import textwrap
 import unittest
 import zlib
 from pathlib import Path
+from random import Random
 
 HERE = Path(__file__).resolve().parent
 SCRIPT = HERE / "check-publication.py"
@@ -332,6 +333,35 @@ class RepoTests(unittest.TestCase):
         self.assertIn("[…]-notes.md:2: layer 1 email-address", result.stdout)
         self.assertNotIn(TERM.lower(), (result.stdout + result.stderr).lower())
 
+    def test_a_path_that_layer_one_blocks_is_not_printed(self) -> None:
+        address, name = "10" + ".1.2.3", "alex"
+        mail = "jane" + AT + "nas" + DOT + "home" + DOT + "arpa"
+        home = "/" + "home" + "/" + name
+        for path in (f"docs/{address}-notes.md", f"copies{home}/plan.md", f"docs/{mail}/a.md"):
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_text("see " + "K" + "339\n")
+        before = self.git("rev-parse", "HEAD").strip()
+        self.commit("add")
+        for option in ([], ["--staged"], ["--since", before], ["--history"]):
+            with self.subTest(option=option):
+                result = self.run_check(*option)
+                output = result.stdout + result.stderr
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("docs/[…]", output)
+                self.assertIn("/[…]/plan.md", output)
+                self.assertIn("docs/[…]/a.md", output)
+                for private in (address, name, "jane", "nas" + DOT):
+                    self.assertNotIn(private, output)
+
+    def test_an_allowed_path_is_shown_whole(self) -> None:
+        address = "10" + ".1.2.3"
+        (self.root / "scripts").mkdir()
+        (self.root / cp.ALLOWLIST).write_text(
+            f"{address}.md | private-ipv4 | {address}\n".replace(f"| {address}", "| " + address.replace(".", "[.]")))
+        (self.root / f"{address}.md").write_text("see " + "K" + "339\n")
+        self.git("add", f"{address}.md")
+        self.assertIn(f"{address}.md:1: layer 1 ask-code", self.run_check().stdout)
+
     def test_text_is_scanned_whatever_its_encoding(self) -> None:
         home = "/" + "Users/alex/code"
         # One NUL does not make a text file binary, nor hide what it splits.
@@ -350,6 +380,51 @@ class RepoTests(unittest.TestCase):
                 self.assertIn(name + ":2: layer 1 home-directory-path", result.stdout)
                 self.assertIn(name + ":3: layer 2 personal-term:env1", result.stdout)
         self.assertIn("escaped.json:1: layer 1 home-directory-path", result.stdout)
+
+    def test_a_wide_script_does_not_hide_a_word_in_utf16(self) -> None:
+        home = "/" + "Users/alex/code"
+        # Chinese text has no NUL in its first bytes, so its start does not look like UTF-16.
+        words = ("\u6f22" * 5000 + "\n" + TERM + "\n" + home + "\n")
+        for codec in ("utf-16-le", "utf-16-be"):
+            (self.root / f"{codec}.txt").write_bytes(words.encode(codec))
+            # The same with enough plain text at the start to put a NUL there.
+            (self.root / f"{codec}-mixed.txt").write_bytes(("ok\n" + words).encode(codec))
+        self.git("add", "-A")
+        result = self.run_check()
+        self.assertEqual(result.returncode, 1)
+        for codec in ("utf-16-le", "utf-16-be"):
+            with self.subTest(codec=codec):
+                self.assertIn(f"{codec}.txt:2: layer 2 personal-term:env1", result.stdout)
+                self.assertIn(f"{codec}.txt:3: layer 1 home-directory-path", result.stdout)
+                self.assertIn(f"{codec}-mixed.txt", result.stdout)
+                self.assertRegex(result.stdout, f"{codec}-mixed.txt.*: layer 2 personal-term:env1")
+
+    def test_a_wrong_guess_at_the_encoding_hides_nothing(self) -> None:
+        address = "10" + ".1.2.3"
+        words = "see " + TERM + "\nhost " + address + "\n"
+        files = {
+            "appended.txt": ("hello\n" * 40).encode("utf-16") + words.encode(),
+            "appended-no-mark.txt": ("hello\n" * 40).encode("utf-16-le") + words.encode(),
+            "lying-mark.txt": b"\xff\xfe" + words.encode(),
+            "utf-32.txt": words.encode("utf-32"),
+            "fields.txt": b"owner\0" + TERM.encode() + b"\0mode0644\0" + address.encode() + b"\0",
+        }
+        for name, data in files.items():
+            (self.root / name).write_bytes(data)
+        self.git("add", "-A")
+        output = self.run_check().stdout
+        for name in files:
+            with self.subTest(name=name):
+                self.assertRegex(output, f"{name}:.*: layer 2 personal-term:env1")
+                self.assertRegex(output, f"{name}:.*: layer 1 private-ipv4")
+
+    def test_an_accented_term_is_found_in_an_older_encoding(self) -> None:
+        for codec in ("utf-8", "cp1252", "mac_roman"):
+            (self.root / f"{codec}.txt").write_bytes("see Zo\u00eb Quuxly\n".encode(codec))
+        self.git("add", "-A")
+        output = self.run_check(terms="Zo\u00eb Quuxly").stdout
+        for codec in ("utf-8", "cp1252", "mac_roman"):
+            self.assertIn(f"{codec}.txt:1: layer 2", output)
 
     def test_a_compressed_file_stays_binary(self) -> None:
         # Compressed bytes have few NULs and are not UTF-8: layer 1 must not
@@ -602,6 +677,54 @@ def scan_step_script() -> str:
             break
         body.append(line[10:])
     return "\n".join(body) + "\n"
+
+
+class PossibleTermsTests(unittest.TestCase):
+    """The shortcut finds what searching every line for every term finds."""
+
+    def scan(self, terms: "cp.Terms", data: bytes, shortcut: bool) -> list[tuple[str, str]]:
+        original = cp.Terms.possible
+        if not shortcut:
+            cp.Terms.possible = lambda self, _text: self.regexes
+        try:
+            scanner = cp.Scanner(terms, [])
+            scanner.blob(data, "notes.txt")
+            return [(f.where, f.pattern) for f in scanner.findings if f.layer == 2]
+        finally:
+            cp.Terms.possible = original
+
+    def test_same_findings_on_random_text(self) -> None:
+        random = Random(20261225)
+        words = ["zedquist", "Mara Quill", "repo#", "a/b", "caf\u00e9", "\u212aelvin", "kelvin", "stra\u00dfe", "x7", "s-1", "\u0130z"]
+        terms = cp.Terms([(f"personal-term:{n}", word) for n, word in enumerate(words)])
+        glue = ["", " ", "\n", "\r\n", "\x0b", "\u2028", "a", "7", "-", "\\/", "/", "\u00e9", "\u212a", "\u017f", "\u0130", ".", "\t"]
+        found = 0
+        for _ in range(4000):
+            parts = []
+            for _ in range(random.randrange(1, 9)):
+                word = random.choice(words)
+                word = random.choice([word, word.upper(), word.title(), word[:-1], word.replace("/", "\\/"),
+                                      word.replace("s", "\u017f"), word.replace("k", "\u212a")])
+                parts += [random.choice(glue), word, random.choice(glue)]
+            data = "".join(parts).encode(random.choice(["utf-8", "utf-8", "utf-16-le", "utf-16-be"]))
+            if random.random() < 0.3:  # a binary file
+                data = b"\x89PNG\r\n\x1a\n" + bytes(random.randrange(256) for _ in range(9)) + data
+            slow = self.scan(terms, data, shortcut=False)
+            self.assertEqual(self.scan(terms, data, shortcut=True), slow, data)
+            found += len(slow)
+        self.assertGreater(found, 5000)
+
+    def test_every_letter_re_takes_for_an_ascii_one_is_known(self) -> None:
+        plain = re.compile("[a-z]", re.IGNORECASE)
+        same = {chr(code) for code in range(128, sys.maxunicode + 1) if plain.match(chr(code))}
+        self.assertEqual(same, set(cp.SAME_LETTER))
+        for letter, ascii_letter in cp.SAME_LETTER.items():
+            self.assertTrue(re.match(ascii_letter, letter, re.IGNORECASE))
+
+    def test_most_files_need_no_search_at_all(self) -> None:
+        terms = cp.Terms([("personal-term:1", TERM), ("personal-term:2", "caf\u00e9")])
+        self.assertEqual([label for label, _ in terms.possible("nothing here\n")], ["personal-term:2"])
+        self.assertEqual([label for label, _ in terms.possible(f"see {TERM.upper()}\n")], ["personal-term:1", "personal-term:2"])
 
 
 @unittest.skipUnless(WORKFLOW.is_file(), "no publication workflow in this copy")

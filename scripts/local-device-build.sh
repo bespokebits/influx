@@ -151,6 +151,23 @@ fi
 
 fail() { echo "local-device-build: $*" >&2; exit 1; }
 
+# Whether the app is signed to sync as a TestFlight build does, reading each
+# entitlement by its own key; prints the first that is wrong.
+check_grants() {  # <app> <iCloud container> <keychain group>
+  codesign -d --entitlements - --xml "$1" 2>/dev/null | python3 -I -c '
+import plistlib, sys
+container, group = sys.argv[1:]
+granted = plistlib.loads(sys.stdin.buffer.read())
+for key, want, right in (
+    ("com.apple.developer.icloud-container-identifiers", container, lambda v: isinstance(v, list) and container in v),
+    ("com.apple.developer.icloud-container-environment", "Production", lambda v: v == "Production"),
+    ("keychain-access-groups", group, lambda v: isinstance(v, list) and group in v),
+):
+    if not right(granted.get(key)):
+        sys.exit(print(f"{want} under {key}") or 1)
+' "$2" "$3" 2>/dev/null
+}
+
 extra=()
 [[ "$update_profiles" == 1 ]] && extra+=(-allowProvisioningUpdates)
 # The version the next TestFlight build would get (ADR 0061). It tags nothing.
@@ -182,10 +199,7 @@ plist() { /usr/libexec/PlistBuddy -c "Print :$1" "$2"; }
 [[ "$(plist CFBundleIdentifier "$info")" == "$bundle_id" ]] || fail "the bundle ID is not $bundle_id"
 [[ "$(plist CFBundleVersion "$info")" == "$build" ]] || fail "the build number is not $build"
 [[ "$(plist InfluxCloudKitContainer "$info")" == "$container" ]] || fail "the app does not sync with $container"
-granted="$(codesign -d --entitlements - --xml "$app_path" 2>/dev/null)"
-for want in "$container" "$team.dev.bespokebits.influx" "Production"; do
-  [[ "$granted" == *"<string>$want</string>"* ]] || fail "the signature does not grant $want"
-done
+missing="$(check_grants "$app_path" "$container" "$team.dev.bespokebits.influx")" || fail "the signature does not grant ${missing:-anything readable}"
 [[ -f "$profile" ]] || fail "no provisioning profile is embedded"
 listed="$(openssl smime -inform der -verify -noverify -in "$profile" 2>/dev/null | python3 -I -c '
 import plistlib, sys

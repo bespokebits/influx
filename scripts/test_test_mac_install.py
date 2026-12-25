@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Tests for scripts/test-mac/install-builds.sh, with stand-ins for the macOS
-tools it uses, so they run offline and on Linux. Standard library only.
+"""Tests for scripts/test-mac/install-builds.sh, and for the signature check in
+scripts/local-device-build.sh, with stand-ins for the macOS tools they use, so
+they run offline and on Linux. Standard library only.
 
 A "zip" here is a text file naming a fixture app folder; the ditto stand-in
 copies that folder out. A fixture app's Info.plist is just its build number,
@@ -8,6 +9,8 @@ and its `signer` file holds what the codesign stand-in accepts."""
 from __future__ import annotations
 
 import os
+import plistlib
+import re
 import subprocess
 import tempfile
 import unittest
@@ -164,6 +167,55 @@ class InstallBuildsTest(unittest.TestCase):
         notes = (self.state / "installer.log").read_text().splitlines()
         self.assertEqual(len(notes), 1)
         self.assertIn("can't read", notes[0])
+
+
+LOCAL_BUILD = Path(__file__).resolve().parent / "local-device-build.sh"
+CONTAINER = "iCloud.dev.example.app"
+GROUP = "TEAMID1234.dev.example.app"
+CONTAINERS = "com.apple.developer.icloud-container-identifiers"
+ENVIRONMENT = "com.apple.developer.icloud-container-environment"
+GROUPS = "keychain-access-groups"
+GOOD = {CONTAINERS: [CONTAINER], ENVIRONMENT: "Production", GROUPS: ["TEAMID1234.older", GROUP]}
+
+
+class SignatureTest(unittest.TestCase):
+    """The signature check in scripts/local-device-build.sh, which every build
+    passes before it is installed, with a stand-in for codesign."""
+
+    def check(self, granted: bytes) -> subprocess.CompletedProcess[str]:
+        function = re.search(r"^check_grants\(\) \{.*?^\}\n", LOCAL_BUILD.read_text(), re.M | re.S)
+        self.assertIsNotNone(function, "the script has check_grants")
+        with tempfile.TemporaryDirectory() as tmp:
+            codesign = Path(tmp, "codesign")
+            codesign.write_text('#!/bin/sh\ncat "$GRANTED"\n')
+            codesign.chmod(0o755)
+            Path(tmp, "granted").write_bytes(granted)
+            return subprocess.run(
+                ["bash", "-c", "set -euo pipefail\n" + function[0] + 'check_grants "$@"', "-", "The.app", CONTAINER, GROUP],
+                capture_output=True, text=True,
+                env={"PATH": f"{tmp}:{os.defpath}:/usr/local/bin", "GRANTED": f"{tmp}/granted"})
+
+    def test_a_build_that_syncs_with_production_passes(self) -> None:
+        result = self.check(plistlib.dumps(GOOD))
+        self.assertEqual((result.returncode, result.stdout), (0, ""), result.stderr)
+
+    def test_each_grant_must_be_under_its_own_key(self) -> None:
+        cases = {
+            "no sync environment, and Production elsewhere": ({**GOOD, ENVIRONMENT: None, "another": "Production"}, ENVIRONMENT),
+            "the development environment": ({**GOOD, ENVIRONMENT: "Development", "another": "Production"}, ENVIRONMENT),
+            "the container elsewhere": ({**GOOD, CONTAINERS: None, "another": [CONTAINER]}, CONTAINERS),
+            "another container": ({**GOOD, CONTAINERS: ["iCloud.dev.example.other"]}, CONTAINERS),
+            "the keychain group elsewhere": ({**GOOD, GROUPS: [], "application-identifier": GROUP}, GROUPS),
+        }
+        for name, (grants, key) in cases.items():
+            with self.subTest(name):
+                result = self.check(plistlib.dumps({k: v for k, v in grants.items() if v is not None}))
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(key, result.stdout)
+
+    def test_an_app_with_no_entitlements_fails(self) -> None:
+        for granted in (b"", b"not a plist", plistlib.dumps([])):
+            self.assertNotEqual(self.check(granted).returncode, 0)
 
 
 if __name__ == "__main__":

@@ -83,9 +83,10 @@ What it scans:
                        history and rewrites nothing.
 
 A personal term in a file's path is cut out of the path wherever it is
-shown. A file is binary when its start, NUL bytes aside, is not UTF-8 (so
-UTF-16 text, and text with a stray NUL, are scanned as text); binary files
-are scanned for personal terms, and as above. Exit status: 0 clean,
+shown, and so is each folder or file name that a layer-1 pattern matches. A file is binary when its start, NUL bytes aside, is not UTF-8 (so
+UTF-16 text, and text with a stray NUL, are scanned as text); a file with a
+NUL anywhere is also scanned as UTF-16 in both byte orders and as plain text,
+whatever its start looks like. Binary files are scanned for personal terms, and as above. Exit status: 0 clean,
 1 findings or a check that can't vouch for its answer, 2 usage error, 3 (only
 --read-pictures) tesseract is needed and missing. Standard library only.
 """
@@ -233,6 +234,10 @@ class Finding:
         return f"{self.where}: layer {self.layer} {self.pattern}"
 
 
+# The dotted capital I, the dotless i, the long s and the Kelvin sign.
+SAME_LETTER = {"\u0130": "i", "\u0131": "i", "\u017f": "s", "\u212a": "k"}
+
+
 class Terms:
     """The personal list: literal, case-insensitive, whole-word."""
 
@@ -268,14 +273,25 @@ class Terms:
             notes.append(f"no personal list ({_tilde(path)} or INFLUX_PUBLICATION_TERMS); layer 1 only")
         return cls(entries), (notes[0] if notes else None)
 
-    def search(self, text: str) -> list[str]:
-        return [label for label, regex in self.regexes if regex.search(text)]
+    def search(self, text: str, among: list[tuple[str, re.Pattern[str]]] | None = None) -> list[str]:
+        """The terms in `text`; `among` leaves out terms already known not to be in it."""
+        return [label for label, regex in (self.regexes if among is None else among) if regex.search(text)]
 
-    def mask(self, text: str) -> str:
-        """`text` with every personal term cut out, for output."""
-        for _label, regex in self.regexes:
-            text = regex.sub("[…]", text)
-        return text
+    def possible(self, text: str) -> list[tuple[str, re.Pattern[str]]]:
+        """The terms worth looking for in `text`, for search()'s `among`.
+
+        Looking for every term on every line took most of a scan's time, and almost
+        no file holds one. This compares lower case over the whole text, so it may
+        name a term that search() then does not find, and never the other way round:
+        SAME_LETTER holds every letter outside ASCII that re takes for an ASCII one
+        when it ignores case (a test tries them all), and a term that has a letter
+        outside ASCII is always named.
+        """
+        for letter, plain in SAME_LETTER.items():
+            text = text.replace(letter, plain)
+        lower = text.lower()
+        return [regex for regex, (_label, term) in zip(self.regexes, self.entries)
+                if not term.isascii() or term.lower() in lower]
 
 
 RUNNER_NAMES = RUNNER_LIST.read_text(encoding="utf-8").split() if RUNNER_LIST.is_file() else []
@@ -341,7 +357,30 @@ class Scanner:
                 hit = True
         return hit
 
-    def line(self, text: str, where: str, path: str | None, layer1: bool = True) -> None:
+    def shown(self, path: str) -> str:
+        """`path` with everything it may not say cut out, for output."""
+        # Read as `line` reads it.
+        path = path.replace("\\/", "/")
+        cuts = [match.span() for _label, regex in self.terms.regexes for match in regex.finditer(path)]
+        # A pattern may match only the start of what it found, so its cut takes
+        # in the whole of each folder or file name that it touches.
+        for name, regex in [*PATTERNS, *(("private-runner", runner) for runner in RUNNER_PATTERNS)]:
+            for match in regex.finditer(path):
+                if not self._allowed(path, name, match.group(0)):
+                    start, end = match.span()
+                    start += path[start] == "/"
+                    end -= path[end - 1] == "/"
+                    after = path.find("/", end)
+                    cuts.append((path.rfind("/", 0, start) + 1, len(path) if after < 0 else after))
+        text, done = "", 0
+        for start, end in sorted(cuts):
+            if end > done:
+                text += path[done:start] + "[…]" if start >= done else ""
+                done = end
+        return text + path[done:]
+
+    def line(self, text: str, where: str, path: str | None, layer1: bool = True,
+             among: list[tuple[str, re.Pattern[str]]] | None = None) -> None:
         # JSON may write a slash as "\/", and a path is no less a path for it.
         text = text.replace("\\/", "/")
         if layer1:
@@ -353,32 +392,42 @@ class Scanner:
         if any(pattern.search(text) for pattern in RUNNER_PATTERNS):
             if not (path and self.paths and self.paths.private(path)):
                 self.findings.append(Finding(where, 1, "private-runner"))
-        for label in self.terms.search(text):
+        for label in self.terms.search(text, among if text.isascii() else None):
             self.findings.append(Finding(where, 2, label))
 
     def text(self, text: str, where: str, path: str | None, layer1: bool = True) -> None:
+        # The slash as line() reads it.
+        among = self.terms.possible(text.replace("\\/", "/"))
         for number, line in enumerate(text.splitlines(), 1):
-            self.line(line, f"{where}:{number}" if where else str(number), path, layer1)
+            self.line(line, f"{where}:{number}" if where else str(number), path, layer1, among)
 
-    def blob(self, data: bytes, path: str, where: str | None = None) -> None:
+    def blob(self, data: bytes, path: str, commit: str = "") -> None:
         """A file's content, and its path."""
-        # Output names the file, and a personal term can be in its path: the
-        # path is shown with the term cut out, here and on each finding inside.
-        where = self.terms.mask(where or path)
+        # Output names the file, and what is private can be in its path: the
+        # path is shown with that cut out, here and on each finding inside.
+        where = commit + self.shown(path)
         self.line(path, f"{where} (path)", path)
         private = self.paths is not None and self.paths.private(path)
         if self.paths is not None and not private and not self.paths.public(path):
             self.findings.append(Finding(f"{where} (path)", 1, UNLISTED))
         text = decoded(data) if picture_kind(data) is None else None
         if text is None:
-            # Binary: personal terms only, as raw bytes.
-            for label in self.terms.search(data.decode("latin-1")):
+            # Binary: personal terms only, as raw bytes and as text of any kind.
+            found = [label for words in (data.decode("latin-1"), *readings(data))
+                     for label in self.terms.search(words, self.terms.possible(words))]
+            for label in dict.fromkeys(found):
                 self.findings.append(Finding(f"{where} (binary)", 2, label))
             # A private file is never published, so it may be of any kind.
             if not private:
                 self.binary(data, path, where)
             return
-        self.text(text, where, path)
+        before = len(self.findings)
+        # What `text` is decoded as is a guess when the file has a NUL or a mark
+        # (Chinese text has few NULs, a mark can lie, plain text can follow
+        # UTF-16), so it is read in every other way too.
+        for words in dict.fromkeys((text, *readings(data))):
+            self.text(words, where, path)
+        self.findings[before:] = dict.fromkeys(self.findings[before:])
 
     def binary(self, data: bytes, path: str, where: str) -> None:
         kind = picture_kind(data)
@@ -393,7 +442,7 @@ class Scanner:
 
     def picture_words(self, text: str, path: str) -> None:
         """The words a picture shows."""
-        where = f"{self.terms.mask(path)} (words in the picture)"
+        where = f"{self.shown(path)} (words in the picture)"
         before = len(self.findings)
         for line in text.splitlines():
             self.line(line, where, path)
@@ -727,6 +776,21 @@ def decoded(data: bytes) -> str | None:
     return data.replace(b"\0", b"").decode("utf-8", errors="replace")
 
 
+def readings(data: bytes) -> list[str]:
+    """What a file may say, whatever it looks like: as plain text (in an older
+    encoding when it is not UTF-8) and, with a NUL in it, as plain text without
+    the NULs and as UTF-16 in both byte orders, from either byte."""
+    try:
+        found = [data.decode("utf-8")]
+    except UnicodeDecodeError:
+        found = [data.decode(codec, errors="replace") for codec in ("utf-8", "cp1252", "mac_roman")]
+    # An ASCII letter in UTF-16 is half NUL, so with no NUL there is no word to find.
+    if b"\0" in data:
+        found.append(data.replace(b"\0", b"").decode("utf-8", errors="replace"))
+        found += [data[start:].decode(codec, errors="replace") for codec in ("utf-16-le", "utf-16-be") for start in (0, 1)]
+    return found
+
+
 def git(root: Path, *args: str, input: bytes | None = None) -> bytes:
     result = subprocess.run(["git", *args], cwd=root, input=input, capture_output=True)
     if result.returncode != 0:
@@ -823,7 +887,7 @@ def scan_since(scanner: Scanner, root: Path, since: str) -> None:
         for (_blob, path), data in zip(files, cat_blobs(root, [blob for blob, _ in files])):
             if data is None:
                 raise SystemExit(f"check-publication: can't read a file of {short}")
-            local.blob(data, path, f"{short} {path}")
+            local.blob(data, path, f"{short} ")
         scanner.findings += local.findings
 
 
@@ -851,8 +915,8 @@ def scan_history(scanner: Scanner, root: Path) -> None:
                 key = (path, finding.layer, finding.pattern)
                 if key not in seen:
                     seen.add(key)
-                    # The path is shown with any personal term cut out, as everywhere.
-                    scanner.findings.append(Finding(f"{scanner.terms.mask(path)} (history)", finding.layer, finding.pattern))
+                    # The path is shown with what is private cut out, as everywhere.
+                    scanner.findings.append(Finding(f"{scanner.shown(path)} (history)", finding.layer, finding.pattern))
     # Every path any commit added, under every name: a blob is listed above
     # under one path only, so an old name of a renamed file is read here.
     names = git(root, "log", "--all", "--no-renames", "--format=", "--name-only", "-z").decode(
@@ -865,7 +929,7 @@ def scan_history(scanner: Scanner, root: Path) -> None:
             key = (path, finding.layer, finding.pattern)
             if key not in seen:
                 seen.add(key)
-                scanner.findings.append(Finding(f"{scanner.terms.mask(path)} (history path)", finding.layer, finding.pattern))
+                scanner.findings.append(Finding(f"{scanner.shown(path)} (history path)", finding.layer, finding.pattern))
     # Commit messages and identities, once per pattern.
     out = git(root, "log", "--all", "--format=%H%x00%an <%ae>%x00%cn <%ce>%x00%B%x00").decode(
         "utf-8", errors="replace"
@@ -943,7 +1007,7 @@ def main(argv: list[str] | None = None) -> int:
         for sha, path, _data in pictures(args.root, args.pictures, paths, args.since):
             words = args.picture_text / f"{sha}.txt"
             if not words.is_file():
-                raise SystemExit(f"check-publication: nobody read the words in {terms.mask(path)}")
+                raise SystemExit(f"check-publication: nobody read the words in {scanner.shown(path)}")
             scanner.picture_words(words.read_text(encoding="utf-8"), path)
     if args.pr_title is not None:
         scanner.text(args.pr_title, "pull request title line", None)
