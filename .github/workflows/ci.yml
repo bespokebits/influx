@@ -24,7 +24,9 @@ jobs:
   # three. Each step runs even after another has failed.
   template-check:
     name: template-check
-    runs-on: ${{ github.event.repository.private && fromJSON(vars.PRIVATE_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
+    # Short checks may have a runner of their own, so that they don't wait
+    # behind a Swift build.
+    runs-on: ${{ github.event.repository.private && fromJSON(vars.PRIVATE_SMALL_RUNNER || vars.PRIVATE_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
