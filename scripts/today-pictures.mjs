@@ -65,10 +65,7 @@ function runTokenExport(checkOnly) {
 }
 
 function findCwebp() {
-  for (const candidate of ['/opt/homebrew/bin/cwebp', '/usr/local/bin/cwebp', 'cwebp']) {
-    if (candidate === 'cwebp' || existsSync(candidate)) return candidate;
-  }
-  return 'cwebp';
+  return ['/opt/homebrew/bin/cwebp', '/usr/local/bin/cwebp'].find((path) => existsSync(path)) ?? 'cwebp';
 }
 
 function cmdCheck() {

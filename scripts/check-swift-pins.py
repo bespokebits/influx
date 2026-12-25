@@ -251,7 +251,6 @@ def main() -> int:
             print(f"::error file={MANIFEST}::{MANIFEST} has remote dependencies but {RESOLVED} is missing; "
                   f"resolve the package")
             return 1
-        resolved = '{"pins": [], "version": 3}'
         if any(read(path) is not None for path in args.copy):
             print(f"::error::{RESOLVED} is missing but a copy exists; remove the copy or resolve the package")
             return 1
