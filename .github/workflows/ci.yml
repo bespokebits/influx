@@ -19,13 +19,18 @@ concurrency:
 # The two Swift jobs start from the last build kept, and give the earlier answer
 # when nothing they read has changed (.github/actions/swift-linux).
 jobs:
+  # The checks that take seconds: repository files, package pins and the
+  # Worker's tests. They share a job so that they wait for one machine, not
+  # three. Each step runs even after another has failed.
   template-check:
     name: template-check
     runs-on: ${{ github.event.repository.private && fromJSON(vars.PRIVATE_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # Two commits, so only the pins changed since HEAD^1 are aged.
+          fetch-depth: 2
           persist-credentials: false
       - name: Required and forbidden files
         # The public copy of the repository leaves the rules check out; only
@@ -45,9 +50,11 @@ jobs:
       # run here, with no secrets, and not in publication.yml, which runs only
       # main's checker over the pull request as data.
       - name: The publication check's tests
+        if: ${{ !cancelled() }}
         run: python3 scripts/test_check_publication.py
       # The public copy has neither the script nor the notes (ADR 0061).
       - name: Change notes
+        if: ${{ !cancelled() }}
         env:
           REPOSITORY: ${{ github.repository }}
         run: |
@@ -59,9 +66,44 @@ jobs:
           fi
       # Private too: the public copy doesn't have them (ADR 0062).
       - name: The Mac download's scripts
+        if: ${{ !cancelled() }}
         run: if [ -d private/direct-mac ]; then python3 private/direct-mac/test_direct_mac.py; fi
       - name: Swift release policy tests
+        if: ${{ !cancelled() }}
         run: python3 -B scripts/test_check_swift_pins.py
+      # Package pins: every Package.resolved copy matches, every Package.swift
+      # requirement is met, and every pin a change adds is at least 14 days old
+      # (scripts/check-swift-pins.py explains each rule). The token is the
+      # read-only default; it only authenticates GitHub's public release API.
+      - name: Swift pins agree, meet Package.swift and are at least 14 days old
+        if: ${{ !cancelled() }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/check-swift-pins.py --base HEAD^1 --package InfluxKit --copy Package.resolved
+      - name: The sync server's pins agree, meet Package.swift and are at least 14 days old
+        if: ${{ !cancelled() }}
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          if [ -f server/sync-server/Package.swift ]; then
+            python3 scripts/check-swift-pins.py --base HEAD^1 --package server/sync-server
+          elif [ "$REPOSITORY" = bespokebits/influx ]; then
+            echo "No sync server in the public copy; skipping."
+          else
+            echo "server/sync-server/Package.swift is missing" >&2
+            exit 1
+          fi
+      # The flux.bespokebits.dev Worker's tests: Node's built-in runner, no
+      # packages (server/oauth-worker/README.md).
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        if: ${{ !cancelled() }}
+        with:
+          node-version: '24'
+      - name: Test the Worker
+        if: ${{ !cancelled() }}
+        working-directory: server/oauth-worker
+        run: npm test
 
   swift-linux:
     name: swift-linux
@@ -109,52 +151,3 @@ jobs:
           package: server/sync-server
           # Started by hand, it takes no earlier build or answer.
           clean: ${{ github.event_name == 'workflow_dispatch' }}
-
-  # Package pins: every Package.resolved copy matches, every Package.swift
-  # requirement is met, and every pin a change adds is at least 14 days old
-  # (scripts/check-swift-pins.py explains each rule). The token is the
-  # read-only default; it only authenticates GitHub's public release API.
-  swift-pins:
-    name: swift-pins
-    runs-on: ${{ github.event.repository.private && fromJSON(vars.PRIVATE_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          # Two commits, so only the pins changed since HEAD^1 are aged.
-          fetch-depth: 2
-          persist-credentials: false
-      - name: Swift pins agree, meet Package.swift and are at least 14 days old
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python3 scripts/check-swift-pins.py --base HEAD^1 --package InfluxKit --copy Package.resolved
-      - name: The sync server's pins agree, meet Package.swift and are at least 14 days old
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-        run: |
-          if [ -f server/sync-server/Package.swift ]; then
-            python3 scripts/check-swift-pins.py --base HEAD^1 --package server/sync-server
-          elif [ "$REPOSITORY" = bespokebits/influx ]; then
-            echo "No sync server in the public copy; skipping."
-          else
-            echo "server/sync-server/Package.swift is missing" >&2
-            exit 1
-          fi
-
-  # The flux.bespokebits.dev Worker's tests: Node's built-in runner, no
-  # packages (server/oauth-worker/README.md).
-  oauth-worker:
-    name: oauth-worker
-    runs-on: ${{ github.event.repository.private && fromJSON(vars.PRIVATE_RUNNER || '"ubuntu-24.04"') || 'ubuntu-24.04' }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
-        with:
-          node-version: '24'
-      - name: Test the Worker
-        working-directory: server/oauth-worker
-        run: npm test
