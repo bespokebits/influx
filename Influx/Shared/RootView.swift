@@ -336,15 +336,23 @@ struct RootView: View {
             .onChange(of: app.feeds.hasLoadedSources ? app.feeds.sources : nil, initial: true) { _, sources in
                 if let sources { app.views.dropMissingSlice(sources: sources) }
             }
-            // Initial too, for a window the File menu opened to take a request.
+            // Initial too, for a window a menu opened to take a request.
             .onChange(of: app.sourcesRequests.pending, initial: true) { showSourcesIfAsked() }
             #if os(macOS)
             // Only the key window takes a request, so it may arrive just after.
-            .onChange(of: activeState) { showSourcesIfAsked() }
+            .onChange(of: activeState) {
+                if activeState == .key { app.sourcesRequests.desk = desk }
+                showSourcesIfAsked()
+            }
+            // Asked for while another sheet was in front: once it closes.
+            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didEndSheetNotification).receive(on: DispatchQueue.main)) { _ in
+                showSourcesIfAsked()
+            }
             #endif
             .onAppear {
                 app.sourcesRequests.openWindows += 1
                 #if os(macOS)
+                app.sourcesRequests.desk = desk
                 app.syncReturns?.windowOpened()
                 #endif
             }
@@ -532,13 +540,17 @@ struct RootView: View {
 }
 
 extension RootView {
-    /// Opens Settings for a File menu request, in the key window only.
+    /// Opens Settings for a menu's request, in the key window only.
     private func showSourcesIfAsked() {
-        guard app.sourcesRequests.pending != nil else { return }
+        guard let action = app.sourcesRequests.pending else { return }
         #if os(macOS)
-        guard activeState == .key else { return }
+        // One sheet at a time: with Settings up already, it takes the
+        // request itself.
+        guard activeState == .key, desk.window?.attachedSheet == nil else { return }
         #endif
         showsSettings = true
+        // Anything more than showing is left for Settings to start.
+        if action == .show { app.sourcesRequests.pending = nil }
     }
 }
 

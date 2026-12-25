@@ -219,7 +219,7 @@ final class AppModel {
     #endif
     /// Sample runs only: adds 20 newer sample rows, to try appends.
     let addSampleRows: (@MainActor () async -> Void)?
-    /// What the File menu asks of the Sources screen.
+    /// What the menus ask of Settings.
     let sourcesRequests = SourcesRequests()
     /// Set when the library file couldn't be opened. `store` is then an
     /// empty in-memory stand-in that nothing should write to, and the shell

@@ -8,8 +8,10 @@ import InfluxKit
 /// and filters between devices. Problems show as a quiet line under the
 /// source, never an alert.
 struct SettingsScreen: View {
-    /// What the File menu can ask the screen to start.
+    /// What the menus can ask of the screen: only to show, or to start
+    /// something too.
     enum Action: Equatable {
+        case show
         case addFeed
         case importOPML
     }
@@ -250,7 +252,7 @@ struct SettingsScreen: View {
     private var rule: Color { .paint(Broadsheet.rule) }
     private var paper: Color { .paint(Broadsheet.paper) }
 
-    /// Starts what the File menu asked for, in the key window only, so
+    /// Starts what a menu asked for, in the key window only, so
     /// other windows leave it alone.
     private func takeRequest() {
         #if os(macOS)
@@ -259,6 +261,8 @@ struct SettingsScreen: View {
         switch requests.pending {
         case .addFeed?: isAdding = true
         case .importOPML?: isImporting = true
+        // It shows already.
+        case .show?: break
         case nil: return
         }
         requests.pending = nil
@@ -273,13 +277,43 @@ struct SettingsScreen: View {
     private static let opmlTypes: [UTType] = [UTType(importedAs: "org.opml.opml", conformingTo: .xml), .xml]
 }
 
-/// Asks for Settings to open and start an action, from the File menu.
+/// Asks for Settings to open, and maybe start an action, from the menus.
 @MainActor @Observable
 final class SourcesRequests {
     var pending: SettingsScreen.Action?
     /// Windows showing the timeline, which act on `pending`. On the Mac
     /// the menu stays after the last one closes.
     var openWindows = 0
+
+    /// Asks for `action`, which the key timeline window takes. Brings that
+    /// window forward first, or calls `openWindow` when none is open.
+    func ask(_ action: SettingsScreen.Action, openWindow: () -> Void) {
+        pending = action
+        #if os(macOS)
+        if bringWindowForward() { return }
+        #endif
+        if openWindows == 0 { openWindow() }
+    }
+
+    #if os(macOS)
+    /// The Desk of the timeline window last in front.
+    @ObservationIgnored weak var desk: Desk?
+
+    /// Makes the timeline window key when it is minimised, or behind a
+    /// video or the About panel: only the key window takes a request.
+    /// False with no window to bring.
+    private func bringWindowForward() -> Bool {
+        guard let window = desk?.window, window.isVisible || window.isMiniaturized else { return false }
+        // A sheet has the keyboard for its window.
+        var front = window
+        while let sheet = front.attachedSheet { front = sheet }
+        guard !front.isKeyWindow else { return true }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.orderFront(nil)
+        front.makeKey()
+        return true
+    }
+    #endif
 }
 
 /// File > Add Feed… and Import OPML…, which open Settings, and a window
@@ -298,12 +332,29 @@ struct SourcesCommands: Commands {
     }
 
     private func request(_ action: SettingsScreen.Action) {
-        requests.pending = action
-        if requests.openWindows == 0 {
-            openWindow(id: InfluxApp.windowID)
+        requests.ask(action) { openWindow(id: InfluxApp.windowID) }
+    }
+}
+
+#if os(macOS)
+/// Influx > Settings… (⌘,), where every Mac app has it. It opens the same
+/// screen as Settings in the sidebar.
+struct SettingsCommands: Commands {
+    let app: AppModel
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Commands {
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings…") {
+                app.sourcesRequests.ask(.show) { openWindow(id: InfluxApp.windowID) }
+            }
+            .keyboardShortcut(",")
+            // With no library there is nothing to set, only the error.
+            .disabled(app.storeError != nil)
         }
     }
 }
+#endif
 
 struct SourceRow: View {
     let source: Source

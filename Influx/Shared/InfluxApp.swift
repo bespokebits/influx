@@ -44,6 +44,7 @@ struct InfluxApp: App {
             TimelineCommands(app: app)
             ItemCommands()
             #if os(macOS)
+            SettingsCommands(app: app)
             // The standard panel, with the build and commit in the version
             // line (an empty .version drops the panel's own "(1)").
             CommandGroup(replacing: .appInfo) {
