@@ -89,7 +89,7 @@ Influx proves with App Attest, on the iPhone and on the Mac (macOS 27 and later,
 2. The app makes a key with `DCAppAttestService`, attests it over SHA-256 of the challenge string, and posts `POST /oauth/register` with `{"platform": "ios" | "mac", "appId": "<bundle ID>", "keyId": "<base64>", "attestation": "<base64>", "challenge": "<challenge>"}`. It answers 201 `{"keyId": "<base64>"}`.
 3. For each assertion request the app takes another challenge, puts it in the body as `"challenge"`, and sends `X-Influx-Key: <key ID>` and `X-Influx-Assertion: <base64 assertion object>`, made over SHA-256 of the exact body bytes. An assertion request without those headers needs no challenge while `REQUIRE_ATTESTATION` is off.
 
-Registration follows Apple's "Validating apps that connect to your server": the leaf and intermediate chain to the Apple App Attestation Root CA, all in date; the leaf's nonce extension (`1.2.840.113635.100.8.2`) is SHA-256(authData ‖ SHA-256(challenge)); the key ID is SHA-256 of the leaf's public key; and the authenticator data names `<team>.<bundle ID>`, has counter 0, the credential ID is the key ID, and the AAGUID is `appattest` for `dev.bespokebits.influx` and `appattestdevelop` for `dev.bespokebits.influx.dev`. A Mac key's leaf must also carry the aclBlob extension (`1.2.840.113635.100.8.6`) with exactly the full-security, SIP-on policy Apple gives (`MACOS_ACL_BLOB`), and any key that carries that extension must carry that policy.
+Registration follows Apple's "Validating apps that connect to your server": the leaf and intermediate chain to the Apple App Attestation Root CA, all in date; the leaf's nonce extension (`1.2.840.113635.100.8.2`) is SHA-256(authData ‖ SHA-256(challenge)); the key ID is SHA-256 of the leaf's public key; and the authenticator data names `<team>.<bundle ID>`, has counter 0, the credential ID is the key ID, and the AAGUID is `appattest` for `dev.bespokebits.influx` and `appattestdevelop` for `dev.bespokebits.influx.dev`. A Mac key's leaf must also carry the aclBlob extension (`1.2.840.113635.100.8.6`) with exactly the full-security, SIP-on policy Apple gives (`MACOS_ACL_BLOB`). A Mac key is one registered with `"platform": "mac"` or whose certificate names macOS, whatever the request says. An iPhone key may carry an access policy of its own, which must be well formed and is otherwise not judged.
 
 Both the attestation's and every assertion's authenticator data must end in an extensions map, with the ED flag (0x80) set in its flags byte. In an attestation the map follows the attested credential data (the AAGUID, the credential ID and the key as a COSE map); in an assertion it follows the 37-byte header. Nothing may follow the map. In it:
 
@@ -98,14 +98,14 @@ Both the attestation's and every assertion's authenticator data must end in an e
 | `apple_validation_category_01` | how the app was signed: 2 (TestFlight), 3 (development), 4 (App Store) or 6 (Developer ID, the Mac download) for `dev.bespokebits.influx` and `.preview`, 3 for `dev.bespokebits.influx.dev` (ADR 0033) |
 | `apple_bundle_version_01` | the app's bundle version, present, and not below `MIN_BUNDLE_VERSION` |
 
-The key's record keeps the category and bundle version last attested, for information only, and the attestation statement's `receipt` (base64), unchecked, for a later fraud-risk check with Apple. A registration without a receipt is refused.
+The key's record keeps the category and bundle version last attested, for information only, and the attestation statement's `receipt` (base64), for the fraud-risk check with Apple. A registration's receipt must be Apple's, for this app, this key and this challenge, and no more than five minutes old (`src/receipt.ts`); one without a receipt is refused.
 
 Some refusals are policy: the app is genuine, but the Worker doesn't accept that build. A new key can't fix them, so they answer 403 `app_not_accepted` rather than 401, on both routes:
 
 - an app ID that isn't, or is no longer, one of the two above;
 - a launch category the app ID doesn't allow;
 - a bundle version below `MIN_BUNDLE_VERSION`, or not dotted numbers while a minimum is set;
-- a Mac key without the trusted access policy, or any key with another one.
+- a Mac key without the trusted access policy, or with another one. An iPhone key's policy is never a reason.
 
 They are judged only after every other check has passed, so a forged attestation or assertion is never told it is a genuine app (`src/bytes.ts`, `Refusal.kind`). A missing category or version entry, or an extensions map that is unflagged or malformed, is not policy: Apple always writes both entries.
 

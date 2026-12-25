@@ -315,6 +315,8 @@ export interface AttestationOptions {
   deviceOs?: string | Uint8Array;
   /** The authenticator data's launch context; see `extensions`. */
   launch?: Launch;
+  /** The challenge its receipt was made for, when not this one's. */
+  receiptChallenge?: string;
   /** The attestation statement's receipt; null leaves it out. */
   receipt?: unknown;
 }
@@ -417,7 +419,15 @@ export async function makeAttestation(pki: Pki, options: AttestationOptions): Pr
       x5c: [leafCertificate, options.intermediateCertificate ?? pki.intermediateCertificate],
       ...(options.receipt === null
         ? {}
-        : { receipt: options.receipt ?? (await makeReceipt(pki.receipt, { appId: `${options.team ?? TEAM}.${bundle}`, credCert: leafCertificate })) }),
+        : {
+            receipt:
+              options.receipt ??
+              (await makeReceipt(pki.receipt, {
+                appId: `${options.team ?? TEAM}.${bundle}`,
+                credCert: leafCertificate,
+                fields: { 4: await sha256(enc.encode(options.receiptChallenge ?? options.challenge)) },
+              })),
+          }),
     },
     authData,
   });

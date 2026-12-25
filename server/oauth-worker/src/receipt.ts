@@ -134,6 +134,12 @@ export interface ReceiptFields {
   appId: string;
   /** Field 3: the attested key's certificate, DER. */
   credCert: Uint8Array;
+  /**
+   * Field 4: the `clientDataHash` that `attestKey` was given, as it was given
+   * (the receipt in Apple's Attestation Object Validation Guide holds its
+   * sample's).
+   */
+  clientDataHash?: Uint8Array;
   /** Field 6: "ATTEST" or "RECEIPT". */
   type: string;
   /** Field 12, in milliseconds. */
@@ -155,6 +161,8 @@ export interface ReceiptCheck {
   /** The attested key's certificate (the attestation's first x5c entry). */
   credCert: Uint8Array;
   type: "ATTEST" | "RECEIPT";
+  /** At registration, the hash the receipt must have been made for. */
+  clientDataHash?: Uint8Array;
 }
 
 /** The signed-data container's payload, certificates and signer infos, unverified. */
@@ -188,6 +196,7 @@ export function storedReceiptFields(receipt: Uint8Array): ReceiptFields {
  * Checks a receipt as Apple's "Verify the receipt" says: Apple signed it,
  * under Root CA G3 by the App Attest receipt signer; it names this app and
  * this key; it is the expected kind; and it is no more than five minutes old.
+ * At registration it must also be for this challenge.
  * Returns its fields. `root` is Root CA G3 everywhere but the tests.
  */
 export async function verifyReceipt(input: ReceiptCheck, root: Uint8Array, now = Date.now()): Promise<ReceiptFields> {
@@ -220,6 +229,7 @@ export async function verifyReceipt(input: ReceiptCheck, root: Uint8Array, now =
   if (fields.appId !== input.appId) refuse("receipt: app ID");
   if (!equal(fields.credCert, input.credCert)) refuse("receipt: key");
   if (fields.type !== input.type) refuse("receipt: type");
+  if (input.clientDataHash && !(fields.clientDataHash && equal(fields.clientDataHash, input.clientDataHash))) refuse("receipt: challenge");
   if (fields.created > now + CLOCK_SKEW_MS || fields.created < now - RECEIPT_MAX_AGE_MS) refuse("receipt: not fresh");
   return fields;
 }
@@ -256,6 +266,8 @@ function readFields(payload: Uint8Array): ReceiptFields {
   const credCert = values.get(3);
   if (!credCert) refuse("receipt: field 3 missing");
   const fields: ReceiptFields = { appId: text(2), credCert, type: text(6), created: date(12) };
+  const clientDataHash = values.get(4);
+  if (clientDataHash) fields.clientDataHash = clientDataHash;
   if (values.has(17)) {
     const metric = text(17);
     if (!/^\d{1,9}$/.test(metric)) refuse("receipt: field 17 not a number");

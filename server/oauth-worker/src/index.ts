@@ -302,11 +302,14 @@ function jwks(key: JsonWebKey, env: Env): { keys: JsonWebKey[] } {
 
 let cached: { source: string; key: CryptoKey } | undefined;
 
+/** Imports the signing key as it is stored; the deploy tries a new one with this first. */
+export async function importSigningKey(source: string): Promise<CryptoKey> {
+  return crypto.subtle.importKey("jwk", JSON.parse(source) as JsonWebKey, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
+}
+
 async function signingKey(env: Env): Promise<CryptoKey> {
   if (cached?.source !== env.SIGNING_KEY_JWK) {
-    const jwk = JSON.parse(env.SIGNING_KEY_JWK) as JsonWebKey;
-    const key = await crypto.subtle.importKey("jwk", jwk, { name: "ECDSA", namedCurve: "P-256" }, false, ["sign"]);
-    cached = { source: env.SIGNING_KEY_JWK, key };
+    cached = { source: env.SIGNING_KEY_JWK, key: await importSigningKey(env.SIGNING_KEY_JWK) };
   }
   return cached.key;
 }

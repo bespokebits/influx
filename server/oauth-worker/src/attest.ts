@@ -109,7 +109,7 @@ export interface Attestation {
   /** The app's App ID: `<team ID>.<bundle ID>`. */
   appId: string;
   environment: "production" | "development";
-  /** A Mac's key must carry the trusted access policy; an iPhone's may not carry another. */
+  /** A Mac's key must carry the trusted access policy; an iPhone's own is not judged. */
   platform: "ios" | "mac";
   /** The lowest app version it accepts, dotted numbers; unset accepts any. */
   minBundleVersion?: string;
@@ -199,10 +199,10 @@ export async function verifyAttestation(
     if (!(coseKey instanceof Map)) refuse("authData: COSE key");
     const context = readLaunchContext(authData, next);
 
-    // 7. The receipt: Apple signed it, for this app and this key, within
-    // the last five minutes.
+    // 7. The receipt: Apple signed it, for this app, this key and this
+    // challenge, within the last five minutes.
     const credCert = bytes(x5c[0], "leaf");
-    await verifyReceipt({ receipt, appId: input.appId, credCert, type: "ATTEST" }, roots.receipt, now);
+    await verifyReceipt({ receipt, appId: input.appId, credCert, type: "ATTEST", clientDataHash }, roots.receipt, now);
 
     // 8. Policy, judged last so that only an attestation that is genuine in
     // every other way hears it. A Mac key must have full security mode and
