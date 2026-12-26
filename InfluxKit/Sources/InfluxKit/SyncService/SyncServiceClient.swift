@@ -71,6 +71,14 @@ public struct SyncServiceClient: Sendable {
     public let sessions: any SyncServiceSessionProvider
     let http: any HTTPClient
     let now: @Sendable () -> Date
+    private let previewStore: InfluxStore?
+
+    /// Recheck queued work at the point of use, even before the UI has
+    /// observed a change from another device.
+    func enabled() async -> Bool {
+        guard let previewStore else { return true }
+        return (try? await previewStore.premiumEnabled()) == true
+    }
 
     /// The most articles asked for in one page.
     public static let pageLimit = 500
@@ -78,11 +86,12 @@ public struct SyncServiceClient: Sendable {
     /// has died quietly. The server sends a keepalive more often.
     public static let idleTimeout: TimeInterval = 60
 
-    public init(server: URL, sessions: any SyncServiceSessionProvider, http: any HTTPClient = URLSession.shared,
+    public init(server: URL, sessions: any SyncServiceSessionProvider, http: any HTTPClient = URLSession.shared, previewStore: InfluxStore? = nil,
                 now: @escaping @Sendable () -> Date = { Date() }) {
         self.server = server
         self.sessions = sessions
         self.http = http
+        self.previewStore = previewStore
         self.now = now
     }
 
@@ -172,7 +181,7 @@ public struct SyncServiceClient: Sendable {
     /// The change stream's request (`GET /v1/events`), with the session it
     /// carries, or nil when this device has none.
     public func eventsRequest() async -> (request: URLRequest, session: SyncServiceSession)? {
-        guard let session = await sessions.session() else { return nil }
+        guard await enabled(), let session = await sessions.session() else { return nil }
         var request = URLRequest(url: url(SyncServiceContract.Path.events), cachePolicy: .reloadIgnoringLocalCacheData,
                                  timeoutInterval: Self.idleTimeout)
         request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
@@ -320,6 +329,7 @@ public struct SyncServiceClient: Sendable {
         request.setValue(RSSConnector.userAgent, forHTTPHeaderField: "User-Agent")
         let data: Data, response: HTTPURLResponse
         do {
+            guard await enabled() else { throw CancellationError() }
             (data, response) = try await http.sendRefusingRedirects(request)
         } catch ConnectorError.offline {
             throw .offline

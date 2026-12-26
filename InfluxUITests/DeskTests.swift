@@ -153,6 +153,10 @@ final class DeskTests: XCTestCase {
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
         settings.tap()
         XCTAssertTrue(app.staticTexts["settings-title"].firstMatch.waitForExistence(timeout: 5))
+        let feeds = app.buttons["settings-feeds"].firstMatch
+        XCTAssertTrue(feeds.waitForExistence(timeout: 5))
+        feeds.tap()
+        XCTAssertTrue(app.textFields["feed-search"].firstMatch.waitForExistence(timeout: 5))
         app.buttons["Done"].firstMatch.tap()
     }
 

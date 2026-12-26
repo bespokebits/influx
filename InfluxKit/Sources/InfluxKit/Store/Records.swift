@@ -51,6 +51,14 @@ public struct Source: Codable, Sendable, Hashable, Identifiable, FetchableRecord
     // The publisher can change either value without changing the subscription.
     var publisherTitleAt: Int64?
     var publisherURLAt: Int64?
+    /// List presentation only. Both are local and excluded from CodingKeys.
+    public internal(set) var originalIcon: String?
+    public internal(set) var hasPhoto = false
+
+    public var displayPicture: String? {
+        guard let picture = choices.picture else { return originalIcon }
+        return picture.hasPrefix("asset:") && !hasPhoto ? originalIcon : picture
+    }
 
     public init(id: String, kind: Kind, accountID: String? = nil, title: String, url: String? = nil, colorIndex: Int, itemKind: Item.Kind? = nil) {
         self.id = id

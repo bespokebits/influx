@@ -1,5 +1,5 @@
 // The timeline's header in the Desk on iPad (ADR 0059), where the window has
-// no toolbar: the view's name, Find, and the
+// no toolbar: the view name, sync status and Find, and the
 // sidebar's button while the sidebar is hidden. The Mac shows the same in
 // its window's toolbar. Flat buttons, as in the sidebar (influx-dev#518).
 import SwiftUI
@@ -7,6 +7,7 @@ import InfluxKit
 
 struct DeskTimelineHeader: View {
     let title: String
+    var sync: Sync? = nil
     var feed: Source? = nil
     var actions: FeedActions? = nil
     let showsSidebarButton: Bool
@@ -27,8 +28,11 @@ struct DeskTimelineHeader: View {
                 .lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("timeline-title")
-            if let feed, let actions { FeedMenu(source: feed, actions: actions) }
+            if let feed, let actions { FeedMenu(source: feed, actions: actions, showPicture: true) }
             Spacer(minLength: 8)
+            if let sync {
+                SyncButton(sync: sync).frame(minWidth: 44, minHeight: 44)
+            }
             Button(action: find) {
                 Label("Find", systemImage: "magnifyingglass")
                     .labelStyle(.titleAndIcon)

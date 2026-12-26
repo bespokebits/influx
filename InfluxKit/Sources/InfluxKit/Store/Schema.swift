@@ -607,6 +607,22 @@ enum Schema {
                 try feed.update(db)
             }
         }
+        migrator.registerMigration("v40: private feed pictures") { db in
+            try db.execute(sql: """
+                CREATE TABLE feedIcon (
+                    sourceID TEXT PRIMARY KEY REFERENCES source(id) ON DELETE CASCADE,
+                    url TEXT NOT NULL
+                );
+                INSERT INTO feedIcon SELECT sourceID, authorAvatar FROM item
+                WHERE id IN (SELECT max(id) FROM item WHERE kind = 'article' AND authorAvatar IS NOT NULL GROUP BY sourceID);
+                """)
+            try db.create(table: "feedPicture") { t in
+                t.primaryKey("revision", .text)
+                t.column("sourceID", .text).notNull().indexed()
+                t.column("edit", .jsonText).notNull()
+                t.column("bytes", .blob).notNull()
+            }
+        }
         return migrator
     }
 }

@@ -69,25 +69,19 @@ public actor SyncServiceFeeds {
     /// sends the feed again and hears then.
     static let resendAfter: TimeInterval = 7 * 24 * 60 * 60
 
-    // MARK: The switch
-
-    /// Whether this device reads the reader's feeds from the server: the
-    /// reader turned it on (a synced setting) and this device holds a
-    /// session with the server. Otherwise it fetches them itself, as
-    /// before, so a device that hasn't signed in to the server, or whose
-    /// session the server refused, keeps its feeds. So does a reader whose
-    /// subscription the server found lapsed, until it is time to ask again
-    /// (`SyncServiceSubscription`).
+    /// A signed-in device uses Premium when enabled and served. The old
+    /// independent feed preference no longer participates.
     public func isOn() async throws -> Bool {
-        guard try await store.isSyncServiceFeedsOn() else { return false }
-        guard await client.sessions.session() != nil else { return false }
+        guard try await store.premiumEnabled(), await client.sessions.session() != nil else { return false }
         return await subscription.allowsServedFeeds()
     }
 
-    /// A pass, stream hint or queued send can outlive the reader's choice.
-    /// Check it again before using the server, including between pages.
-    private func checkSwitch() async throws {
-        guard try await store.isSyncServiceFeedsOn() else { throw FetchPutOff() }
+    /// A pass, stream hint or queued send can outlive Premium access.
+    private func checkAccess() async throws {
+        guard try await store.premiumEnabled() else { throw FetchPutOff() }
+        guard await subscription.allowsServedFeeds() else {
+            throw SyncServiceError.refused(status: 403, code: SyncServiceErrorCode.subscriptionRequired.rawValue)
+        }
     }
 
     /// The connector for one pass over the reader's feeds. When `isOn()`,
@@ -149,10 +143,7 @@ public actor SyncServiceFeeds {
     /// less than `freshFor` ago, the end of the read under way when there
     /// is one, else a read.
     public func refresh() async throws {
-        try await checkSwitch()
-        guard await subscription.allowsServedFeeds() else {
-            throw SyncServiceError.refused(status: 403, code: SyncServiceErrorCode.subscriptionRequired.rawValue)
-        }
+        try await checkAccess()
         if let running {
             do {
                 _ = try await outcome(of: running)
@@ -210,11 +201,11 @@ public actor SyncServiceFeeds {
         var handedBack = false
         for _ in 0..<maxPages {
             try Task.checkCancellation()
-            try await checkSwitch()
+            try await checkAccess()
             let page = try await client.articles(after: cursor, limit: pageLimit, as: session)
             try Task.checkCancellation()
             try await stillSignedIn(as: session)
-            try await checkSwitch()
+            try await checkAccess()
             if let unreachable = page.unreachable, !unreachable.isEmpty,
                try await store.noteHandedBack(unreachable, server: serverKey, at: now()) {
                 handedBack = true
@@ -245,7 +236,7 @@ public actor SyncServiceFeeds {
     /// changed.
     ///
     /// A device that has never sent a list doesn't send an empty one: a
-    /// new install can have the switch from iCloud before the reader's
+    /// new install can have a session before it has the reader's
     /// feeds, and an empty list would take every feed off the server. A
     /// list that empties after one was sent goes, as the reader removed
     /// their feeds.
@@ -289,7 +280,7 @@ public actor SyncServiceFeeds {
         let last = try await store.pushedFeeds(key: key)
         // Take the list first. A feed added after the switch went off
         // must never be included by a send that was waiting its turn.
-        try await checkSwitch()
+        try await checkAccess()
         let isOld = last?.sentAt.map { date.timeIntervalSince($0) >= Self.resendAfter } ?? false
         if last?.feeds != current.feeds || isOld {
             guard last != nil || !current.feeds.isEmpty else { return }

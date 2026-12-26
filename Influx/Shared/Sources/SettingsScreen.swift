@@ -10,6 +10,7 @@ struct SettingsScreen: View {
     /// something too.
     enum Action: Equatable {
         case show
+        case feeds
         case addFeed
         case importOPML
     }
@@ -23,6 +24,15 @@ struct SettingsScreen: View {
     /// the sync section says only that iCloud carries it.
     var syncService: SyncService? = nil
     @Environment(\.dismiss) private var dismiss
+    enum Page: String {
+        case plan = "Account and plan"
+        case accounts = "Accounts"
+        case feeds = "Feeds"
+    }
+
+    @ScaledMetric(relativeTo: .body) private var indexWidth: CGFloat = 300
+    @State var selection: Page? = nil
+    @State private var query = ""
     @State private var feedActions = FeedActions()
     @State private var isAdding = false
     @State private var isAddingMastodon = false
@@ -37,77 +47,29 @@ struct SettingsScreen: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
-                List {
-                    FlatHeading(title: "Settings", id: "settings-title")
-                    Section {
-                        accountsHeader
-                            .labelRow()
-                        ForEach(accounts.accounts) { account in
-                            NavigationLink {
-                                AccountScreen(account: account, accounts: accounts, states: feeds.states, feeds: feeds, inbox: inbox)
-                                    .flatBackButton()
-                            } label: {
-                                HStack(alignment: .firstTextBaseline, spacing: 14) {
-                                    SourceDot(color: account.service.dotColor)
-                                    AccountRow(account: account, states: feeds.states)
+                GeometryReader { geometry in
+                    let wide = geometry.size.width >= indexWidth + 410
+                    HStack(spacing: 0) {
+                        if wide || selection == nil {
+                            index(wide: wide)
+                                .frame(width: wide ? indexWidth : nil)
+                                .background(wide ? Color.paint(Broadsheet.wash) : paper)
+                        }
+                        if wide { Divider().overlay(rule) }
+                        if wide || selection != nil {
+                            VStack(spacing: 0) {
+                                if !wide {
+                                    Button("Settings", systemImage: "chevron.backward") { selection = nil }
+                                        .buttonStyle(.plain)
+                                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                        .padding(.horizontal, 20)
+                                        .accessibilityIdentifier("settings-back")
                                 }
+                                detail(selection ?? .feeds)
                             }
-                            .flatRow()
-                        }
-                        if accounts.accounts.isEmpty {
-                            Text("No accounts yet.")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .listRowSeparator(.hidden)
-                        }
-                        Text("Sign in to Bluesky and Mastodon on each device.")
-                            .flatNote()
-                    }
-                    .flatSection()
-                    Section {
-                        let rssSources = feeds.sources.filter { $0.kind == .rss }
-                        // All sources help distinguish one failed feed from an offline device.
-                        let states = feeds.states
-                        let failing = Set(FailingSources.ids(in: Array(states.values)))
-                        feedsHeader
-                            .labelRow()
-                        if rssSources.isEmpty {
-                            Text("No feeds yet. Add one, or import an OPML file from another reader.")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .listRowSeparator(.hidden)
-                        }
-                        ForEach(rssSources) { source in
-                            HStack {
-                                SourceRow(source: source, state: states[source.id], isFailingLong: failing.contains(source.id))
-                                Spacer()
-                                FeedMenu(source: source, actions: feedActions)
-                            }
-                            .flatRow()
-                            .contextMenu { FeedButtons(source: source, actions: feedActions) }
-                            .swipeActions(allowsFullSwipe: false) { FeedButtons(source: source, actions: feedActions) }
-                        }
-                        if let importMessage {
-                            Text(importMessage)
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .listRowSeparator(.hidden)
                         }
                     }
-                    .flatSection()
-                    SyncSection(service: syncService)
-                    Section {
-                        // Which build this is, so the reader can tell an update arrived.
-                        Text("Influx \(BuildInfo.versionLine)")
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                            .padding(.top, 18)
-                            .listRowSeparator(.hidden)
-                            .accessibilityIdentifier("version-line")
-                    }
-                    .flatSection()
                 }
-                .flatList()
                 #if os(macOS)
                 // The sheet's own toolbar bar draws white whatever is behind
                 // it, so the Mac's Done lives in a paper footer instead.
@@ -168,6 +130,7 @@ struct SettingsScreen: View {
                 Task {
                     do {
                         let count = try await feeds.importOPML(at: url)
+                        query = ""
                         importMessage = count == 1 ? "Imported 1 feed." : "Imported \(count) feeds."
                     } catch {
                         importMessage = "That file isn't an OPML subscription list."
@@ -179,8 +142,176 @@ struct SettingsScreen: View {
         // isn't a white strip below the list.
         .presentationBackground(Color.paint(Broadsheet.paper))
         #if os(macOS)
-        .frame(minWidth: 520, idealWidth: 600, minHeight: 560, idealHeight: 720)
+        .frame(minWidth: 520, idealWidth: 860, minHeight: 520, idealHeight: 680)
+        #else
+        .presentationSizing(.page)
         #endif
+    }
+
+    private var rss: [Source] { feeds.sources.filter { $0.kind == .rss } }
+
+    private func index(wide: Bool) -> some View {
+        List {
+            FlatHeading(title: "Settings", id: "settings-title")
+            Section {
+                SectionLabel(title: "Sync").labelRow()
+                PremiumRow(service: syncService)
+                destination(.plan, wide: wide, value: syncService?.servesReader == true ? "Active" : nil)
+            }
+            .flatSection()
+            Section {
+                SectionLabel(title: "Sources").labelRow()
+                destination(.accounts, wide: wide, symbol: "person")
+                destination(.feeds, wide: wide, symbol: "dot.radiowaves.up.forward")
+            }
+            .flatSection()
+            Section {
+                PreviewPlaceTimingRow()
+                // Which build this is, so the reader can tell an update arrived.
+                Text("Influx \(BuildInfo.versionLine)")
+                    .font(.caption)
+                    .foregroundStyle(.tertiary)
+                    .padding(.top, 18)
+                    .listRowSeparator(.hidden)
+                    .accessibilityIdentifier("version-line")
+            }
+            .flatSection()
+        }
+        .flatList()
+    }
+
+    private func destination(_ page: Page, wide: Bool, symbol: String? = nil, value: String? = nil) -> some View {
+        let selected = wide && (selection ?? .feeds) == page
+        return Button {
+            selection = page
+        } label: {
+            HStack {
+                if let symbol { Image(systemName: symbol).accessibilityHidden(true) }
+                Text(page.rawValue)
+                Spacer()
+                if page == .feeds, !feeds.failing.isEmpty {
+                    Image(systemName: "exclamationmark.triangle")
+                        .foregroundStyle(Color.paint(Broadsheet.alarm))
+                        .accessibilityLabel("Feed problems")
+                }
+                if let value { Text(value).foregroundStyle(.secondary) }
+                Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 6)
+            .frame(minHeight: 44)
+            .background(selected ? Color.paint(Broadsheet.selected) : .clear, in: RoundedRectangle(cornerRadius: 6))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityIdentifier("settings-\(page)")
+        .flatRow()
+    }
+
+    @ViewBuilder private func detail(_ page: Page) -> some View {
+        switch page {
+        case .plan:
+            List {
+                FlatHeading(title: page.rawValue)
+                SyncSection(service: syncService)
+                if syncService?.servesReader == true {
+                    Text("Your device checks private feeds and any beyond 500.")
+                        .flatNote()
+                }
+            }
+            .flatList()
+        case .accounts:
+            List {
+                Section {
+                    accountsHeader
+                        .labelRow()
+                    ForEach(accounts.accounts) { account in
+                        NavigationLink {
+                            AccountScreen(account: account, accounts: accounts, states: feeds.states, feeds: feeds, inbox: inbox)
+                                .flatBackButton()
+                        } label: {
+                            HStack(alignment: .firstTextBaseline, spacing: 14) {
+                                SourceDot(color: account.service.dotColor)
+                                AccountRow(account: account, states: feeds.states)
+                            }
+                        }
+                        .flatRow()
+                    }
+                    if accounts.accounts.isEmpty {
+                        Text("No accounts yet.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                            .listRowSeparator(.hidden)
+                    }
+                    Text("Sign in to Bluesky and Mastodon on each device.")
+                        .flatNote()
+                }
+                .flatSection()
+            }
+            .flatList()
+        case .feeds:
+            feedPage
+        }
+    }
+
+    private var feedPage: some View {
+        let sources = rss
+        let states = feeds.states
+        let failing = Set(FailingSources.ids(in: Array(states.values)))
+        let matches = Self.matching(sources, query: query)
+        let ordered = matches.sorted { first, second in
+            if failing.contains(first.id) != failing.contains(second.id) { return failing.contains(first.id) }
+            return first.displayTitle.localizedStandardCompare(second.displayTitle) == .orderedAscending
+        }
+        return VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                feedsHeader
+                HStack {
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    TextField("Find a feed", text: $query)
+                        .textFieldStyle(.plain)
+                        .autocorrectionDisabled()
+                        .accessibilityIdentifier("feed-search")
+                    if !query.isEmpty {
+                        Button("Clear search", systemImage: "xmark.circle.fill") { query = "" }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.plain)
+                    }
+                }
+                .frame(minHeight: 40)
+                if let importMessage {
+                    Text(importMessage).font(.footnote).foregroundStyle(.secondary)
+                }
+                Divider().overlay(rule)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 8)
+            List {
+                if matches.isEmpty {
+                    Text(sources.isEmpty ? "No feeds yet. Add one, or import an OPML file from another reader." : "No matching feeds.")
+                        .flatNote()
+                }
+                ForEach(ordered) { source in
+                    HStack {
+                        SourceRow(source: source, state: states[source.id], isFailingLong: failing.contains(source.id))
+                        Spacer()
+                        FeedMenu(source: source, actions: feedActions)
+                    }
+                    .flatRow()
+                    .contextMenu { FeedButtons(source: source, actions: feedActions) }
+                    .swipeActions(allowsFullSwipe: false) { FeedButtons(source: source, actions: feedActions) }
+                }
+            }
+            .flatList()
+        }
+    }
+
+    static func matching(_ sources: [Source], query: String) -> [Source] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !term.isEmpty else { return sources }
+        return sources.filter {
+            $0.displayTitle.localizedStandardContains(term) || $0.url?.localizedStandardContains(term) == true
+        }
     }
 
     /// "Accounts", with a flat Add Account menu beside it.
@@ -207,16 +338,29 @@ struct SettingsScreen: View {
     }
 
     private var feedsHeader: some View {
-        HStack(alignment: .center, spacing: 16) {
-            SectionLabel(title: "Feeds")
-            Spacer()
+        let heading = Text("Feeds").font(.title.bold()).accessibilityAddTraits(.isHeader)
+        return ViewThatFits(in: .horizontal) {
+            HStack {
+                heading
+                Spacer()
+                feedCommands
+            }
+            VStack(alignment: .leading) {
+                heading
+                feedCommands
+            }
+        }
+    }
+
+    private var feedCommands: some View {
+        HStack(spacing: 16) {
             Button { isImporting = true } label: {
                 FlatAction(title: "Import OPML", symbol: nil)
                     .foregroundStyle(.secondary)
             }
             .buttonStyle(.borderless)
             .accessibilityIdentifier("import-opml")
-            Button { isAdding = true } label: {
+            Button { query = ""; isAdding = true } label: {
                 FlatAction(title: "Add Feed", symbol: "plus")
             }
             .buttonStyle(.borderless)
@@ -234,8 +378,15 @@ struct SettingsScreen: View {
         guard activeState == .key else { return }
         #endif
         switch requests.pending {
-        case .addFeed?: isAdding = true
-        case .importOPML?: isImporting = true
+        case .feeds?: selection = .feeds
+        case .addFeed?:
+            selection = .feeds
+            query = ""
+            isAdding = true
+        case .importOPML?:
+            selection = .feeds
+            query = ""
+            isImporting = true
         // It shows already.
         case .show?: break
         case nil: return
@@ -336,7 +487,7 @@ struct SourceRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 14) {
-            FeedMark(picture: source.choices.picture, color: source.displayColor)
+            FeedMark(picture: source.displayPicture, color: source.displayColor)
             VStack(alignment: .leading, spacing: 2) {
                 Text(source.displayTitle)
                     .font(.system(size: titleSize, weight: .medium))

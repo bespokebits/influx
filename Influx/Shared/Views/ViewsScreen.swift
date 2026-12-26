@@ -13,6 +13,7 @@ struct ViewEditorSheet: View {
 
     @State private var name = ""
     @State private var isAddingFilter = false
+    @State private var choosesSources = false
     @State private var deleting: SavedView?
 
     private var view: SavedView? { views.saved.first { $0.id == viewID } }
@@ -31,11 +32,20 @@ struct ViewEditorSheet: View {
                 .flatSection()
             } else if let view {
                 NameSection(name: $name, fieldID: "view-name") { rename(view) }
-                SourcePicker(sources: feeds.sources, selected: Set(view.sourceIDs)) { sourceID, shown in
-                    Task { await views.set(source: sourceID, shown: shown, in: viewID) }
-                } setAll: { sourceIDs in
-                    Task { await views.set(sources: sourceIDs, in: viewID) }
+                Section {
+                    Button { choosesSources = true } label: {
+                        HStack {
+                            SectionLabel(title: "Sources")
+                            Spacer()
+                            Image(systemName: "chevron.forward").foregroundStyle(.secondary)
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("choose-view-sources")
                 }
+                .flatSection()
             }
             FilterSection(title: "Filters", views: views, viewID: viewID) { isAddingFilter = true }
             // Filters made for every view before filters belonged to a
@@ -59,6 +69,20 @@ struct ViewEditorSheet: View {
         }
         .onAppear { name = view?.name ?? "" }
         .onDisappear { if let view { rename(view) } }
+        .sheet(isPresented: $choosesSources) {
+            FlatSheet(title: "Sources", confirmTitle: "Done", confirmID: "sources-done", confirm: { choosesSources = false }) {
+                if let view {
+                    SourcePicker(sources: feeds.sources, selected: Set(view.sourceIDs)) { sourceID, shown in
+                        Task { await views.set(source: sourceID, shown: shown, in: viewID) }
+                    } setAll: { sourceIDs in
+                        Task { await views.set(sources: sourceIDs, in: viewID) }
+                    }
+                }
+            }
+            #if os(macOS)
+            .frame(minWidth: 440, minHeight: 480)
+            #endif
+        }
         .sheet(isPresented: $isAddingFilter) {
             AddFilterSheet(views: views, viewID: viewID)
         }
@@ -134,6 +158,8 @@ private struct SourcePicker: View {
     let set: @MainActor @Sendable (_ sourceID: String, _ shown: Bool) -> Void
     let setAll: @MainActor @Sendable (_ sourceIDs: Set<String>) -> Void
 
+    @State private var query = ""
+
     /// Every source is on. A source deleted since the view was made may
     /// still be in `selected`, so this counts only the sources listed.
     private var allSelected: Bool {
@@ -158,6 +184,13 @@ private struct SourcePicker: View {
                 Text("Add feeds or accounts in Settings first.")
                     .flatNote()
             }
+            if sources.count > 12 || !query.isEmpty {
+                TextField("Find a source", text: $query)
+                    .textFieldStyle(.plain)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("view-source-search")
+                    .flatRow()
+            }
             ForEach(ordered) { source in
                 FlatToggle(isOn: Binding(get: { selected.contains(source.id) }, set: { set(source.id, $0) })) {
                     HStack(alignment: .firstTextBaseline, spacing: 14) {
@@ -178,7 +211,7 @@ private struct SourcePicker: View {
     }
 
     private var ordered: [Source] {
-        sources.sorted { ($0.kind == .rss ? 1 : 0, $0.displayTitle.lowercased(), $0.id) < ($1.kind == .rss ? 1 : 0, $1.displayTitle.lowercased(), $1.id) }
+        SettingsScreen.matching(sources, query: query).sorted { ($0.kind == .rss ? 1 : 0, $0.displayTitle.lowercased(), $0.id) < ($1.kind == .rss ? 1 : 0, $1.displayTitle.lowercased(), $1.id) }
     }
 }
 
@@ -347,6 +380,7 @@ extension Source {
 
 /// What the sidebar's and the iPhone menu's actions open (influx-dev#518).
 enum LibrarySheet: Identifiable, Hashable {
+    case sources
     case newView
     case editView(String)
     case addFeed
@@ -362,15 +396,7 @@ struct AddMenuItems: View {
     var body: some View {
         Button("New View", systemImage: "rectangle.stack") { open(.newView) }
             .accessibilityIdentifier("new-view")
-        Menu("Add Account", systemImage: "person.crop.circle.badge.plus") {
-            Button("Bluesky") { open(.addAccount(.bluesky)) }
-                .accessibilityIdentifier("add-bluesky")
-            Button("Mastodon") { open(.addAccount(.mastodon)) }
-                .accessibilityIdentifier("add-mastodon")
-            Button("Sammy") { open(.addAccount(.sammy)) }
-                .accessibilityIdentifier("add-sammy")
-        }
-        .accessibilityIdentifier("add-account")
+        AddAccountMenu(open: open)
         Button("Add RSS Feed", systemImage: "dot.radiowaves.up.forward") { open(.addFeed) }
             .accessibilityIdentifier("add-rss-feed")
     }
@@ -383,56 +409,44 @@ struct ViewMenu: View {
     let views: Views
     /// The reader's sources, for a service's or one feed's timeline.
     let sources: [Source]
+    let desk: Desk
+    let settings: () -> Void
     let open: (LibrarySheet) -> Void
-
-    /// Each service the reader has a source on, in the sidebar's order,
-    /// with its sources by name.
-    private var services: [(service: SourceService, sources: [Source])] {
-        let grouped = Dictionary(grouping: sources) { SourceService($0.kind) }
-        return SourceService.allCases.compactMap { service in
-            grouped[service].map { (service, $0.sorted { ($0.displayTitle.localizedLowercase, $0.id) < ($1.displayTitle.localizedLowercase, $1.id) }) }
-        }
-    }
 
     var body: some View {
         Menu {
-            Picker("View", selection: Binding(get: { views.selectedID }, set: { views.select($0) })) {
-                Label("All", systemImage: "square.stack").tag(SavedView.allID)
-                Label("Bookmarks", systemImage: "bookmark").tag(SavedView.bookmarksID)
-                    .accessibilityIdentifier("view-bookmarks")
-                ForEach(views.saved) { view in
-                    Label(view.name, systemImage: "rectangle.stack").tag(view.id)
-                }
-            }
-            .pickerStyle(.inline)
-            if !services.isEmpty {
-                Section("Sources") {
-                    ForEach(services, id: \.service) { entry in
-                        let service = entry.service
-                        if entry.sources.count > 1 {
-                            Menu(service.name) {
-                                Button("All \(service.name)") { views.select(SavedView.serviceViewID(service)) }
-                                Divider()
-                                ForEach(entry.sources) { source in
-                                    Button(source.displayTitle) { views.select(SavedView.sourceViewID(source.id)) }
-                                }
-                            }
-                            .accessibilityIdentifier("menu-service-\(service.rawValue)")
-                        } else {
-                            Button(service.name) { views.select(SavedView.serviceViewID(service)) }
-                                .accessibilityIdentifier("menu-service-\(service.rawValue)")
-                        }
-                    }
-                }
-            }
+            Button("Settings", systemImage: "gearshape", action: settings)
+                .accessibilityIdentifier("settings-button")
             Section {
-                Menu("Add", systemImage: "plus") {
-                    AddMenuItems(open: open)
-                }
-                .accessibilityIdentifier("add-menu")
+                Button("New View", systemImage: "rectangle.stack") { open(.newView) }
+                    .accessibilityIdentifier("new-view")
                 if views.selectedID == SavedView.allID || views.saved.contains(where: { $0.id == views.selectedID }) {
                     Button("Edit \(views.selectedName)…", systemImage: "pencil") { open(.editView(views.selectedID)) }
                         .accessibilityIdentifier("edit-view")
+                }
+                Button("Add RSS Feed", systemImage: "dot.radiowaves.up.forward") { open(.addFeed) }
+                    .accessibilityIdentifier("add-rss-feed")
+                AddAccountMenu(open: open)
+            }
+            Picker("View", selection: Binding(get: { views.selectedID }, set: { views.select($0) })) {
+                Label("All", systemImage: "square.stack").badge(desk.tally.views[SavedView.allID] ?? 0).tag(SavedView.allID)
+                Label("Bookmarks", systemImage: "bookmark").tag(SavedView.bookmarksID)
+                    .accessibilityIdentifier("view-bookmarks")
+                ForEach(views.saved) { view in
+                    Label(view.name, systemImage: "rectangle.stack").badge(desk.tally.views[view.id] ?? 0).tag(view.id)
+                }
+            }
+            .pickerStyle(.inline)
+            if !sources.isEmpty {
+                Section("Sources") {
+                    ForEach(SourceService.allCases, id: \.self) { service in
+                        if sources.contains(where: { SourceService($0.kind) == service }) {
+                            Button(views.name(of: SavedView.serviceViewID(service))) { views.select(SavedView.serviceViewID(service)) }
+                                .accessibilityIdentifier("menu-service-\(service.rawValue)")
+                        }
+                    }
+                    Button("All sources…", systemImage: "magnifyingglass") { open(.sources) }
+                        .accessibilityIdentifier("all-sources")
                 }
             }
         } label: {
@@ -451,5 +465,70 @@ struct ViewMenu: View {
         .accessibilityIdentifier("views-menu")
         .accessibilityLabel("View")
         .accessibilityValue(views.selectedName)
+    }
+}
+
+private struct AddAccountMenu: View {
+    let open: (LibrarySheet) -> Void
+
+    var body: some View {
+        Menu("Add Account", systemImage: "person.crop.circle.badge.plus") {
+            Button("Bluesky") { open(.addAccount(.bluesky)) }
+                .accessibilityIdentifier("add-bluesky")
+            Button("Mastodon") { open(.addAccount(.mastodon)) }
+                .accessibilityIdentifier("add-mastodon")
+            Button("Sammy") { open(.addAccount(.sammy)) }
+                .accessibilityIdentifier("add-sammy")
+        }
+        .accessibilityIdentifier("add-account")
+    }
+}
+
+/// Individual timelines stay searchable, even for libraries with hundreds of feeds.
+struct SourceList: View {
+    let views: Views
+    let feeds: Feeds
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                FlatHeading(title: "All sources")
+                let sources = SettingsScreen.matching(feeds.sources, query: query)
+                if sources.isEmpty { Text("No matching sources.").flatNote() }
+                ForEach(SourceService.allCases, id: \.self) { service in
+                    let group = sources.filter { SourceService($0.kind) == service }
+                    if !group.isEmpty {
+                        Section {
+                            SectionLabel(title: service.name).labelRow()
+                            ForEach(group.sorted { $0.displayTitle.localizedStandardCompare($1.displayTitle) == .orderedAscending }) { source in
+                                Button {
+                                    views.select(SavedView.sourceViewID(source.id))
+                                    dismiss()
+                                } label: {
+                                    SourceRow(source: source, state: feeds.states[source.id])
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .flatRow()
+                            }
+                        }
+                        .flatSection()
+                    }
+                }
+            }
+            .flatList()
+            .background(Color.paint(Broadsheet.paper))
+            .searchable(text: $query, prompt: "Find a source")
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done") { dismiss() }.buttonStyle(BarButtonStyle(confirms: true))
+                }
+                .sharedBackgroundVisibility(.hidden)
+            }
+        }
+        .tint(Color.paint(Broadsheet.ink))
     }
 }

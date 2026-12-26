@@ -101,7 +101,7 @@ struct RootView: View {
         .accessibilityHidden(app.syncingGate?.coversTimeline == true)
         .onAppear {
             desk.arrangement = .phone
-            desk.stop()
+            desk.watch()
         }
     }
 
@@ -130,7 +130,7 @@ struct RootView: View {
             .navigationTitle(app.views.selectedName)
             // The window's own title would take the title of the page in
             // the pane, whose stack reaches the window's toolbar. The view's
-            // name and its count go in an item of their own instead.
+            // name goes in an item of their own instead.
             .toolbar(removing: .title)
             .toolbar {
                 // The system's own sidebar button and search field keep their
@@ -162,6 +162,10 @@ struct RootView: View {
                 // Find stays at the trailing end, where the title kept it.
                 ToolbarSpacer(.flexible)
                 ToolbarItem {
+                    if let sync = app.sync { SyncButton(sync: sync).buttonStyle(.plain) }
+                }
+                .sharedBackgroundVisibility(.hidden)
+                ToolbarItem {
                     FindField(find: find)
                         .frame(width: findWidth)
                 }
@@ -179,7 +183,7 @@ struct RootView: View {
     private var nameWidth: CGFloat {
         // The window's buttons sit in the same bar while the sidebar is shut.
         let controls: CGFloat = sidebar == .detailOnly ? 180 : 100
-        return max(60, detailWidth - controls - findWidth)
+        return max(60, detailWidth - controls - findWidth - (app.sync == nil ? 0 : 44) - (selectedFeed == nil ? 0 : 44))
     }
     #endif
 
@@ -195,7 +199,7 @@ struct RootView: View {
 
     @ViewBuilder private var selectedFeedMenu: some View {
         if let source = selectedFeed {
-            FeedMenu(source: source, actions: feedActions)
+            FeedMenu(source: source, actions: feedActions, showPicture: true)
                 .contextMenu { FeedButtons(source: source, actions: feedActions) }
         }
     }
@@ -206,7 +210,7 @@ struct RootView: View {
     private func deskTimeline(_ arrangement: DeskLayout.Arrangement, postWidth: Double?) -> some View {
         #if os(iOS)
         VStack(spacing: 0) {
-            DeskTimelineHeader(title: app.views.selectedName, feed: selectedFeed, actions: feedActions,
+            DeskTimelineHeader(title: app.views.selectedName, sync: app.sync, feed: selectedFeed, actions: feedActions,
                                showsSidebarButton: sidebar == .detailOnly,
                                showSidebar: { sidebar = .all }, find: { find.begin() })
             timeline(arrangement, postWidth: postWidth)
@@ -283,14 +287,14 @@ struct RootView: View {
             }
             .overlay(alignment: .top) {
                 if !find.isPresented {
-                    FailingFeedsNotice(feeds: app.feeds) { showsSettings = true }
+                    FailingFeedsNotice(feeds: app.feeds) { app.sourcesRequests.pending = .feeds }
                         .frame(maxWidth: 320)
                         .padding(.top, 8)
                 }
             }
             #else
             .overlay(alignment: .top) {
-                FailingFeedsNotice(feeds: app.feeds) { showsSettings = true }
+                FailingFeedsNotice(feeds: app.feeds) { app.sourcesRequests.pending = .feeds }
                     .padding(.top, 8)
             }
             #endif
@@ -329,6 +333,7 @@ struct RootView: View {
             }
             .sheet(item: $library) { sheet in
                 switch sheet {
+                case .sources: SourceList(views: app.views, feeds: app.feeds)
                 case .newView: NewViewSheet(views: app.views, feeds: app.feeds)
                 case let .editView(viewID): ViewEditorSheet(views: app.views, feeds: app.feeds, viewID: viewID)
                 case .addFeed: AddFeedSheet(feeds: app.feeds)
@@ -341,6 +346,8 @@ struct RootView: View {
             // and goes back to All once its sources are gone, the last one
             // included. Before the list is read, nothing is gone.
             .onChange(of: app.feeds.sources, initial: true) { _, sources in
+                let rss = sources.filter { $0.kind == .rss }
+                app.views.singleFeedTitle = rss.count == 1 ? rss.first?.choices.title : nil
                 app.views.sourceTitles = Dictionary(sources.map { ($0.id, $0.displayTitle) }, uniquingKeysWith: { first, _ in first })
             }
             .onChange(of: app.feeds.hasLoadedSources ? app.feeds.sources : nil, initial: true) { _, sources in
@@ -467,11 +474,12 @@ struct RootView: View {
 
     #if os(iOS)
     /// The iPhone's strip above the posts (influx-dev#518): the view shown,
-    /// which opens the view menu, then sync, Find and Settings, flat on a
+    /// which opens the view menu, then sync and Find, flat on a
     /// solid sheet with a hairline under it.
     private var phoneStrip: some View {
         HStack(spacing: 2) {
-            ViewMenu(views: app.views, sources: app.feeds.sources) { library = $0 }
+            ViewMenu(views: app.views, sources: app.feeds.sources, desk: desk,
+                     settings: { showsSettings = true }, open: { library = $0 })
             selectedFeedMenu
             Spacer(minLength: 8)
             if let sync = app.sync {
@@ -481,11 +489,6 @@ struct RootView: View {
             }
             Button("Find in Timeline", systemImage: "magnifyingglass") { find.begin() }
                 .accessibilityIdentifier("find-button")
-                .labelStyle(.iconOnly)
-                .frame(minWidth: 44, minHeight: 44)
-                .contentShape(Rectangle())
-            Button("Settings", systemImage: "gearshape") { showsSettings = true }
-                .accessibilityIdentifier("settings-button")
                 .labelStyle(.iconOnly)
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())

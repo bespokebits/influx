@@ -4,7 +4,7 @@ import InfluxKit
 @testable import Influx
 
 /// Influx Sync in the app (ADR 0045): absent without a server, and against
-/// the stand-in server, signing in, the switch, a served article arriving
+/// the stand-in server, signing in, a served article arriving
 /// through a refresh pass, signing out and deleting.
 @MainActor
 @Suite struct SyncServiceTests {
@@ -82,7 +82,7 @@ import InfluxKit
         #expect(SyncService.invitations(bundleID: nil, enabled: true) == nil)
     }
 
-    @Test func foregroundAndSyncedSwitchSignInTheSecondDevice() async throws {
+    @Test func foregroundSignsInTheSecondDeviceWithoutAFeedPreference() async throws {
         let shared = InMemoryCredentialStore()
         let http = StubSyncServer()
         func device(_ store: InfluxStore) -> SyncService {
@@ -95,12 +95,10 @@ import InfluxKit
         let first = device(try InfluxStore.inMemory())
         first.setOnScreen(true)
         await first.signIn()
-        await first.setOn(true)
         try await Self.eventually { try !shared.accounts().isEmpty }
         let store = try InfluxStore.inMemory()
         let second = device(store)
-        try await store.setSyncServiceFeeds(on: true)
-        try await Self.eventually { second.isOn && second.isSignedIn == false }
+        try await Self.eventually { second.isSignedIn == false }
         second.setOnScreen(true)
         try await Self.eventually { second.isSignedIn == true }
         #expect(http.requests.filter { $0 == "POST /v1/session" }.count == 1)
@@ -122,11 +120,14 @@ import InfluxKit
     }
 
     @Test func theWordsSayWhatTheServerSeesAndKeeps() {
-        #expect(CloudComparisonSheet.rows.contains { $0.topic == "Privacy" && $0.cloud.hasPrefix("Encrypted") })
-        // The feeds switch says what the server sees, and that progress
-        // syncs without it.
-        #expect(FeedUpdatesToggle.on.contains("which feeds you follow"))
-        #expect(FeedUpdatesToggle.off.contains("reading progress still syncs"))
+        let rows = CloudComparisonSheet.rows
+        #expect(rows.map(\.topic) == ["Timeline sync across devices", "RSS feeds", "Social media posts", "Privacy"])
+        for row in rows {
+            #expect(row.spoken == "\(row.topic). Influx. \(row.influx) Influx Premium. \(row.premium)")
+        }
+        #expect(rows.last?.premium.contains("in transit and at rest") == true)
+        #expect(rows.last?.premium.contains("subscription status") == true)
+        #expect(SyncServiceSection.disclosure.contains("which feeds you follow"))
     }
 
     // MARK: Against the stand-in
@@ -185,15 +186,11 @@ import InfluxKit
         #expect(ContinuousClock.now - began < .seconds(10))
     }
 
-    @Test func signInSwitchOnAServedArticleArrivesSwitchOffSignOut() async throws {
+    @Test func signingInServesArticlesAndSigningOutRestoresDirectReads() async throws {
         let rig = try await Self.rig()
         await rig.service.signIn()
         try await Self.eventually { rig.service.isSignedIn == true }
         #expect(rig.service.notice == nil)
-
-        await rig.service.setOn(true)
-        #expect(rig.service.isOn)
-        #expect(try await rig.store.isSyncServiceFeedsOn())
 
         // A pass asks for its connector at its start, then fetches as any
         // pass does.
@@ -204,24 +201,15 @@ import InfluxKit
         #expect(try await rig.store.rows().contains { $0.body == "An article Influx Premium served." })
         #expect(rig.direct.fetched.isEmpty)
 
-        await rig.service.setOn(false)
-        #expect(!rig.service.isOn)
-        #expect(await rig.feeds.passConnector() as? Direct === rig.direct)
-
-        await rig.service.setOn(true)
         await rig.service.signOut()
         try await Self.eventually { rig.service.isSignedIn == false }
         #expect(rig.server.requestsButPlaces.last == "DELETE /v1/session")
-        // The switch is every device's, so it stays; this device fetches
-        // for itself again.
-        #expect(rig.service.isOn)
         #expect(await rig.feeds.passConnector() as? Direct === rig.direct)
     }
 
     @Test func removingTheLastFeedTakesItOffTheServer() async throws {
         let rig = try await Self.rig()
         await rig.service.signIn()
-        await rig.service.setOn(true)
         // A pass sends the list with the feed on it.
         await rig.feeds.refresh()
         await rig.feeds.feedListSent()
@@ -237,7 +225,6 @@ import InfluxKit
     @Test func aFailedSendIsTriedAgainLater() async throws {
         let rig = try await Self.rig()
         await rig.service.signIn()
-        await rig.service.setOn(true)
         await rig.feeds.refresh()
         await rig.feeds.feedListSent()
         #expect(rig.server.feedList == [SyncServiceStub.feed])
@@ -269,24 +256,14 @@ import InfluxKit
         #expect(rig.server.requests.isEmpty)
     }
 
-    @Test func theSwitchWontTurnOnWhileSignedOut() async throws {
-        let rig = try await Self.rig()
-        await rig.service.setOn(true)
-        #expect(!rig.service.isOn)
-        #expect(try await !rig.store.isSyncServiceFeedsOn())
-        #expect(rig.service.notice == SyncService.signInFirst)
-    }
-
-    @Test func deletingSignsOutAndTurnsTheSwitchOff() async throws {
+    @Test func deletingSignsOutAndRestoresDirectReads() async throws {
         let rig = try await Self.rig()
         await rig.service.signIn()
-        await rig.service.setOn(true)
         await rig.service.delete()
         try await Self.eventually { rig.service.isSignedIn == false }
         #expect(rig.server.deleted == 1)
         #expect(rig.server.requestsButPlaces.last == "DELETE /v1/reader")
-        #expect(try await !rig.store.isSyncServiceFeedsOn())
-        try await Self.eventually { !rig.service.isOn }
+        #expect(await rig.feeds.passConnector() as? Direct === rig.direct)
         #expect(rig.service.notice == SyncService.deleted)
     }
 

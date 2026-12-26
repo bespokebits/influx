@@ -94,6 +94,7 @@ final class Sync {
 
     private func passFinished(failure: String?) {
         guard failure != lastFailure else { return }
+        PreviewPlaceTiming.shared?.syncFailed(failure != nil)
         lastFailure = failure
         note(failure.map { "sync failed: \($0)" } ?? "sync reached iCloud again")
     }
@@ -104,6 +105,11 @@ final class Sync {
     func start() async {
         guard !didStart else { return }
         didStart = true
+        #if os(iOS)
+        PreviewPlaceTiming.shared?.start(UIDevice.current.userInterfaceIdiom == .pad ? .iPad : .iPhone)
+        #else
+        PreviewPlaceTiming.shared?.start(.mac)
+        #endif
         let state = try? await store.syncEngineState(for: containerID)
         // What an earlier build on this device couldn't read, this one may.
         if let read = try? await store.readKeptSyncRecords(), read.changed.contains(.source) {
@@ -188,6 +194,7 @@ final class Sync {
     }
 
     private func pollIfDue() {
+        PreviewPlaceTiming.shared?.check()
         guard poll.isDue(at: .now, waiting: status.waiting, failed: lastFailure != nil) else { return }
         Self.nudge()
     }
@@ -197,6 +204,7 @@ final class Sync {
     /// an app off screen, and until then the poll tries a last place that
     /// didn't go up again.
     func setOnScreen(_ onScreen: Bool) {
+        PreviewPlaceTiming.shared?.setOnScreen(onScreen)
         #if os(macOS)
         if poll.setOnScreen(onScreen, at: .now), didStart { Self.nudge() }
         #endif
@@ -393,6 +401,7 @@ enum SyncBoundary {
     static func batch(from store: InfluxStore, limit: Int) -> Data? {
         guard let pending = try? store.blocking.pendingBatch(limit: limit) else { return nil }
         var batch = Batch()
+        if PreviewPlaceTiming.shared != nil { batch.previewSent = ProcessInfo.processInfo.systemUptime }
         for (change, record) in pending {
             if change.isDeletion {
                 batch.delete.append(change.name)
@@ -426,8 +435,12 @@ enum SyncBoundary {
             defaults.set("\(Date().ISO8601Format()) unreadable report: \(error)", forKey: "InfluxSyncLastMerge")
             return Applied(kept: false, sourcesChanged: false)
         }
+        if let sent = report.previewSent, let modified = report.previewModified {
+            PreviewPlaceTiming.shared?.calibrate(sent: sent, modified: modified)
+        }
         if report.wasReset {
-            let reset = (try? store.blocking.resetSync(uploadingEverything: true)) != nil
+            PreviewPlaceTiming.shared?.check(interrupted: true)
+            let reset = (try? store.blocking.resetSync(uploadingEverything: true, accountChanged: report.accountChanged == true)) != nil
             return Applied(kept: reset, sourcesChanged: false)
         }
         let saved = report.saved.map {
@@ -476,6 +489,7 @@ enum SyncBoundary {
     // The JSON the framework reads and writes (Influx/Sync/InfluxSync.swift).
 
     struct Batch: Encodable {
+        var previewSent: Double?
         var save: [OutgoingRecord] = []
         var delete: [String] = []
     }
@@ -490,12 +504,15 @@ enum SyncBoundary {
     }
 
     struct Report: Decodable {
+        var previewSent: Double?
+        var previewModified: Date?
         var saved: [SavedRecord] = []
         var deleted: [String] = []
         var unknown: [String] = []
         var fetched: [FetchedRecord] = []
         var removed: [String] = []
         var wasReset = false
+        var accountChanged: Bool?
     }
 
     struct SavedRecord: Decodable {

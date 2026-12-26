@@ -45,18 +45,12 @@ final class ViewsTests: XCTestCase {
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
     }
 
-    /// The sidebar has its own Add menu. The phone nests it in the view menu.
+    /// New View is in the iPad sidebar's Add menu and the iPhone view menu.
     @MainActor
     private func openNewView(in app: XCUIApplication) {
-        let pad = UIDevice.current.userInterfaceIdiom == .pad
-        if !pad {
-            let menu = app.buttons["views-menu"]
-            XCTAssertTrue(menu.waitForExistence(timeout: 15))
-            menu.tap()
-        }
-        let add = app.buttons[pad ? "add-menu" : "Add"].firstMatch
-        XCTAssertTrue(add.waitForExistence(timeout: 5))
-        add.tap()
+        let menu = app.buttons[UIDevice.current.userInterfaceIdiom == .pad ? "add-menu" : "views-menu"].firstMatch
+        XCTAssertTrue(menu.waitForExistence(timeout: 15))
+        menu.tap()
         let new = app.buttons["New View"].firstMatch
         XCTAssertTrue(new.waitForExistence(timeout: 5))
         new.tap()
@@ -179,22 +173,45 @@ final class ViewsTests: XCTestCase {
         XCTAssertEqual(selectAll.label, "Select All")
     }
 
+    @MainActor
+    private func editView(_ name: String, in app: XCUIApplication) {
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
+        let title = pad ? app.staticTexts["timeline-title"] : app.buttons["views-menu"]
+        let selected = NSPredicate(format: pad ? "label == %@" : "value == %@", name)
+        expectation(for: selected, evaluatedWith: title)
+        waitForExpectations(timeout: 15)
+        if pad {
+            let row = app.buttons[name == "All" ? "view-all" : "view-\(name)"]
+            XCTAssertTrue(row.waitForExistence(timeout: 5))
+            row.press(forDuration: 1)
+        } else {
+            title.tap()
+        }
+        let edit = app.buttons[pad ? "Edit View…" : "Edit \(name)…"].firstMatch
+        XCTAssertTrue(edit.waitForExistence(timeout: 5))
+        edit.tap()
+    }
+
+    @MainActor
+    func testSourceSelectionDoesNotBurySavedViewFilters() {
+        let app = launch()
+        addView(named: "Morning", source: "seed:daringfireball.net", in: app)
+        editView("Morning", in: app)
+        let choose = app.buttons["choose-view-sources"]
+        XCTAssertTrue(choose.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["add-filter"].firstMatch.isHittable)
+        XCTAssertFalse(app.buttons["select-all-sources"].exists)
+        choose.tap()
+        XCTAssertTrue(app.buttons["select-all-sources"].waitForExistence(timeout: 5))
+        app.buttons["sources-done"].tap()
+        XCTAssertTrue(choose.waitForExistence(timeout: 5))
+    }
+
     /// An invalid regular expression can't be saved, and says why.
     @MainActor
     func testInvalidRegexSaysSo() throws {
         let app = launch()
-        // All is the view shown, and its editor holds its filters.
-        let pad = UIDevice.current.userInterfaceIdiom == .pad
-        if pad {
-            app.buttons["view-all"].press(forDuration: 1)
-        } else {
-            let menu = app.buttons["views-menu"]
-            XCTAssertTrue(menu.waitForExistence(timeout: 15))
-            menu.tap()
-        }
-        let edit = app.buttons[pad ? "Edit View…" : "Edit All…"].firstMatch
-        XCTAssertTrue(edit.waitForExistence(timeout: 5))
-        edit.tap()
+        editView("All", in: app)
         app.buttons["add-filter"].firstMatch.tap()
 
         let pattern = app.textFields["filter-pattern"]

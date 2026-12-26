@@ -1,40 +1,33 @@
 // The sync section of Settings, over the sample feed. Without a server
 // in the build it says only that iCloud carries the place; with the debug stand-in
-// (`-InfluxSyncServiceStub YES`) it signs in, switches, signs out and
+// (`-InfluxSyncServiceStub YES`) it signs in, signs out and
 // deletes without the network or a real Apple Account.
 import XCTest
 
 final class SyncServiceTests: XCTestCase {
     @MainActor
-    func openSettings(_ arguments: [String]) -> XCUIApplication {
+    func openSettings(_ arguments: [String], plan: Bool = true) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-InfluxSeedTimeline", "YES"] + arguments
         app.launchWithSidebarOnPad()
-        let sources = app.buttons["settings-button"]
-        XCTAssertTrue(sources.waitForExistence(timeout: 15))
-        sources.tap()
+        app.openSettingsIndex()
+        if plan {
+            app.buttons["settings-plan"].tap()
+            XCTAssertTrue(app.descendants(matching: .any)["sync-service-carrier"].firstMatch.waitForExistence(timeout: 5))
+        }
         return app
     }
 
-    /// Scrolls Settings until `element` is on screen, a few slow swipes
-    /// at most, so it has stopped moving before it is tapped. Influx Premium
-    /// sits below the accounts and feeds, and a list builds only the rows
-    /// on screen.
+    /// Reveal account actions that are below the fold on smaller screens.
     func reveal(_ element: XCUIElement, in app: XCUIApplication) {
         for _ in 0..<8 where !element.exists || !element.isHittable {
             app.swipeUp(velocity: .slow)
         }
     }
 
-    /// Taps a switch on its knob, not its label.
-    private func flip(_ toggle: XCUIElement) {
-        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
-    }
-
     @MainActor
     func testWithoutAServerOnlyICloudIsNamed() throws {
         let app = openSettings([])
-        XCTAssertTrue(app.buttons["add-feed"].waitForExistence(timeout: 5))
         let carrier = app.descendants(matching: .any)["sync-service-carrier"].firstMatch
         reveal(carrier, in: app)
         XCTAssertTrue(carrier.waitForExistence(timeout: 5))
@@ -44,6 +37,7 @@ final class SyncServiceTests: XCTestCase {
         XCTAssertFalse(app.staticTexts["sync-service-status"].exists)
         XCTAssertFalse(app.buttons["sync-service-sign-in"].exists)
 
+        app.returnToSettingsIndex()
         let version = app.staticTexts["version-line"]
         reveal(version, in: app)
         XCTAssertTrue(version.waitForExistence(timeout: 5))
@@ -52,7 +46,7 @@ final class SyncServiceTests: XCTestCase {
     }
 
     @MainActor
-    func testSignInSwitchSignOutAndDelete() throws {
+    func testSignInSignOutAndDelete() throws {
         let app = openSettings(["-InfluxSyncServiceStub", "YES"])
         let status = app.staticTexts["sync-service-status"]
         let signIn = app.buttons["sync-service-sign-in"]
@@ -65,28 +59,22 @@ final class SyncServiceTests: XCTestCase {
         XCTAssertTrue(signIn.waitForExistence(timeout: 10))
         reveal(signIn, in: app)
         XCTAssertFalse(status.exists)
-        // Off, and it can't go on before this device signs in.
-        reveal(toggle, in: app)
-        XCTAssertEqual(toggle.value as? String, "0")
-        XCTAssertFalse(toggle.isEnabled)
+        XCTAssertFalse(toggle.exists)
+        XCTAssertFalse(app.switches["premium-preview"].exists)
 
         signIn.tap()
         let signOut = app.buttons["sync-service-sign-out"]
         XCTAssertTrue(signOut.waitForExistence(timeout: 5))
         XCTAssertTrue(status.label.hasPrefix("This iPhone is signed in."), status.label)
-        XCTAssertTrue(toggle.isEnabled)
-
-        flip(toggle)
-        XCTAssertTrue(toggle.waitForValue("1"))
+        XCTAssertFalse(toggle.exists)
         // A server that serves every reader shows no price and sells nothing.
         XCTAssertFalse(app.staticTexts["sync-subscription-terms"].exists)
         XCTAssertFalse(app.buttons["sync-subscription-restore"].exists)
 
-        // Signing out leaves the switch, which is every device's.
         signOut.tap()
         XCTAssertTrue(signIn.waitForExistence(timeout: 5))
         XCTAssertFalse(status.exists)
-        XCTAssertEqual(toggle.value as? String, "1")
+        XCTAssertFalse(toggle.exists)
 
         signIn.tap()
         let delete = app.buttons["sync-service-delete"]
@@ -100,7 +88,7 @@ final class SyncServiceTests: XCTestCase {
         let notice = app.staticTexts["sync-service-notice"]
         XCTAssertTrue(notice.waitForExistence(timeout: 5))
         XCTAssertEqual(notice.label, "Your Influx Premium data is deleted, and every device is signed out.")
-        XCTAssertTrue(toggle.waitForValue("0"))
+        XCTAssertFalse(toggle.exists)
         XCTAssertFalse(delete.exists)
     }
 }
@@ -134,7 +122,7 @@ extension SyncServiceTests {
         let app = openSettings(["-InfluxSyncServiceStub", "YES", "-InfluxSyncServiceStubSubscription", "required"])
         signInForOffer(app)
         // The App Store's name, price and period, and the two pages.
-        XCTAssertEqual(app.staticTexts["sync-subscription-title"].label, "Influx Premium")
+        XCTAssertFalse(app.staticTexts["sync-subscription-title"].exists)
         XCTAssertEqual(app.staticTexts["sync-subscription-terms"].label, "First month free, then $3 a month. Renews monthly until you cancel.")
         XCTAssertTrue(app.links["Terms of Use"].exists || app.buttons["Terms of Use"].exists)
         XCTAssertTrue(app.links["Privacy Policy"].exists || app.buttons["Privacy Policy"].exists)
@@ -150,8 +138,8 @@ extension SyncServiceTests {
         XCTAssertTrue(line.label.hasSuffix(" Then $3 a month."), line.label)
         XCTAssertFalse(subscribe.exists)
         // What the reader paid for is on.
-        reveal(app.switches["sync-service-switch"], in: app)
-        XCTAssertTrue(app.switches["sync-service-switch"].waitForValue("1"))
+        XCTAssertFalse(app.switches["sync-service-switch"].exists)
+        XCTAssertFalse(app.switches["premium-preview"].exists)
     }
 
     @MainActor
@@ -184,25 +172,55 @@ extension SyncServiceTests {
     }
 }
 
-private extension XCUIElement {
-    /// Waits up to five seconds for the element's value to become `value`.
-    func waitForValue(_ value: String) -> Bool {
-        let expectation = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", value), object: self)
-        return XCTWaiter().wait(for: [expectation], timeout: 5) == .completed
-    }
-}
-
 extension SyncServiceTests {
+    @MainActor
+    func testPreviewComparisonWithBothLegacyChoices() {
+        for legacyOff in ["YES", "NO"] {
+            let app = openSettings(["-InfluxSyncServiceStub", "YES", "-InfluxPreviewStub", "YES",
+                                    "-InfluxPreviewPremiumOff", legacyOff], plan: false)
+            let toggle = app.switches["premium-preview"].firstMatch
+            reveal(toggle, in: app)
+            XCTAssertTrue(toggle.waitForExistence(timeout: 5))
+            XCTAssertEqual(toggle.label, "Influx Premium")
+            let compare = app.buttons["sync-service-compare"]
+            for value in ["1", "0"] {
+                let loaded = NSPredicate(format: "isEnabled == true AND value == %@", value)
+                expectation(for: loaded, evaluatedWith: toggle)
+                waitForExpectations(timeout: 5)
+                XCTAssertFalse(app.switches["sync-service-switch"].exists)
+                compare.tap()
+                let done = app.buttons["compare-done"]
+                XCTAssertTrue(done.waitForExistence(timeout: 5))
+                done.tap()
+                XCTAssertTrue(done.waitForNonExistence(timeout: 5))
+                XCTAssertEqual(toggle.value as? String, value)
+                if value == "1" { toggle.tap() }
+            }
+            app.terminate()
+        }
+    }
+
+    @MainActor
+    func testComparisonOpensWithoutAService() {
+        let app = openSettings([], plan: false)
+        let compare = app.buttons["sync-service-compare"]
+        reveal(compare, in: app)
+        XCTAssertTrue(compare.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.switches["premium-preview"].exists)
+        compare.tap()
+        XCTAssertTrue(app.buttons["compare-done"].waitForExistence(timeout: 5))
+    }
+
     /// The lead's info button opens the comparison with iCloud.
     @MainActor
     func testTheInfoButtonComparesWithICloud() throws {
-        let app = openSettings(["-InfluxSyncServiceStub", "YES"])
+        let app = openSettings(["-InfluxSyncServiceStub", "YES"], plan: false)
         let compare = app.buttons["sync-service-compare"]
         reveal(compare, in: app)
         XCTAssertTrue(compare.waitForExistence(timeout: 10))
         compare.tap()
         // Each row reads as one element: its topic, then both answers.
-        let row = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Posts you’ve read'")).firstMatch
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Timeline sync across devices. Influx.' AND label CONTAINS 'Influx Premium.'")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 5))
         let done = app.buttons["compare-done"]
         XCTAssertTrue(done.waitForExistence(timeout: 5))

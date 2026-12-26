@@ -3,7 +3,7 @@
 // Right-click, touch and hold, or the row's "…" edits one. Then one
 // row per service, which opens that service's timeline and unfolds to its
 // feeds. At the foot, a flat Add menu (a view, an account or an RSS feed),
-// Settings, and the sync line. Flat, neutral rows: the sources' dots are
+// and Settings. Flat, neutral rows: the sources' dots are
 // the only colour.
 import SwiftUI
 import InfluxKit
@@ -57,9 +57,6 @@ struct DeskSidebar: View {
                 }
                 .buttonStyle(FlatRowStyle())
                 .accessibilityIdentifier("settings-button")
-                if let sync = app.sync {
-                    SyncLine(sync: sync)
-                }
             }
             .padding(.horizontal, Metrics.inset)
             .padding(.bottom, 8)
@@ -109,10 +106,11 @@ struct DeskSidebar: View {
         let feeds = tally.serviceSources[service] ?? []
         let viewID = SavedView.serviceViewID(service)
         let isOpen = expanded.contains(service)
-        SidebarRow(selected: app.views.selectedID == viewID, hasMenu: false, select: { app.views.select(viewID) }) {
-            SourceDot(color: Color.paint(Broadsheet.sourceColor(tally.serviceColors[service] ?? 0)))
+        let single = service == .rss && feeds.count == 1 ? app.feeds.sources.first { $0.id == feeds.first?.id } : nil
+        SidebarRow(selected: app.views.selectedID == viewID, hasMenu: single != nil, select: { app.views.select(viewID) }) {
+            FeedMark(picture: single?.displayPicture, color: tally.serviceColors[service] ?? 0, size: Metrics.mark)
                 .frame(width: Metrics.mark)
-            Text(service.name)
+            Text(single?.choices.title ?? service.name)
                 .lineLimit(1)
             Spacer(minLength: 8)
             if feeds.count > 1 {
@@ -133,9 +131,9 @@ struct DeskSidebar: View {
                 .accessibilityIdentifier("expand-\(service.rawValue)")
             }
         } menu: {
-            EmptyView()
+            if let single { FeedButtons(source: single, actions: actions) }
         }
-        .accessibilityLabel(service.name)
+        .accessibilityLabel(single?.choices.title ?? service.name)
         .accessibilityIdentifier("sidebar-service-\(service.rawValue)")
         .accessibilityActions {
             if feeds.count > 1 {
@@ -149,7 +147,7 @@ struct DeskSidebar: View {
                 let feedID = SavedView.sourceViewID(feed.id)
                 let source = app.feeds.sources.first { $0.id == feed.id }
                 SidebarRow(selected: app.views.selectedID == feedID, compact: true, hasMenu: service == .rss, select: { app.views.select(feedID) }) {
-                    FeedMark(picture: source?.choices.picture, color: feed.colorIndex, size: Metrics.mark)
+                    FeedMark(picture: source?.displayPicture, color: feed.colorIndex, size: Metrics.mark)
                         .frame(width: Metrics.mark)
                     Text(feed.title)
                         .lineLimit(1)
@@ -291,51 +289,5 @@ private struct FlatRowStyle: ButtonStyle {
                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(configuration.isPressed ? Color.paint(Broadsheet.selected) : .clear)
             )
-    }
-}
-
-/// The sync status at the foot of the sidebar, where the Sync button was:
-/// a click syncs now and opens the same status panel.
-private struct SyncLine: View {
-    let sync: Sync
-    @State private var showsStatus = false
-
-    var body: some View {
-        let phase = sync.status.phase
-        Button {
-            sync.tapped()
-            showsStatus = true
-        } label: {
-            HStack(spacing: 10) {
-                RingMarkView(phase: phase.ring)
-                    .frame(width: 14, height: 14)
-                    .frame(width: Metrics.mark)
-                Text(Self.text(phase, lastSynced: sync.status.lastSynced))
-                    .font(.system(size: Metrics.font - 1))
-                    .foregroundStyle(Color.paint(phase.isFailed ? Broadsheet.alarm : Broadsheet.ink2))
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 10)
-            .frame(minHeight: Metrics.row + 4)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Sync")
-        .accessibilityValue(phase.spoken)
-        .accessibilityIdentifier("sync-button")
-        .popover(isPresented: $showsStatus) {
-            SyncStatusView(sync: sync)
-                .presentationCompactAdaptation(.popover)
-        }
-    }
-
-    static func text(_ phase: SyncStatus.Phase, lastSynced: Date?) -> String {
-        switch phase {
-        case .starting: "Starting sync…"
-        case .syncing: "Syncing…"
-        case .synced: lastSynced.map { "Synced \($0.formatted(date: .omitted, time: .shortened))" } ?? "Synced"
-        case .failed: "Couldn't sync"
-        }
     }
 }

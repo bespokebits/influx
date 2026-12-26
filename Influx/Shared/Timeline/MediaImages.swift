@@ -75,6 +75,14 @@ final class MediaImages: Sendable {
     /// URLSession) before the first rows are drawn.
     typealias RichMediaLookup = @Sendable (_ accountID: String) async -> SammyMediaGrants?
     private static let richMedia = OSAllocatedUnfairLock<RichMediaLookup?>(initialState: nil)
+    /// Revision keys are local only. Resolve them before any network
+    /// lookup, including grants and custom fetchers.
+    private static let pictureStore = OSAllocatedUnfairLock<(@Sendable () -> InfluxStore?)?>(initialState: nil)
+
+    static func useFeedPictures(in store: InfluxStore) {
+        pictureStore.withLock { $0 = { [weak store] in store } }
+    }
+
     private static let byteLimit = 20 * 1024 * 1024
     private static let timeout = Duration.seconds(30)
     /// At most this many downloads at once, so a fast scroll past many
@@ -261,6 +269,11 @@ final class MediaImages: Sendable {
     }
 
     private func fetch(_ request: MediaRequest) async -> CGImage? {
+        if request.url.hasPrefix("asset:") {
+            guard let store = Self.pictureStore.withLock({ $0?() }),
+                  let bytes = try? await store.feedPicture(request.url) else { return nil }
+            return Self.decode(bytes, pixels: request.pixels)
+        }
         // Where a rich post's media may be read from its source is asked for
         // now, with the other rows about to show, before this waits for a
         // slot, so one request answers many of them (ADR 0040).

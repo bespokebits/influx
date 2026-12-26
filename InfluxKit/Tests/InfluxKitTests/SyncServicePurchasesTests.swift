@@ -252,8 +252,9 @@ final class HeldSleeps: @unchecked Sendable {
         let sleeps = HeldSleeps()
         let purchases: SyncServicePurchases
 
-        init(pendingApproval: PendingApproval = .inMemory()) {
-            purchases = Self.purchases(server: server, store: store, sessions: sessions, sleeps: sleeps, pendingApproval: pendingApproval)
+        init(pendingApproval: PendingApproval = .inMemory(), requiresPurchase: Bool = false) {
+            purchases = Self.purchases(server: server, store: store, sessions: sessions, sleeps: sleeps, pendingApproval: pendingApproval,
+                                       requiresPurchase: requiresPurchase)
         }
 
         /// Another run of the app: a new actor over the same App Store,
@@ -263,11 +264,12 @@ final class HeldSleeps: @unchecked Sendable {
         }
 
         private static func purchases(server: FakeSubscriptionServer, store: FakeAppStore, sessions: FakeSyncSessions,
-                                      sleeps: HeldSleeps, pendingApproval: PendingApproval,
+                                      sleeps: HeldSleeps, pendingApproval: PendingApproval, requiresPurchase: Bool = false,
                                       now: Date = SyncServicePurchasesTests.t0) -> SyncServicePurchases {
             let client = SyncServiceClient(server: FakeSyncServer.origin, sessions: sessions, http: server.http)
             return SyncServicePurchases(productID: FakeAppStore.productID,
-                                        subscription: SyncServiceSubscription(client: client, now: { SyncServicePurchasesTests.t0 }),
+                                        subscription: SyncServiceSubscription(client: client, requiresPurchase: requiresPurchase,
+                                                                              now: { SyncServicePurchasesTests.t0 }),
                                         store: store, pendingApproval: pendingApproval, now: { now }, sleep: sleeps.sleep)
         }
 
@@ -348,6 +350,40 @@ final class HeldSleeps: @unchecked Sendable {
         rig.server.offline = true
         await rig.purchases.refresh()
         #expect(await rig.panel() == SubscriptionPanel(lines: [SubscriptionPanel.unreachable], actions: [.tryAgain]))
+    }
+
+    @Test(arguments: [false, true])
+    func storeRetriesAnOfflineLaunchWithoutOpeningSettings(foreground: Bool) async throws {
+        let rig = Rig(requiresPurchase: true)
+        let access = rig.purchases.subscription
+        let feeds = SyncServiceFeeds(store: try InfluxStore.inMemory(), client: access.client, subscription: access)
+        rig.server.active = true
+        rig.server.offline = true
+        await rig.purchases.start()
+        #expect(try await !feeds.isOn())
+        await Self.eventually { rig.sleeps.asked == [.seconds(30)] }
+        rig.server.offline = false
+        if foreground { await rig.purchases.cameOnScreen() }
+        rig.sleeps.release()
+        await Self.eventually { await rig.purchases.status.subscription?.active == true }
+        #expect(try await feeds.isOn())
+        #expect(rig.server.gets == 1)
+        #expect(rig.server.posts.isEmpty)
+        await rig.purchases.stop()
+    }
+
+    @Test func storeRetryDoesNotGrantAccessForAnInactiveSubscription() async {
+        let rig = Rig(requiresPurchase: true)
+        rig.server.status = 503
+        await rig.purchases.start()
+        await Self.eventually { rig.sleeps.asked == [.seconds(30)] }
+        rig.server.status = nil
+        rig.sleeps.release()
+        await Self.eventually { await rig.purchases.status.subscription?.active == false }
+        await rig.purchases.cameOnScreen()
+        #expect(await !rig.purchases.subscription.allowsServedFeeds())
+        #expect(rig.server.gets == 1)
+        await rig.purchases.stop()
     }
 
     @Test func aProductTheAppStoreDoesntHaveOffersNothingToBuy() async {

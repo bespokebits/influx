@@ -282,7 +282,8 @@ import Testing
         let old = SyncRecord(type: .source, key: feed.id, payload: try SyncCoding.encode(legacy, for: .source))
         for (queue, record) in [(a, old), (try upgraded("Weekend", start), modern)] {
             try queue.write { db in
-                _ = try SyncWork.merge([FetchedSyncRecord(record: record, systemFields: Data())], deletions: [], db, at: newer)
+                _ = try SyncWork.merge([FetchedSyncRecord(record: record, systemFields: Data())],
+                                       deletions: [], db, at: newer, previewsPremium: false)
                 let current = try #require(try Source.fetchOne(db, key: feed.id))
                 #expect(current.displayTitle == "Journal")
                 let style = try #require(current.style)

@@ -41,7 +41,7 @@ extension InfluxStore {
     /// deletion CloudKit makes, or what it described has gone). A deletion
     /// of a last-writer-wins type is saved as a tombstone.
     public func syncRecordToSend(named name: String) async throws -> OutgoingSyncRecord? {
-        try await writer.write { db in try SyncWork.record(named: name, db) }
+        try await writer.write { db in try SyncWork.record(named: name, db, timing: self.timing) }
     }
 
     /// Records saves the server confirmed. A change made after the saved
@@ -73,7 +73,7 @@ extension InfluxStore {
     /// updated (`readKeptSyncRecords`).
     public func mergeSyncRecords(_ records: [FetchedSyncRecord], unknown: [UnknownSyncRecord] = [], deletions: [String] = [],
                                  at now: Date = Date()) async throws -> SyncMergeResult {
-        try await writer.write { db in try SyncWork.merge(records, unknown: unknown, deletions: deletions, db, at: now) }
+        try await writer.write { db in try SyncWork.merge(records, unknown: unknown, deletions: deletions, db, at: now, previewsPremium: self.previewsPremium, timing: self.timing) }
     }
 
     /// Merges again the records an earlier build of Influx on this device
@@ -138,7 +138,11 @@ struct SyncRecordState: Codable, Sendable, Hashable, FetchableRecord, Persistabl
 
     /// Whether the pending change goes up as a CloudKit deletion, rather
     /// than a save.
-    var goesAsDeletion: Bool { isDeleted && !type.deletesByTombstone }
+    // Picture revisions are never reused. A real deletion frees the
+    // bytes, and also removes the unread copy on older builds.
+    var goesAsDeletion: Bool {
+        isDeleted && (!type.deletesByTombstone || (type == .setting && FeedPicture.isRevision(key)))
+    }
 
     static let databaseTableName = "syncRecord"
 
@@ -285,7 +289,7 @@ enum SyncLog {
         }
         // A deletion that went as a tombstone goes again: iCloud may have
         // lost it, and another device's copy would bring the thing back.
-        for state in before where state.isDeleted && state.type.deletesByTombstone {
+        for state in before where state.isDeleted && !state.goesAsDeletion {
             guard try !SyncRecordState.exists(db, key: state.recordName) else { continue }
             try queue(db, state.type, key: state.key, isDeleted: true, changedAt: state.modifiedAt)
         }
@@ -301,6 +305,9 @@ enum SyncLog {
             }
         }
         try queueAll(.source, "SELECT id FROM source")
+        if try db.tableExists("feedPicture") {
+            try queueAll(.setting, "SELECT revision FROM feedPicture")
+        }
         try queueAll(.lastReadMarker, "SELECT viewID FROM lastReadMarker")
         // From v14; v8 runs this before the table exists.
         if try db.tableExists(ReadingPlace.databaseTableName) {
@@ -371,7 +378,7 @@ enum SyncLog {
 
     /// The payload for a record as the store has it now, or nil if what it
     /// describes has gone.
-    static func payload(for state: SyncRecordState, _ db: Database) throws -> Data? {
+    static func payload(for state: SyncRecordState, _ db: Database, timing: PreviewPlaceTiming? = nil) throws -> Data? {
         switch state.type {
         case .source:
             return try Source.fetchOne(db, key: state.key).map {
@@ -385,8 +392,15 @@ enum SyncLog {
             // The record's clock still goes with it, for versions from
             // before moves were counted, which take the latest.
             return try ReadingPlace.fetchOne(db, key: state.key).map {
-                try SyncCoding.encode(ReadingPlacePayload(viewID: $0.viewID, mergeKey: $0.mergeKey, sortDate: $0.sortDate,
-                                                       updatedAt: state.modifiedAt, move: $0.move, device: $0.device), for: state.type)
+                let payload = ReadingPlacePayload(viewID: $0.viewID, mergeKey: $0.mergeKey, sortDate: $0.sortDate,
+                                                  updatedAt: state.modifiedAt, move: $0.move, device: $0.device)
+                // Only the iCloud outbox supplies timing. The service
+                // always seals the original, uninstrumented payload.
+                if let correction = timing?.correction(for: $0, relativeTo: state.modifiedAt),
+                   let data = try? SyncCoding.encode(PreviewPlaceTiming.TimedPlace(place: payload, correction: correction), for: state.type) {
+                    return data
+                }
+                return try SyncCoding.encode(payload, for: state.type)
             }
         case .articleReadState:
             return try ArticleReadState.fetchOne(db, key: state.key).map {
@@ -401,6 +415,9 @@ enum SyncLog {
                 try SyncCoding.encode(TimelinePositionPayload(mergeKey: state.key, sortDate: $0.sortDate, placedAt: $0.placedAt), for: state.type)
             }
         case .setting:
+            if FeedPicture.isRevision(state.key) {
+                return try FeedPicture.fetchOne(db, key: state.key)?.encoded()
+            }
             return try SyncedSetting.fetchOne(db, key: state.key).map {
                 try SyncCoding.encode(SettingPayload(key: $0.key, value: $0.value, modifiedAt: state.modifiedAt), for: state.type)
             }
@@ -495,7 +512,7 @@ enum SyncMerge {
     /// same whichever carrier brought it; what differs is which carrier's
     /// server fields and outbox the outcome is written to (ADR 0053).
     static func merge(_ fetched: FetchedSyncRecord, from carrier: SyncCarrier = .iCloud, _ db: Database, at now: Date,
-                      into result: inout SyncMergeResult) throws {
+                      into result: inout SyncMergeResult, timing: PreviewPlaceTiming? = nil) throws {
         let record = fetched.record
         // A name that doesn't match its key isn't one this store made.
         guard record.name == SyncRecord.name(type: record.type, key: record.key) else { return }
@@ -507,12 +524,16 @@ enum SyncMerge {
 
         // A later version of this type's payload isn't read, even where
         // its fields would decode: they may not mean what they did.
-        let isNewer = SyncCoding.version(of: record.payload) > record.type.payloadVersion
+        let isPicture = record.type == .setting && FeedPicture.isRevision(record.key)
+        let supported = isPicture ? FeedPicture.version : record.type.payloadVersion
+        let isNewer = SyncCoding.version(of: record.payload) > supported
         var markerSetAside = false
         var resendStyle = false
         let outcome: Outcome
         if isNewer {
             outcome = .unreadable
+        } else if isPicture {
+            outcome = try FeedPicture.merge(record, db, at: now)
         } else if record.type.deletesByTombstone, let tombstone = SyncCoding.decode(SyncTombstone.self, from: record.payload) {
             outcome = try mergeTombstone(tombstone, record: record, local: state, db, at: now)
         } else {
@@ -543,6 +564,11 @@ enum SyncMerge {
         }
 
         var after = try Position.held(record.type, key: record.key, db)
+        if let timing, case .place(let previous) = before, !isNewer {
+            let taken: Bool
+            if case .tookRemote = outcome { taken = true } else { taken = false }
+            timing.observe(record, from: carrier, replacing: previous, taken: taken, db)
+        }
         if pendingHere, before != after {
             // The other carrier may be sending the previous position.
             // Its receipt must keep the new one pending, including when
@@ -577,7 +603,7 @@ enum SyncMerge {
             result.changed.insert(record.type)
         case .tookRemoteDeletion(let modifiedAt):
             updated.modifiedAt = modifiedAt
-            updated.pending = nil
+            updated.pending = isPicture ? try SyncLog.nextVersion(db) : nil
             updated.isDeleted = true
             result.changed.insert(record.type)
         case .keptLocal, .keptLocalPosition:
@@ -699,6 +725,11 @@ enum SyncMerge {
         if let local, local.modifiedAt > tombstone.deletedAt {
             return .keptLocal
         }
+        // Direct fetch and the sync engine can deliver the same removal.
+        // Accept its server fields without clearing a second time.
+        if record.type == .source, let local, local.isDeleted, local.modifiedAt == tombstone.deletedAt {
+            return .tookRemoteDeletion(modifiedAt: tombstone.deletedAt)
+        }
         try removeLocal(record.type, key: record.key, db, at: tombstone.deletedAt)
         return .tookRemoteDeletion(modifiedAt: tombstone.deletedAt)
     }
@@ -724,7 +755,11 @@ enum SyncMerge {
             // Aged out on another device. A row here keeps its place.
             try PendingTimelinePosition.deleteOne(db, key: key)
         case .setting:
-            try SyncedSetting.deleteOne(db, key: key)
+            if FeedPicture.isRevision(key) {
+                try FeedPicture.deleteOne(db, key: key)
+            } else {
+                try SyncedSetting.deleteOne(db, key: key)
+            }
         case .savedView:
             // With its filters and marker, as deleting it here would.
             try InfluxStore.deleteView(id: key, db)
@@ -1060,7 +1095,14 @@ enum SyncMerge {
             resend = style != incoming
             return .tookRemote(modifiedAt: max(payload.modifiedAt, local?.modifiedAt ?? payload.modifiedAt))
         }
+        // A tie between offline devices must resolve the same way in
+        // either order. Prefer Off for equally recent explicit choices.
         if let local, local.modifiedAt > payload.modifiedAt {
+            return .keptLocal
+        }
+        if record.key == InfluxStore.previewPremiumKey, local?.modifiedAt == payload.modifiedAt,
+           payload.value == Data("on".utf8),
+           try SyncedSetting.fetchOne(db, key: record.key)?.value == Data("off".utf8) {
             return .keptLocal
         }
         try SyncedSetting(key: payload.key, value: payload.value).upsert(db)
@@ -1071,7 +1113,7 @@ enum SyncMerge {
 /// The store's sync work, shared by the async calls and the blocking ones
 /// (`InfluxStore.BlockingSync`).
 enum SyncWork {
-    static func record(named name: String, _ db: Database) throws -> OutgoingSyncRecord? {
+    static func record(named name: String, _ db: Database, timing: PreviewPlaceTiming? = nil) throws -> OutgoingSyncRecord? {
         guard let state = try SyncRecordState.fetchOne(db, key: name), let version = state.pending else {
             return nil
         }
@@ -1081,13 +1123,13 @@ enum SyncWork {
             return nil
         }
         if state.isDeleted {
-            guard state.type.deletesByTombstone else { return nil }
+            guard !state.goesAsDeletion else { return nil }
             return OutgoingSyncRecord(
                 record: SyncRecord(type: state.type, key: state.key, payload: try SyncCoding.encode(SyncTombstone(deletedAt: state.modifiedAt), for: state.type)),
                 systemFields: state.systemFields, version: version
             )
         }
-        guard let payload = try SyncLog.payload(for: state, db) else {
+        guard let payload = try SyncLog.payload(for: state, db, timing: timing) else {
             // Gone without a deletion, e.g. a position whose row was
             // removed before it was sent: nothing to send.
             if state.systemFields == nil {
@@ -1153,10 +1195,11 @@ enum SyncWork {
     }
 
     static func merge(_ records: [FetchedSyncRecord], unknown: [UnknownSyncRecord] = [], deletions: [String], _ db: Database,
-                      at now: Date) throws -> SyncMergeResult {
+                      at now: Date, previewsPremium: Bool, timing: PreviewPlaceTiming? = nil) throws -> SyncMergeResult {
         var result = SyncMergeResult()
         for fetched in records {
-            try SyncMerge.merge(fetched, db, at: now, into: &result)
+            if !previewsPremium, fetched.record.type == .setting, fetched.record.key == InfluxStore.previewPremiumKey { continue }
+            try SyncMerge.merge(fetched, db, at: now, into: &result, timing: timing)
         }
         for record in unknown {
             try UnreadSyncRecord(
@@ -1252,19 +1295,33 @@ extension InfluxStore {
     /// until a task finishes deadlocks once every pool thread does it,
     /// since none is left to run the tasks. Never call
     /// these on the main thread.
-    public var blocking: BlockingSync { BlockingSync(writer: writer) }
+    public var blocking: BlockingSync { BlockingSync(previewsPremium: previewsPremium, writer: writer, timing: timing) }
 
     public struct BlockingSync: Sendable {
+        let previewsPremium: Bool
         let writer: any DatabaseWriter
+        let timing: PreviewPlaceTiming?
 
         /// Up to `limit` pending changes, each with the record to save, or
         /// nil for a deletion or a change with nothing to send, read in one
         /// transaction.
         public func pendingBatch(limit: Int) throws -> [(change: PendingSyncChange, record: OutgoingSyncRecord?)] {
             try writer.write { db in
-                try SyncLog.pending(db, limit: limit).map { change in
-                    (change: change, record: change.isDeletion ? nil : try SyncWork.record(named: change.name, db))
+                // Keep reading places first and leave room for CloudKit
+                // encryption and framing under its 2 MB request guideline.
+                // Stop encoding as soon as this batch fills. The next
+                // acknowledgement makes the remaining records eligible.
+                var remaining = 1_000_000
+                var batch: [(PendingSyncChange, OutgoingSyncRecord?)] = []
+                for change in try SyncLog.pending(db, limit: limit) {
+                    let outgoing = change.isDeletion ? nil : try SyncWork.record(named: change.name, db, timing: timing)
+                    let record = outgoing?.record
+                    let size = (record?.payload.count ?? 0) + (record?.key.utf8.count ?? 0) + 512
+                    if !batch.isEmpty, size > remaining { break }
+                    batch.append((change, outgoing))
+                    remaining -= size
                 }
+                return batch
             }
         }
 
@@ -1282,7 +1339,7 @@ extension InfluxStore {
 
         public func mergeSyncRecords(_ records: [FetchedSyncRecord], unknown: [UnknownSyncRecord] = [], deletions: [String] = [],
                                      at now: Date = Date()) throws -> SyncMergeResult {
-            try writer.write { db in try SyncWork.merge(records, unknown: unknown, deletions: deletions, db, at: now) }
+            try writer.write { db in try SyncWork.merge(records, unknown: unknown, deletions: deletions, db, at: now, previewsPremium: self.previewsPremium, timing: self.timing) }
         }
 
         /// CloudKit advances past a report only once every part is durable.
@@ -1293,12 +1350,23 @@ extension InfluxStore {
                 try SyncWork.didSave(saved, db)
                 try SyncWork.didDelete(deleted, db)
                 try SyncWork.forgetSystemFields(missing, db)
-                return try SyncWork.merge(fetched, unknown: unknown, deletions: removed, db, at: now)
+                return try SyncWork.merge(fetched, unknown: unknown, deletions: removed, db, at: now, previewsPremium: self.previewsPremium, timing: self.timing)
             }
         }
 
-        public func resetSync(uploadingEverything: Bool, at now: Date = Date()) throws {
-            try writer.write { db in try SyncWork.reset(uploadingEverything: uploadingEverything, db, at: now) }
+        public func resetSync(uploadingEverything: Bool, accountChanged: Bool = false, at now: Date = Date()) throws {
+            try writer.write { db in
+                // An account switch must not publish the previous account's
+                // override. A zone rebuild on the same account preserves it.
+                if previewsPremium && accountChanged {
+                    try SyncedSetting.deleteOne(db, key: InfluxStore.previewPremiumKey)
+                }
+                try SyncWork.reset(uploadingEverything: uploadingEverything, db, at: now)
+                if !previewsPremium {
+                    // Older store builds could cache any opaque setting.
+                    try SyncRecordState.deleteOne(db, key: SyncRecord.name(type: .setting, key: InfluxStore.previewPremiumKey))
+                }
+            }
         }
     }
 }

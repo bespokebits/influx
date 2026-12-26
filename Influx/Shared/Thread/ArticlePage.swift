@@ -78,7 +78,7 @@ struct ArticlePage: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 10) {
-                    if let picture = page.feedPicture, !picture.hasPrefix("asset:") {
+                    if let picture = page.feedPicture {
                         FeedMark(picture: picture, color: page.feedColor, size: 40)
                     } else if let avatar = page.avatar,
                        let media = Item.Media(kind: .image, url: avatar, width: 40, height: 40) {

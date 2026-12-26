@@ -36,9 +36,9 @@ private struct Pair {
     private let macSync: SyncCoordinator
     private let phoneSync: SyncCoordinator
 
-    init() throws {
-        mac = try InfluxStore.inMemory()
-        phone = try InfluxStore.inMemory()
+    init(previewsPremium: Bool = false) throws {
+        mac = try InfluxStore.inMemory(previewsPremium: previewsPremium)
+        phone = try InfluxStore.inMemory(previewsPremium: previewsPremium)
         macSync = SyncCoordinator(store: mac, server: server)
         phoneSync = SyncCoordinator(store: phone, server: server)
     }
@@ -642,6 +642,63 @@ private struct Pair {
 }
 
 @Suite struct SyncedSettings {
+    @Test func previewStartsOnWithoutPublishingAndTheLatestChoiceWinsOffline() async throws {
+        let pair = try Pair(previewsPremium: true)
+        try await pair.settle()
+        for device in [pair.mac, pair.phone] {
+            #expect(try await device.premiumEnabled())
+            #expect(try await device.setting(InfluxStore.previewPremiumKey) == nil)
+            #expect(try await device.pendingSyncChanges().isEmpty)
+        }
+        try await pair.phone.setPreviewPremium(false, at: t0)
+        try await pair.settle()
+        #expect(try await !pair.mac.premiumEnabled())
+        try await pair.mac.setPreviewPremium(true, at: t0 + 10)
+        try await pair.phone.setPreviewPremium(true, at: t0 + 20)
+        try await pair.phone.setPreviewPremium(false, at: t0 + 30)
+        try await pair.syncPhone()
+        try await pair.settle()
+        for device in [pair.mac, pair.phone] {
+            #expect(try await !device.premiumEnabled())
+            #expect(try await device.pendingSyncChanges().isEmpty)
+        }
+        try await pair.mac.setPreviewPremium(true, at: t0 + 40)
+        try await pair.settle()
+        #expect(try await pair.phone.premiumEnabled())
+    }
+
+    @Test func simultaneousPreviewChoicesSettleAndAnAccountChangeStartsFresh() async throws {
+        let pair = try Pair(previewsPremium: true)
+        try await pair.phone.setPreviewPremium(true, at: t0)
+        try await pair.mac.setPreviewPremium(false, at: t0)
+        try await pair.syncPhone()
+        try await pair.settle()
+        #expect(try await !pair.mac.premiumEnabled())
+        #expect(try await !pair.phone.premiumEnabled())
+        #expect(try await pair.mac.pendingSyncChanges().isEmpty)
+        #expect(try await pair.phone.pendingSyncChanges().isEmpty)
+        try pair.mac.blocking.resetSync(uploadingEverything: true, accountChanged: true)
+        #expect(try await pair.mac.setting(InfluxStore.previewPremiumKey) == nil)
+        #expect(try await pair.mac.pendingSyncChanges().isEmpty)
+    }
+
+    @Test func storeBuildIgnoresPreviewOnTheSameCloudAccount() async throws {
+        let pair = try Pair(previewsPremium: true)
+        let store = try InfluxStore.inMemory()
+        let sync = SyncCoordinator(store: store, server: pair.server)
+        try await pair.mac.setPreviewPremium(true, at: t0)
+        try await pair.syncMac()
+        try await sync.sync()
+        #expect(try await store.setting(InfluxStore.previewPremiumKey) == nil)
+        try await store.setPreviewPremium(false)
+        #expect(try await store.pendingSyncChanges().isEmpty)
+        try await pair.mac.setPreviewPremium(false, at: t0 + 10)
+        try await pair.syncMac()
+        try await sync.sync()
+        #expect(try await store.setting(InfluxStore.previewPremiumKey) == nil)
+        #expect(try await store.premiumEnabled())
+    }
+
     @Test func clearingASettingSyncs() async throws {
         let pair = try Pair()
         try await pair.mac.setSetting("textSize", to: Data("large".utf8))

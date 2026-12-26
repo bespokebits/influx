@@ -28,3 +28,14 @@ import Testing
     #expect(line.message.contains("1 couldn't be read by this version of Influx (Widget (from a newer version) 1)"))
     #expect(defaults.string(forKey: "InfluxSyncLastMerge")?.contains("merged 0 of 1 fetched, 0 removed, 1 kept unread") == true)
 }
+
+/// A normal test host, like the store app, cannot start clock sampling
+/// even when there is a real place to send to the sync framework.
+@Test func aNonPreviewBatchCarriesNoClockReading() async throws {
+    let store = try InfluxStore.inMemory()
+    try await store.moveReadingPlace(viewID: "all", to: (Date(timeIntervalSince1970: 1), "story"))
+    let data = try #require(SyncBoundary.batch(from: store, limit: 10))
+    let batch = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    #expect(batch["previewSent"] == nil)
+    #expect(PreviewPlaceTiming.shared == nil)
+}

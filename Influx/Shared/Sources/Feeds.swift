@@ -212,11 +212,11 @@ final class Feeds {
     }
 
     private func reloadSources() async {
-        setSources((try? await store.sources()) ?? sources)
+        setSources((try? await store.presentedSources()) ?? sources)
     }
 
-    func edit(_ source: Source, choices: FeedChoices) async throws {
-        try await store.editFeed(source, choices: choices)
+    func edit(_ source: Source, choices: FeedChoices, photo: Data? = nil) async throws {
+        try await store.editFeed(source, choices: choices, photo: photo)
         await reloadSources()
     }
 }

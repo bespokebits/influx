@@ -46,8 +46,7 @@ public enum SyncServiceSignInError: Error, Sendable, Hashable {
 }
 
 /// Signing this device in to Influx Sync and out again, deleting the
-/// reader there, and the switch that reads feeds through it, as the
-/// contract fixes them (`docs/sync-contract.md`, "The reader session").
+/// reader there, as the contract fixes them (`docs/sync-contract.md`, "The reader session").
 ///
 /// Every Sign in with Apple request has a new nonce
 /// (`SyncServiceNonce`): Apple is given its hash and the server the nonce
@@ -56,16 +55,14 @@ public enum SyncServiceSignInError: Error, Sendable, Hashable {
 public struct SyncServiceSignIn: Sendable {
     public let client: SyncServiceClient
     public let sessions: SyncServiceSessionStore
-    public let store: InfluxStore
     public let apple: any AppleIDSignIn
     private let makeNonce: @Sendable () -> SyncServiceNonce
 
     /// `makeNonce` is for tests.
-    public init(client: SyncServiceClient, sessions: SyncServiceSessionStore, store: InfluxStore, apple: any AppleIDSignIn,
+    public init(client: SyncServiceClient, sessions: SyncServiceSessionStore, apple: any AppleIDSignIn,
                 makeNonce: @escaping @Sendable () -> SyncServiceNonce = { .random() }) {
         self.client = client
         self.sessions = sessions
-        self.store = store
         self.apple = apple
         self.makeNonce = makeNonce
     }
@@ -93,8 +90,7 @@ public struct SyncServiceSignIn: Sendable {
 
     /// Signs this device out (`DELETE /v1/session`) and forgets its
     /// session, whatever the server answers: a session the server never
-    /// heard the end of ends there after 180 days unused. The switch, a
-    /// setting of every device, stays as it is. Returns whether the
+    /// heard the end of ends there after 180 days unused. Returns whether the
     /// server confirmed.
     @discardableResult
     public func signOut() async -> Bool {
@@ -114,7 +110,7 @@ public struct SyncServiceSignIn: Sendable {
     /// Asks Apple once more, then has the server delete the reader with
     /// that result (`DELETE /v1/reader`), sent straight away, so the server
     /// can end the app's authorization at Apple too. Then forgets this
-    /// device's session and turns the switch off. When the reader closes
+    /// device's session. When the reader closes
     /// the Apple sheet this throws `.cancelled` and deletes nothing; when
     /// Apple fails otherwise, `.appleFailed`, and the caller may offer
     /// `deleteReaderWithoutApple()`.
@@ -141,16 +137,6 @@ public struct SyncServiceSignIn: Sendable {
         }
         // The reader is gone on the server, so every device's session is.
         try? await sessions.forget()
-        try? await store.setSyncServiceFeeds(on: false)
-    }
-
-    /// Turns the switch on or off for every device. It goes on only while
-    /// this device holds a session (`SyncServiceError.signedOut`
-    /// otherwise), so a reader can't put their feeds on a server none of
-    /// their devices can read; it goes off whatever.
-    public func setFeeds(on: Bool) async throws {
-        if on, await sessions.session() == nil { throw SyncServiceError.signedOut }
-        try await store.setSyncServiceFeeds(on: on)
     }
 
     private func askApple(_ nonce: SyncServiceNonce) async throws(SyncServiceSignInError) -> AppleIDResult {

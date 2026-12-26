@@ -16,7 +16,7 @@ import InfluxKit
         let selling = SyncService.Selling(productID: StubAppStore.productID, store: store, terms: terms,
                                           privacy: URL(string: "https://example.com/privacy"), manage: { _ in })
         let service = SyncService(server: SyncServiceStub.server, store: try influx ?? InfluxStore.inMemory(), credentials: InMemoryCredentialStore(),
-                                  placeKeys: SyncServiceStub.placeKeys(), http: server, apple: StubAppleSignIn(), transport: nil, selling: selling)
+                                  placeKeys: SyncServiceStub.placeKeys(), http: server, apple: StubAppleSignIn(), transport: nil, selling: selling, bundleID: "dev.bespokebits.influx")
         service.start()
         try await SyncServiceTests.eventually { service.isSignedIn == false }
         await service.signIn()
@@ -64,7 +64,7 @@ import InfluxKit
         #expect(service.subscriptionPanel?.actions == [.startTrial, .restore])
         await service.subscribe()
         #expect(server.purchases.count == 1)
-        #expect(service.isOn)
+        #expect(try await service.feeds.isOn())
         try await SyncServiceTests.eventually { service.subscriptionPanel?.actions == [.manage] }
         try await SyncServiceTests.eventually { servedAgain.value == 1 }
     }
@@ -92,18 +92,18 @@ import InfluxKit
         let (service, server) = try await Self.service(.required, store: store)
         final class Reads { var feedsOn: [Bool] = [] }
         let reads = Reads()
-        service.servedAgain = { reads.feedsOn.append(service.isOn) }
+        service.servedAgain = { reads.feedsOn.append(service.subscription.subscription?.active == true) }
         await service.subscribe()
         #expect(server.purchases.isEmpty)
         // The section's state arrives through the purchases' change stream.
         try await SyncServiceTests.eventually { service.subscription.waitingForApproval }
-        #expect(!service.isOn)
+        #expect(try await !service.feeds.isOn())
         // Approved later: StoreKit reports it, the server takes it, and the
-        // switch goes on before the feeds are read again.
+        // next pass can read the feeds immediately.
         store.approve()
         try await SyncServiceTests.eventually { reads.feedsOn == [true] }
         #expect(server.purchases.count == 1)
-        #expect(service.isOn)
+        #expect(try await service.feeds.isOn())
     }
 
     @Test func withoutBothPagesThereIsNoSubscribe() async throws {
@@ -118,8 +118,7 @@ import InfluxKit
         await service.restorePurchases()
         #expect(server.purchases.count == 1)
         try await SyncServiceTests.eventually { service.subscriptionPanel?.actions == [.manage] }
-        // Restoring doesn't turn the switch on: only Subscribe does.
-        #expect(!service.isOn)
+        #expect(try await service.feeds.isOn())
     }
 
     @Test func aServerThatServesEveryReaderShowsNothing() async throws {

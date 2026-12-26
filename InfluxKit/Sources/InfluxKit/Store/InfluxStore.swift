@@ -29,6 +29,9 @@ public final class InfluxStore: Sendable {
     }
 
     let writer: any DatabaseWriter
+    /// Only a configured Preview installation participates in this preference.
+    public let previewsPremium: Bool
+    let timing: PreviewPlaceTiming?
     /// Sources a `Refresher` is fetching right now, so two refreshes of one
     /// source never overlap and a slow response can't rewind a cursor a
     /// later one moved.
@@ -57,19 +60,23 @@ public final class InfluxStore: Sendable {
     }
 
     /// A store in a file, for the app.
-    public convenience init(path: String) throws {
-        try self.init(writer: DatabasePool(path: path))
+    public convenience init(path: String, previewsPremium: Bool = false) throws {
+        try self.init(writer: DatabasePool(path: path), previewsPremium: previewsPremium, timing: .shared)
     }
 
     /// A store in memory, for tests and previews. Each starts as a copy of
     /// one migrated once, which takes a small part of the time that running
     /// every migration again does.
-    public static func inMemory() throws -> InfluxStore {
+    public static func inMemory(previewsPremium: Bool = false) throws -> InfluxStore {
+        try inMemory(previewsPremium: previewsPremium, timing: nil)
+    }
+
+    static func inMemory(previewsPremium: Bool = false, timing: PreviewPlaceTiming?) throws -> InfluxStore {
         let queue = try DatabaseQueue()
         try migrated.get().backup(to: queue)
         // Each store is a device of its own.
         try queue.write { try $0.execute(sql: "UPDATE syncDevice SET name = lower(hex(randomblob(8)))") }
-        return try InfluxStore(writer: queue)
+        return try InfluxStore(writer: queue, previewsPremium: previewsPremium, timing: timing)
     }
 
     private static let migrated = Result {
@@ -78,7 +85,9 @@ public final class InfluxStore: Sendable {
         return queue
     }
 
-    private init(writer: any DatabaseWriter) throws {
+    private init(writer: any DatabaseWriter, previewsPremium: Bool, timing: PreviewPlaceTiming?) throws {
+        self.previewsPremium = previewsPremium
+        self.timing = timing
         self.writer = writer
         try Schema.migrator.migrate(writer)
     }
@@ -243,6 +252,12 @@ public final class InfluxStore: Sendable {
         let sources = Dictionary(try Source.fetchAll(db, keys: Array(Set(items.map(\.sourceID)))).map { ($0.id, $0) },
                                  uniquingKeysWith: { first, _ in first })
         let sourceKinds = sources.mapValues(\.kind)
+        var seenIcons = Set<String>()
+        for item in joined where item.kind == .article && sourceKinds[item.sourceID] == .rss {
+            if let icon = item.authorAvatar, seenIcons.insert(item.sourceID).inserted {
+                try db.execute(sql: "INSERT OR IGNORE INTO feedIcon (sourceID, url) VALUES (?, ?)", arguments: [item.sourceID, icon])
+            }
+        }
         let ordered = ReplyOrder.sort(joined, sources: sources)
         var replyOrder = ReplyOrder(sources: sources)
         // A reply stored before `replyToKey` was kept gets it before any
@@ -1153,7 +1168,11 @@ public final class InfluxStore: Sendable {
             // clock so an unseen deletion still wins on the next sync.
             if db.changesCount > 0 { try FeedStyle.queueSource(sourceID, db, at: SyncLog.unknownChangeTime) }
         }
-        if let icon = icon {
+        if let icon {
+            try db.execute(sql: """
+                INSERT INTO feedIcon (sourceID, url) VALUES (?, ?)
+                ON CONFLICT(sourceID) DO UPDATE SET url = excluded.url WHERE url IS NOT excluded.url
+                """, arguments: [sourceID, icon])
             // The feed's icon is every article's picture, and may be
             // known better now than when older rows were stored.
             try db.execute(literal: """
@@ -1278,7 +1297,10 @@ public final class InfluxStore: Sendable {
             SELECT
                 i.id, i.kind, i.mergeKey, i.sourceID, COALESCE(json_extract(s.style, '$.title.value'), s.title) AS sourceTitle,
                 COALESCE(json_extract(s.style, '$.color.value'), s.colorIndex) AS colorIndex, s.kind AS sourceKind,
-                CASE WHEN i.kind = 'article' THEN json_extract(s.style, '$.picture.value') END AS feedPicture,
+                CASE WHEN i.kind = 'article' AND
+                     (json_extract(s.style, '$.picture.value') NOT LIKE 'asset:%' OR EXISTS (
+                         SELECT 1 FROM feedPicture WHERE revision = json_extract(s.style, '$.picture.value') AND sourceID = s.id
+                     )) THEN json_extract(s.style, '$.picture.value') END AS feedPicture,
                 CASE WHEN i.kind = 'article' THEN json_extract(s.style, '$.title.value') END AS feedTitle,
                 -- No more of a name or a title than a row can show, as for
                 -- the body below (TimelineRow.nameLimit, titleLimit).
@@ -1707,6 +1729,10 @@ public final class InfluxStore: Sendable {
                 place of \(viewID) set here\(why): \(SyncJournal.describe(place)); \(basis); \
                 was \(SyncJournal.describe(current))
                 """)
+            if let timing = self.timing {
+                let key = PreviewPlaceTiming.key(place)
+                db.afterNextTransaction { _ in timing.committed(key) }
+            }
             return .moved(place)
         }
         do {

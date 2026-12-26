@@ -171,7 +171,12 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
     /// The version of each record last handed to CloudKit, so a save it
     /// confirms clears that version and no later one (the app keeps a
     /// record pending until the version it sent is confirmed).
-    private let sentVersions = OSAllocatedUnfairLock<[String: Int64]>(initialState: [:])
+    private struct SentVersion: Sendable {
+        let version: Int64
+        let previewSent: Double?
+    }
+
+    private let sentVersions = OSAllocatedUnfairLock<[String: SentVersion]>(initialState: [:])
 
     init?(container: String, zone: String, state: Data?,
           nextBatch: @escaping NextBatch, didChange: @escaping DidChange, saveState: @escaping SaveState,
@@ -437,7 +442,9 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
         guard !pending.isEmpty else { return nil }
         return await CKSyncEngine.RecordZoneChangeBatch(pendingChanges: pending) { id in
             guard let outgoing = records[id.recordName] else { return nil }
-            self.sentVersions.withLock { $0[id.recordName] = outgoing.version }
+            self.sentVersions.withLock {
+                $0[id.recordName] = SentVersion(version: outgoing.version, previewSent: batch.previewSent)
+            }
             // Saving on top of the server's version needs the fields that
             // came with it; without them CloudKit treats this as new.
             let record = outgoing.systemFields.flatMap { Self.record(from: $0) }
@@ -471,8 +478,12 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
                     savedTags.withLock { $0[name] = tag }
                 }
                 // A version it no longer knows (-1) still updates the change tag.
-                let version = sentVersions.withLock { $0.removeValue(forKey: name) } ?? -1
-                report.saved.append(SavedRecord(name: name, version: version, systemFields: fields))
+                let submitted = sentVersions.withLock { $0.removeValue(forKey: name) }
+                if report.previewModified == nil, let start = submitted?.previewSent {
+                    report.previewSent = start
+                    report.previewModified = saved.modificationDate
+                }
+                report.saved.append(SavedRecord(name: name, version: submitted?.version ?? -1, systemFields: fields))
             }
             for failed in sent.failedRecordSaves {
                 if let failure = Self.classify(failed, into: &report, syncEngine: syncEngine, zoneID: zoneID) {
@@ -519,10 +530,12 @@ private final class Engine: NSObject, CKSyncEngineDelegate, @unchecked Sendable 
         case .accountChange(let change):
             note("iCloud account changed: \(change.changeType)")
             switch change.changeType {
-            case .signIn, .switchAccounts, .signOut:
+            case .signIn:
+                deliver(Report(wasReset: true), fromEngine: true)
+            case .switchAccounts, .signOut:
                 // Another iCloud account, or none: nothing kept about the
                 // old one applies.
-                deliver(Report(wasReset: true), fromEngine: true)
+                deliver(Report(wasReset: true, accountChanged: true), fromEngine: true)
             @unknown default:
                 break
             }
@@ -677,6 +690,7 @@ private struct ReportedFailures {
 // MARK: The JSON across the boundary
 
 struct Batch: Decodable {
+    fileprivate var previewSent: Double?
     fileprivate var save: [OutgoingRecord] = []
     fileprivate var delete: [String] = []
 
@@ -726,12 +740,15 @@ private struct FetchedRecord: Encodable, Sendable {
 }
 
 private struct Report: Encodable, Sendable {
+    var previewSent: Double?
+    var previewModified: Date?
     var saved: [SavedRecord] = []
     var deleted: [String] = []
     var unknown: [String] = []
     var fetched: [FetchedRecord] = []
     var removed: [String] = []
     var wasReset = false
+    var accountChanged = false
 
     var isEmpty: Bool {
         saved.isEmpty && deleted.isEmpty && unknown.isEmpty && fetched.isEmpty && removed.isEmpty && !wasReset

@@ -72,6 +72,7 @@ public actor SyncServicePlaces {
     }
 
     private func onePass() async throws {
+        guard try await store.premiumEnabled() else { return }
         guard let session = await client.sessions.session() else { throw SyncServiceError.signedOut }
         guard await subscription.allowsServedFeeds() else {
             throw SyncServiceError.refused(status: 403, code: SyncServiceErrorCode.subscriptionRequired.rawValue)

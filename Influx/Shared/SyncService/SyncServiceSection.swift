@@ -1,10 +1,7 @@
 import SwiftUI
 import InfluxKit
 
-/// Everything about syncing, in one section of Settings: what carries the
-/// reading place now, sealed when it is the server (ADR 0053, 0057); then,
-/// in a build that names a server, Influx Premium; and in Influx Preview the
-/// switch that shows the app without it.
+/// The current carrier and account details. PremiumRow also works without a service.
 struct SyncSection: View {
     /// Nil in a build that names no server, where iCloud carries it all.
     let service: SyncService?
@@ -23,30 +20,21 @@ struct SyncSection: View {
             .accessibilityElement(children: .combine)
             .accessibilityIdentifier("sync-service-carrier")
             .flatRow()
-            if let service {
+            if let service, service.enabled {
                 SyncServiceSection(service: service)
-            }
-            if PremiumPreview.isOffered {
-                PremiumPreviewToggle()
-                    .padding(.vertical, 4)
-                    .listRowSeparator(.hidden)
             }
         }
         .flatSection()
     }
 }
 
-/// Influx Sync, named Influx Premium to the reader (ADR 0045, influx-dev#518,
-/// #548), as rows of the sync section: its pitch, with a comparison with
-/// iCloud behind the info button; the price before signing in; Sign in with
-/// Apple or Sign Out; the subscription; the switch that checks feeds through
-/// it; and deleting the reader's data there.
+/// The price, account actions, subscription and deletion controls.
 struct SyncServiceSection: View {
     @Bindable var service: SyncService
     @State private var confirmsDelete = false
-    @State private var showsComparison = false
 
     static let title = "Influx Premium"
+    static let disclosure = "Influx Premium checks supported RSS feeds for all your devices. It can see which feeds you follow, their articles and when you check them."
     static let lead = "Sync without the wait"
     static let deleteTitle = "Delete your Influx Premium data?"
     static let deleteMessage = "This deletes everything Influx Premium keeps for you and signs out every device. Your feeds stay on your devices. You’ll sign in with Apple once more to confirm it’s you."
@@ -55,29 +43,13 @@ struct SyncServiceSection: View {
 
     @ViewBuilder var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 6) {
-                Text(Self.title)
-                    .fontWeight(.semibold)
-                    .accessibilityIdentifier("sync-service-title")
-                Button {
-                    showsComparison = true
-                } label: {
-                    Image(systemName: "info.circle")
-                        .foregroundStyle(Color.paint(Broadsheet.ink2))
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Compare iCloud and Influx Premium")
-                .accessibilityIdentifier("sync-service-compare")
-                // On the button, as the delete dialog is: a list's section
-                // doesn't reliably present what is attached to it.
-                .sheet(isPresented: $showsComparison) {
-                    CloudComparisonSheet(sold: service.selling != nil, cost: SubscriptionPanel.cost(service.subscription))
-                }
-            }
             Text(Self.lead)
                 .font(.footnote)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("sync-service-lead")
+            Text(Self.disclosure)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
             if let price = service.priceBeforeSigningIn {
                 Text(price)
                     .font(.footnote)
@@ -101,9 +73,6 @@ struct SyncServiceSection: View {
                 .listRowSeparator(.hidden)
                 .accessibilityIdentifier("sync-service-notice")
         }
-        FeedUpdatesToggle(service: service)
-            .padding(.vertical, 4)
-            .listRowSeparator(.hidden)
         if service.isSignedIn == true {
             Button(role: .destructive) { confirmsDelete = true } label: {
                 Text("Delete My Influx Premium Data…")
@@ -191,9 +160,11 @@ private struct SyncSubscriptionRows: View {
             }
             if let offer = panel.offer {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(offer.title)
-                        .font(.callout.weight(.semibold))
-                        .accessibilityIdentifier("sync-subscription-title")
+                    if offer.title != SyncServiceSection.title {
+                        Text(offer.title)
+                            .font(.callout.weight(.semibold))
+                            .accessibilityIdentifier("sync-subscription-title")
+                    }
                     Text(offer.terms)
                         .font(.footnote)
                         .accessibilityIdentifier("sync-subscription-terms")
@@ -236,123 +207,5 @@ private struct SyncSubscriptionRows: View {
         case .manage: await service.manageSubscription()
         case .tryAgain: await service.readSubscription()
         }
-    }
-}
-
-/// "Check feeds with Influx Premium": one check
-/// for every device, or each device checking its own. Reading progress
-/// syncs either way.
-struct FeedUpdatesToggle: View {
-    @Bindable var service: SyncService
-
-    static let title = "Check feeds with Influx Premium"
-    static let on = "Checked once for all your devices. Influx Premium can see which feeds you follow and when you check them."
-    static let off = "Each device checks feeds directly. Your reading progress still syncs."
-
-    var body: some View {
-        FlatToggle(isOn: Binding(get: { service.isOn }, set: { on in Task { await service.setOn(on) } })) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(Self.title)
-                Text(service.isOn ? Self.on : Self.off)
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        // On only with a session here; off whenever.
-        .disabled(service.working != nil || (!service.isOn && service.isSignedIn != true))
-        .accessibilityIdentifier("sync-service-switch")
-    }
-}
-
-/// What Influx Premium adds to iCloud, row by row, behind the info button.
-struct CloudComparisonSheet: View {
-    /// Whether this build sells Influx Premium, so it has a price to name.
-    let sold: Bool
-    /// "First month free, then" the price, when the App Store has answered.
-    var cost: String?
-    @Environment(\.dismiss) private var dismiss
-
-    struct Row: Identifiable {
-        let topic: String
-        let iCloud: String
-        let cloud: String
-        var id: String { topic }
-    }
-
-    /// What the plan does, above the rows.
-    static let pitch = "Your place reaches your other devices in moments, and posts you’ve read don’t come back as new."
-    static let rows = [
-        Row(topic: "Switching devices", iCloud: "Your place follows in seconds to minutes", cloud: "It follows in moments"),
-        Row(topic: "Posts you’ve read", iCloud: "Can come back as new", cloud: "Stay read for a week"),
-        Row(topic: "RSS feeds", iCloud: "Each device checks for itself", cloud: "Checked once for all of them, if you want"),
-        Row(topic: "Privacy", iCloud: "Kept in your iCloud", cloud: "Encrypted, so we can’t read your progress"),
-    ]
-    static let footer = "Influx always syncs through iCloud, and that stays free. Influx Premium is optional."
-
-    /// The price, in a build that sells it: the App Store's words for it,
-    /// once they are in.
-    private var priceRows: [Row] {
-        sold ? [Row(topic: "Price", iCloud: "Free", cloud: cost ?? "Subscription")] : []
-    }
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(Self.pitch)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.bottom, 20)
-                    Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 0) {
-                        GridRow {
-                            Text("")
-                            Text("iCloud").fontWeight(.semibold)
-                            Text("Influx Premium").fontWeight(.semibold)
-                        }
-                        .font(.subheadline)
-                        .padding(.bottom, 10)
-                        ForEach(Self.rows + priceRows) { row in
-                            Divider().gridCellColumns(3).overlay(Color.paint(Broadsheet.rule))
-                            GridRow(alignment: .firstTextBaseline) {
-                                Text(row.topic).fontWeight(.medium)
-                                Text(row.iCloud).foregroundStyle(.secondary)
-                                Text(row.cloud)
-                            }
-                            .font(.subheadline)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .padding(.vertical, 10)
-                            .accessibilityElement(children: .combine)
-                        }
-                    }
-                    Text(Self.footer)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.top, 16)
-                }
-                .padding(20)
-            }
-            // On the scroll view alone, so Done keeps its own identifier.
-            .accessibilityIdentifier("cloud-comparison")
-            .foregroundStyle(Color.paint(Broadsheet.ink))
-            .background(Color.paint(Broadsheet.paper))
-            .navigationTitle(SyncServiceSection.title)
-            #if os(iOS)
-            .navigationBarTitleDisplayMode(.inline)
-            #endif
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { dismiss() }
-                        .buttonStyle(BarButtonStyle(confirms: true))
-                        .accessibilityIdentifier("compare-done")
-                }
-                .sharedBackgroundVisibility(.hidden)
-            }
-        }
-        .tint(Color.paint(Broadsheet.ink))
-        .presentationDetents([.medium, .large])
-        #if os(macOS)
-        .frame(minWidth: 560, minHeight: 360)
-        #endif
     }
 }

@@ -260,6 +260,7 @@ final class AppModel {
                  readsOpening: Bool = false, sampleFolder: SampleFolder? = nil) {
         self.sampleFolder = sampleFolder
         self.store = store
+        MediaImages.useFeedPictures(in: store)
         self.addSampleRows = addSampleRows
         self.storeError = storeError
         views = Views(store: store)
@@ -316,7 +317,8 @@ final class AppModel {
         do {
             // A perf run never falls back to the reader's own library: if its
             // store can't open, it fails like any library that can't.
-            let store = try InfluxStore(path: try storePath(file: AppSettings.perfStore ? "Influx-perf.sqlite" : "Influx.sqlite"))
+            let store = try InfluxStore(path: try storePath(file: AppSettings.perfStore ? "Influx-perf.sqlite" : "Influx.sqlite"),
+                                        previewsPremium: !AppSettings.perfStore && PremiumPreview.isOffered)
             if AppSettings.perfStore {
                 // Filled once; every later launch reads it back from disk.
                 Task {
@@ -341,7 +343,12 @@ final class AppModel {
     /// The sample timeline in an in-memory store; `ahead` rows of it after
     /// the All view's place.
     static func sample(count: Int = 2_000, ahead: Int = 0) -> AppModel {
-        let store = try! InfluxStore.inMemory()
+        #if DEBUG
+        let preview = SyncServiceStub.isRequested && UserDefaults.standard.bool(forKey: "InfluxPreviewStub")
+        #else
+        let preview = false
+        #endif
+        let store = try! InfluxStore.inMemory(previewsPremium: preview)
         var batch = 0
         let model = AppModel(store: store) {
             batch += 1

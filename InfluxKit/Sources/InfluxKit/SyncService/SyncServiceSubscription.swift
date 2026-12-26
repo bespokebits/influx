@@ -144,11 +144,29 @@ public actor SyncServiceSubscription {
     public private(set) var last: SyncSubscription?
     /// When a served route last refused for want of a subscription; nil
     /// once the server serves again.
-    public private(set) var refusedAt: Date?
+    public private(set) var refusedAt: Date? {
+        didSet {
+            if (oldValue == nil) != (refusedAt == nil) { refusals.continuation.yield(refusedAt != nil) }
+        }
+    }
 
-    public init(client: SyncServiceClient, recheckAfter: TimeInterval = SyncServiceSubscription.recheckAfter,
+    /// The settings screen also hears a refusal on a feed or place request.
+    private nonisolated let refusals = AsyncStream<Bool>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    public nonisolated var refusalChanges: AsyncStream<Bool> { refusals.stream }
+    let requiresPurchase: Bool
+    private var checkedSession: SyncServiceSession?
+    private weak var purchases: SyncServicePurchases?
+
+    /// Recheck through the running purchase manager so Settings and the
+    /// change stream see a renewal and an offline check gets retried.
+    func recheckThrough(_ purchases: SyncServicePurchases) {
+        self.purchases = purchases
+    }
+
+    public init(client: SyncServiceClient, requiresPurchase: Bool = false, recheckAfter: TimeInterval = SyncServiceSubscription.recheckAfter,
                 now: @escaping @Sendable () -> Date = { Date() }) {
         self.client = client
+        self.requiresPurchase = requiresPurchase
         self.recheckAfter = recheckAfter
         self.now = now
     }
@@ -159,7 +177,24 @@ public actor SyncServiceSubscription {
 
     /// Whether this device should ask the server for the reader's feeds:
     /// false for `recheckAfter` after a refusal.
-    public func allowsServedFeeds() -> Bool {
+    public func allowsServedFeeds() async -> Bool {
+        guard requiresPurchase else { return canRetry }
+        guard let session = await client.sessions.session(), checkedSession == session, canRetry else { return false }
+        if refusedAt != nil {
+            // Claim this interval before suspending. A simultaneous place
+            // or feed pass must not start another check or use stale access.
+            refusedAt = now()
+            if let purchases {
+                await purchases.refresh()
+            } else {
+                _ = try? await refresh()
+            }
+            guard await client.sessions.session() == session else { return false }
+        }
+        return checkedSession == session && last?.active == true && refusedAt == nil
+    }
+
+    private var canRetry: Bool {
         guard let refusedAt else { return true }
         let elapsed = now().timeIntervalSince(refusedAt)
         return elapsed >= recheckAfter || elapsed < 0
@@ -167,21 +202,23 @@ public actor SyncServiceSubscription {
 
     /// A served route answered `subscription_required`.
     func noteRefused() {
-        if refusedAt == nil || allowsServedFeeds() { refusedAt = now() }
+        if refusedAt == nil || canRetry { refusedAt = now() }
         if let last, last.serves { self.last = SyncSubscription(accountToken: last.accountToken, required: last.required, active: false, expiresAt: last.expiresAt) }
     }
 
     /// A served route answered.
     func noteServed() {
+        // A request started before a refusal cannot restore a purchase.
+        guard !requiresPurchase || last?.active == true else { return }
         refusedAt = nil
     }
 
     /// Takes in what the server answered about the subscription.
     func note(_ subscription: SyncSubscription) {
         last = subscription
-        if subscription.serves {
+        if requiresPurchase ? subscription.active : subscription.serves {
             refusedAt = nil
-        } else if refusedAt == nil, subscription.required {
+        } else if requiresPurchase || refusedAt == nil {
             refusedAt = now()
         }
     }
@@ -189,7 +226,10 @@ public actor SyncServiceSubscription {
     /// Reads the subscription from the server (`GET /v1/subscription`).
     @discardableResult
     public func refresh() async throws(SyncServiceError) -> SyncSubscription {
+        let session = await client.sessions.session()
         let subscription = try await client.subscription()
+        guard session == (await client.sessions.session()) else { throw .signedOut }
+        checkedSession = session
         note(subscription)
         return subscription
     }
@@ -198,7 +238,10 @@ public actor SyncServiceSubscription {
     /// `SyncServiceClient.submitPurchase`.
     @discardableResult
     public func submitPurchase(signedTransaction: String) async throws(SyncServiceError) -> SyncSubscription {
+        let session = await client.sessions.session()
         let subscription = try await client.submitPurchase(signedTransaction: signedTransaction)
+        guard session == (await client.sessions.session()) else { throw .signedOut }
+        checkedSession = session
         note(subscription)
         return subscription
     }

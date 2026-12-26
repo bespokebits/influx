@@ -80,6 +80,7 @@ final class SammyInbox {
         let monitor = NWPathMonitor()
         monitor.pathUpdateHandler = { [weak self] path in
             let satisfied = path.status == .satisfied
+            PreviewPlaceTiming.shared?.network(satisfied)
             Task { @MainActor in self?.network(isSatisfied: satisfied) }
         }
         monitor.start(queue: DispatchQueue(label: "dev.bespokebits.influx.sammy-inbox.path", qos: .utility))

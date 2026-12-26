@@ -70,12 +70,15 @@ final class Views {
     /// The sources' names, for a source's own timeline, from Feeds.
     var sourceTitles: [String: String] = [:]
 
+    /// A single RSS subscription stands in for the service in the sidebar.
+    var singleFeedTitle: String?
+
     /// The name shown for a view.
     func name(of viewID: String) -> String {
         switch SavedView.Scope(viewID: viewID) {
         case .all: "All"
         case .bookmarks: "Bookmarks"
-        case let .service(service): service.name
+        case let .service(service): service == .rss ? singleFeedTitle ?? service.name : service.name
         case let .source(sourceID): sourceTitles[sourceID] ?? "Source"
         case let .saved(id): saved.first { $0.id == id }?.name ?? "All"
         }

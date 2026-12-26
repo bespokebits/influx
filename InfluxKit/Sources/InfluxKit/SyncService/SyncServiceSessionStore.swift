@@ -125,7 +125,7 @@ public actor SyncServiceSessionStore: SyncServiceSessionProvider {
         defer { attempting = false }
         let version = revision
         do {
-            guard try await store.isSyncServiceFeedsOn(), !Task.isCancelled else { return false }
+            guard try await store.premiumEnabled(), !Task.isCancelled else { return false }
             let current = await session()
             guard cached != nil else { return true } // A locked keychain is not a new device.
             guard !optedOut, version == revision, !Task.isCancelled else { return false }
@@ -134,7 +134,7 @@ public actor SyncServiceSessionStore: SyncServiceSessionProvider {
                       local.token == current.token, local.joined != true, local.published == nil else { return false }
                 let invitation = try await client.invitation(for: current)
                 guard await authorized(invitation.user) else { return true }
-                guard try await store.isSyncServiceFeedsOn(), !Task.isCancelled, version == revision else { return false }
+                guard try await store.premiumEnabled(), !Task.isCancelled, version == revision else { return false }
                 // One item per issuer. Two devices upgrading together must
                 // never overwrite or revoke each other's invitations.
                 let name = prefix + SyncServiceNonce.hash(invitation.grant)
@@ -158,7 +158,7 @@ public actor SyncServiceSessionStore: SyncServiceSessionProvider {
                     continue
                 }
                 do {
-                    guard try await store.isSyncServiceFeedsOn(), !Task.isCancelled, version == revision else {
+                    guard try await store.premiumEnabled(), !Task.isCancelled, version == revision else {
                         await client.discard(answer)
                         return false
                     }

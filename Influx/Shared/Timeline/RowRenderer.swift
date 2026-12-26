@@ -248,7 +248,7 @@ enum RowRenderer {
                        scale: scale, context: context)
             }
         } else {
-            avatar(row.authorAvatar, in: geometry.avatar, monogram: RowText.monogram(row))
+            avatar(row.feedPicture ?? row.authorAvatar, in: geometry.avatar, monogram: RowText.monogram(row))
         }
         if let frame = geometry.boosterAvatar {
             avatar(row.boosterAvatar, in: frame, monogram: nil)

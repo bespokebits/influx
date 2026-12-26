@@ -1,5 +1,9 @@
 import InfluxKit
 import SwiftUI
+import UniformTypeIdentifiers
+#if os(iOS)
+import PhotosUI
+#endif
 
 /// One presenter per window or sheet, so closing a menu or scrolling a
 /// row away never drops the edit. Removal always asks about the named feed.
@@ -24,14 +28,20 @@ struct FeedButtons: View {
 struct FeedMenu: View {
     let source: Source
     let actions: FeedActions
+    var showPicture = false
 
     var body: some View {
         Menu {
             FeedButtons(source: source, actions: actions)
         } label: {
-            Image(systemName: "ellipsis")
-                .frame(minWidth: 36, minHeight: 36)
-                .contentShape(Rectangle())
+            HStack(spacing: 6) {
+                if showPicture, let picture = source.displayPicture {
+                    FeedMark(picture: picture, color: source.displayColor)
+                }
+                Image(systemName: "ellipsis")
+            }
+            .frame(minWidth: 36, minHeight: 36)
+            .contentShape(Rectangle())
         }
         .menuStyle(.button)
         .buttonStyle(.borderless)
@@ -67,10 +77,28 @@ struct FeedMark: View {
     let picture: String?
     let color: Int
     var size: CGFloat = 24
+    @State private var loaded: (key: String, image: CGImage)?
 
     var body: some View {
         let tint = Color.paint(Broadsheet.sourceColor(color))
-        if let picture, !picture.hasPrefix("asset:") {
+        if let picture, picture.hasPrefix("https:") || picture.hasPrefix("asset:") || picture.hasPrefix("seed:") {
+            ZStack {
+                if let loaded, loaded.key == picture {
+                    Image(decorative: loaded.image, scale: 1)
+                        .resizable().scaledToFill()
+                } else {
+                    SourceDot(color: tint)
+                }
+            }
+            .frame(width: size, height: size).clipShape(Circle())
+            .accessibilityHidden(true)
+            .task(id: picture) {
+                let request = MediaRequest(url: picture, pixels: 192, avatar: true)
+                if let image = await MediaImages.shared.load(request), !Task.isCancelled {
+                    loaded = (picture, image)
+                }
+            }
+        } else if let picture {
             Image(systemName: picture)
                 .resizable().scaledToFit()
                 .frame(width: size * 0.60, height: size * 0.60)
@@ -90,6 +118,12 @@ struct FeedEditor: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft: FeedChoices
     @State private var saving = false
+    @State private var importing = false
+    @State private var loading = false
+    @State private var photo: FeedPhoto?
+    #if os(iOS)
+    @State private var selection: PhotosPickerItem?
+    #endif
     @State private var failure: String?
 
     init(source: Source, feeds: Feeds) {
@@ -109,6 +143,7 @@ struct FeedEditor: View {
     private var original: Source { feeds.sources.first { $0.id == source.id } ?? source }
     private var color: Int { draft.color ?? original.colorIndex }
     private var canSave: Bool {
+        guard !loading else { return false }
         guard let title = draft.title else { return true }
         return !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && title.utf16.count <= TimelineRow.nameLimit
     }
@@ -130,7 +165,12 @@ struct FeedEditor: View {
                 VStack(alignment: .leading, spacing: 20) {
                     Text("Edit Feed").font(.largeTitle.bold()).accessibilityAddTraits(.isHeader)
                     HStack(spacing: 12) {
-                        FeedMark(picture: draft.picture, color: color, size: 48)
+                        if let photo {
+                            Image(decorative: photo.preview, scale: 1)
+                                .resizable().frame(width: 48, height: 48).clipShape(Circle())
+                        } else {
+                            FeedMark(picture: previewPicture, color: color, size: 48)
+                        }
                         VStack(alignment: .leading) {
                             Text(draft.title ?? original.title).font(.headline)
                             if let url = original.url { Text(SourceRow.site(of: url)).foregroundStyle(.secondary) }
@@ -140,7 +180,7 @@ struct FeedEditor: View {
                     TextField("Title", text: Binding(get: { draft.title ?? original.title }, set: { draft.title = $0 }))
                         .textFieldStyle(.plain)
                         .accessibilityIdentifier("feed-title")
-                    if !canSave {
+                    if !loading && !canSave {
                         Text("Enter a title of up to \(TimelineRow.nameLimit) characters.").font(.footnote)
                     }
                     heading("Color", enabled: draft.color != nil) { draft.color = nil }
@@ -160,16 +200,18 @@ struct FeedEditor: View {
                         }
                     }
                     if source.kind == .rss {
-                        heading("Picture or icon", enabled: draft.picture != nil) { draft.picture = nil }
+                        heading("Picture or icon", enabled: draft.picture != nil && !loading) { choose(nil) }
+                        picturePicker
                         Menu {
                             ForEach(Self.icons.indices, id: \.self) { index in
                                 let icon = Self.icons[index]
-                                Button(icon.1, systemImage: icon.0) { draft.picture = icon.0 }
+                                Button(icon.1, systemImage: icon.0) { choose(icon.0) }
                             }
                         } label: {
                             Label("Choose Icon", systemImage: "globe")
                         }
-                        .accessibilityValue(Self.icons.first { $0.0 == draft.picture }?.1 ?? "Original")
+                        .disabled(loading)
+                        .accessibilityValue(pictureDescription)
                     }
                     if let failure { Text(failure).foregroundStyle(.secondary) }
                 }
@@ -184,8 +226,94 @@ struct FeedEditor: View {
         .background(Color.paint(Broadsheet.paper))
         #if os(macOS)
         .frame(minWidth: 430, idealWidth: 480, minHeight: 500, idealHeight: 620)
+        .onDrop(of: [UTType.fileURL, UTType.image], isTargeted: nil, perform: drop)
         #endif
     }
+
+    private var previewPicture: String? {
+        if draft.picture == source.choices.picture { return original.displayPicture }
+        return draft.picture ?? original.originalIcon
+    }
+
+    private var pictureDescription: String {
+        if draft.picture?.hasPrefix("asset:") == true { return "Custom picture" }
+        return Self.icons.first { $0.0 == draft.picture }?.1 ?? "Original"
+    }
+
+    private var picturePicker: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            #if os(iOS)
+            PhotosPicker(selection: $selection, matching: .images) {
+                Label("Choose from Photos", systemImage: "photo")
+            }
+            .onChange(of: selection) { _, item in
+                guard let item else { return }
+                selection = nil
+                load {
+                    guard let data = try await item.loadTransferable(type: Data.self) else { throw FeedPhoto.Failure.invalid }
+                    return try FeedPhoto.prepare(data)
+                }
+            }
+            #endif
+            Button("Choose from Files", systemImage: "folder") { importing = true }
+                .fileImporter(isPresented: $importing, allowedContentTypes: [.image]) { result in
+                    guard case let .success(url) = result else { return }
+                    load { try FeedPhoto.read(url) }
+                }
+            #if os(macOS)
+            Text("You can also drag a picture here.").font(.footnote).foregroundStyle(.secondary)
+            #endif
+            if loading { ProgressView("Preparing picture") }
+        }
+        .disabled(loading)
+    }
+
+    private func choose(_ symbol: String?) {
+        photo = nil
+        failure = nil
+        draft.picture = symbol
+    }
+
+    private func load(_ operation: @escaping @Sendable () async throws -> FeedPhoto) {
+        guard !loading, !saving else { return }
+        loading = true
+        failure = nil
+        Task {
+            defer { loading = false }
+            do {
+                photo = try await Task.detached(priority: .userInitiated, operation: operation).value
+                draft.picture = "asset:" + UUID().uuidString
+            } catch {
+                failure = "Couldn’t read this picture. Try another image."
+            }
+        }
+    }
+
+    #if os(macOS)
+    private func drop(_ providers: [NSItemProvider]) -> Bool {
+        guard source.kind == .rss, !saving, !loading, let provider = providers.first else { return false }
+        let file = provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier)
+        let type = file ? UTType.fileURL.identifier : UTType.image.identifier
+        guard provider.hasItemConformingToTypeIdentifier(type) else { return false }
+        let stream = AsyncStream<Data?>.makeStream()
+        provider.loadDataRepresentation(forTypeIdentifier: type) { data, _ in
+            stream.continuation.yield(data)
+            stream.continuation.finish()
+        }
+        load {
+            for await data in stream.stream {
+                guard let data else { break }
+                if file {
+                    guard let url = URL(dataRepresentation: data, relativeTo: nil), url.isFileURL else { break }
+                    return try FeedPhoto.read(url)
+                }
+                return try FeedPhoto.prepare(data)
+            }
+            throw FeedPhoto.Failure.invalid
+        }
+        return true
+    }
+    #endif
 
     private func heading(_ label: String, enabled: Bool, reset: @escaping () -> Void) -> some View {
         VStack {
@@ -216,7 +344,7 @@ struct FeedEditor: View {
         Task {
             defer { saving = false }
             do {
-                try await feeds.edit(source, choices: choices)
+                try await feeds.edit(source, choices: choices, photo: photo?.bytes)
                 dismiss()
             } catch {
                 failure = "Couldn’t save this feed. Check that it’s still in your library."

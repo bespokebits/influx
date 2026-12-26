@@ -6,7 +6,7 @@ import Testing
 @testable import InfluxKit
 
 // Signing a device in to Influx Sync and out again, deleting the reader,
-// and the switch, against a stub server that keeps the contract
+// against a stub server that keeps the contract
 // (docs/sync-contract.md, "The reader session").
 
 /// Sign in with Apple in a test: it answers with a token that names the
@@ -114,7 +114,6 @@ private enum SignInRig {
         let apple: FakeAppleSignIn
         let credentials: InMemoryCredentialStore
         let sessions: SyncServiceSessionStore
-        let store: InfluxStore
         let signIn: SyncServiceSignIn
     }
 
@@ -123,10 +122,9 @@ private enum SignInRig {
         let server = FakeSessionServer()
         let sessions = SyncServiceSessionStore(server: FakeSessionServer.origin, credentials: credentials)
         let client = SyncServiceClient(server: FakeSessionServer.origin, sessions: sessions, http: server.http, now: { t0 })
-        let store = try InfluxStore.inMemory()
-        let signIn = SyncServiceSignIn(client: client, sessions: sessions, store: store, apple: apple,
+        let signIn = SyncServiceSignIn(client: client, sessions: sessions, apple: apple,
                                        makeNonce: { nonce ?? .random() })
-        return Parts(server: server, apple: apple, credentials: credentials, sessions: sessions, store: store, signIn: signIn)
+        return Parts(server: server, apple: apple, credentials: credentials, sessions: sessions, signIn: signIn)
     }
 }
 
@@ -273,7 +271,6 @@ private enum SignInRig {
     @Test func signingOutEndsTheSessionOnTheServerAndHere() async throws {
         let rig = try SignInRig.make()
         try await rig.signIn.signIn()
-        try await rig.store.setSyncServiceFeeds(on: true)
         #expect(await rig.signIn.signOut())
         let request = try #require(rig.server.requests.last)
         #expect(request.httpMethod == "DELETE")
@@ -282,8 +279,6 @@ private enum SignInRig {
         #expect(rig.server.live == 0)
         #expect(await rig.sessions.session() == nil)
         #expect(try rig.credentials.accounts().isEmpty)
-        // The switch belongs to every device, so it stays.
-        #expect(try await rig.store.isSyncServiceFeedsOn())
     }
 
     @Test func offlineStillForgetsTheSessionHere() async throws {
@@ -306,10 +301,9 @@ private enum SignInRig {
 // MARK: - Deleting the reader
 
 @Suite struct SyncServiceDeletingTheReader {
-    @Test func deletingSendsANewAppleResultAndTurnsTheSwitchOff() async throws {
+    @Test func deletingSendsANewAppleResultAndForgetsTheSession() async throws {
         let rig = try SignInRig.make()
         try await rig.signIn.signIn()
-        try await rig.signIn.setFeeds(on: true)
         try await rig.signIn.deleteReader()
         #expect(rig.apple.nonces.count == 2)
         let request = try #require(rig.server.requests.last)
@@ -322,18 +316,15 @@ private enum SignInRig {
         #expect(deletion.authorizationCode == "code-\(rig.apple.nonces[1].prefix(8))")
         #expect(rig.server.deleted == 1)
         #expect(await rig.sessions.session() == nil)
-        #expect(try await !rig.store.isSyncServiceFeedsOn())
     }
 
     @Test func closingTheAppleSheetDeletesNothing() async throws {
         let rig = try SignInRig.make(apple: FakeAppleSignIn([nil, .cancelled]))
         try await rig.signIn.signIn()
-        try await rig.signIn.setFeeds(on: true)
         await #expect(throws: SyncServiceSignInError.cancelled) { try await rig.signIn.deleteReader() }
         #expect(rig.server.requests.count == 1)
         #expect(rig.server.deleted == 0)
         #expect(await rig.sessions.session() != nil)
-        #expect(try await rig.store.isSyncServiceFeedsOn())
     }
 
     @Test func whenAppleFailsTheReaderCanDeleteWithoutIt() async throws {
@@ -351,43 +342,20 @@ private enum SignInRig {
 
     /// The server refused the new Apple result (another Apple Account):
     /// nothing was deleted, and the device stays signed in.
-    @Test func aRefusedResultKeepsTheSessionAndTheSwitch() async throws {
+    @Test func aRefusedResultKeepsTheSession() async throws {
         let rig = try SignInRig.make()
         try await rig.signIn.signIn()
-        try await rig.signIn.setFeeds(on: true)
         rig.server.answer(.init(status: 401, text: #"{"error":"unauthorized"}"#))
         await #expect(throws: SyncServiceSignInError.server(.refused(status: 401, code: "unauthorized"))) {
             try await rig.signIn.deleteReader()
         }
         #expect(await rig.sessions.session() != nil)
-        #expect(try await rig.store.isSyncServiceFeedsOn())
     }
 
     @Test func deletingNeedsASession() async throws {
         let rig = try SignInRig.make()
         await #expect(throws: SyncServiceSignInError.server(.signedOut)) { try await rig.signIn.deleteReader() }
         #expect(rig.apple.nonces.isEmpty)
-    }
-}
-
-// MARK: - The switch
-
-@Suite struct SyncServiceSwitchNeedsASession {
-    @Test func theSwitchWontTurnOnWithoutASession() async throws {
-        let rig = try SignInRig.make()
-        await #expect(throws: SyncServiceError.signedOut) { try await rig.signIn.setFeeds(on: true) }
-        #expect(try await !rig.store.isSyncServiceFeedsOn())
-        try await rig.signIn.signIn()
-        try await rig.signIn.setFeeds(on: true)
-        #expect(try await rig.store.isSyncServiceFeedsOn())
-    }
-
-    @Test func theSwitchGoesOffWithoutASession() async throws {
-        let rig = try SignInRig.make()
-        // On from another device.
-        try await rig.store.setSyncServiceFeeds(on: true)
-        try await rig.signIn.setFeeds(on: false)
-        #expect(try await !rig.store.isSyncServiceFeedsOn())
     }
 }
 
@@ -405,7 +373,6 @@ private enum SignInRig {
     @Test func manualSignInWinsWhileAppleChecksTheInvitation() async throws {
         try install()
         let store = try InfluxStore.inMemory()
-        try await store.setSyncServiceFeeds(on: true)
         let sessions = SyncServiceSessionStore(server: server, credentials: local, invitations: shared)
         let http = FakeHTTPClient { _ in .init(status: 500) }
         let client = SyncServiceClient(server: server, sessions: sessions, http: http)
@@ -422,7 +389,6 @@ private enum SignInRig {
     @Test func onlyARefusedInvitationIsRemoved() async throws {
         try install()
         let store = try InfluxStore.inMemory()
-        try await store.setSyncServiceFeeds(on: true)
         let sessions = SyncServiceSessionStore(server: server, credentials: local, invitations: shared)
         let http = FakeHTTPClient { _ in throw ConnectorError.offline }
         let client = SyncServiceClient(server: server, sessions: sessions, http: http)
@@ -442,7 +408,6 @@ private enum SignInRig {
     @Test func anEarlyRetryDoesNotSpendAnotherSignInAttempt() async throws {
         try install()
         let store = try InfluxStore.inMemory()
-        try await store.setSyncServiceFeeds(on: true)
         let sessions = SyncServiceSessionStore(server: server, credentials: local, invitations: shared)
         let http = FakeHTTPClient { _ in .init(status: 429, headers: ["Retry-After": "90"]) }
         let client = SyncServiceClient(server: server, sessions: sessions, http: http)
@@ -463,7 +428,6 @@ private enum SignInRig {
         }
         try install()
         let store = try InfluxStore.inMemory()
-        try await store.setSyncServiceFeeds(on: true)
         let sessions = SyncServiceSessionStore(server: server, credentials: Unwritable(), invitations: shared)
         let http = FakeHTTPClient { request in
             if request.httpMethod == "DELETE" { return .init(status: 204) }
@@ -481,7 +445,6 @@ private enum SignInRig {
     @Test func invitationIsScopedToItsServer() async throws {
         try install()
         let store = try InfluxStore.inMemory()
-        try await store.setSyncServiceFeeds(on: true)
         let other = URL(string: "https://other.example.com")!
         let sessions = SyncServiceSessionStore(server: other, credentials: local, invitations: shared)
         let http = FakeHTTPClient { _ in .init(status: 500) }
@@ -493,7 +456,6 @@ private enum SignInRig {
     @Test func revokedDeviceStaysOutUntilManualSignIn() async throws {
         try install()
         let store = try InfluxStore.inMemory()
-        try await store.setSyncServiceFeeds(on: true)
         let sessions = SyncServiceSessionStore(server: server, credentials: local, invitations: shared)
         let prior = SyncServiceSession(token: "prior", readerID: "reader")
         try await sessions.keep(prior)
@@ -513,7 +475,6 @@ private enum SignInRig {
     @Test func oldSessionAndDifferentAccountNeverPublishAnInvitation() async throws {
         try local.save(["token": "legacy", "readerID": "reader"], for: SyncServiceSessionStore.account(for: server))
         let store = try InfluxStore.inMemory()
-        try await store.setSyncServiceFeeds(on: true)
         let sessions = SyncServiceSessionStore(server: server, credentials: local, invitations: shared)
         let body = try SyncServiceCoding.encoder().encode(invitation)
         let http = FakeHTTPClient { _ in .init(body: body) }

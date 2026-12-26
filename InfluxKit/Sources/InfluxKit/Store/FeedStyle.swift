@@ -86,6 +86,7 @@ struct FeedStyle: Codable, Sendable, Hashable {
     }
 
     func store(_ id: String, _ db: Database, queueAt now: Date?) throws {
+        try FeedPicture.discardSuperseded(in: id, by: self, db)
         let key = Self.prefix + id
         try SyncedSetting(key: key, value: JSONEncoder().encode(self)).upsert(db)
         if let now { try SyncLog.recordChange(db, .setting, key: key, at: now) }
@@ -106,7 +107,7 @@ struct FeedStyle: Codable, Sendable, Hashable {
     static func recordRemoval(_ id: String, _ db: Database, at now: Date, preservingNewerEdits: Bool) throws {
         let saved = try stored(id, db)
         let style = saved ?? FeedStyle()
-        var cutoff = Int64(now.timeIntervalSince1970 * 1000)
+        var cutoff = try FeedPicture.remove(in: id, at: now, preservingNewerEdits: preservingNewerEdits, db)
         // Only an explicit local removal supersedes all observed edits
         // when this device's clock is behind.
         if !preservingNewerEdits {
@@ -183,14 +184,22 @@ extension InfluxStore {
         }
     }
 
-    public enum FeedEditError: Error { case removed }
+    public enum FeedEditError: Error { case removed, invalidPicture }
 
-    public func editFeed(_ original: Source, choices: FeedChoices, at now: Date = Date()) async throws {
+    public func editFeed(_ original: Source, choices: FeedChoices, photo: Data? = nil, at now: Date = Date()) async throws {
         try await writer.write { db in
             guard var source = try Source.fetchOne(db, key: original.id) else { throw FeedEditError.removed }
             guard original.choices != choices else { return }
             var style = source.style ?? FeedStyle()
             style.change(from: original.choices, to: choices, at: now, device: try SyncLog.device(db) ?? "")
+            if original.choices.picture != choices.picture, let revision = choices.picture, revision.hasPrefix("asset:") {
+                guard source.kind == .rss, let photo, let edit = style.picture,
+                      FeedPicture.valid(revision, photo) else { throw FeedEditError.invalidPicture }
+                let picture = FeedPicture(revision: revision, sourceID: source.id, edit: edit, bytes: photo)
+                guard try picture.encoded().count <= FeedPicture.payloadLimit else { throw FeedEditError.invalidPicture }
+                try picture.insert(db)
+                try SyncLog.recordChange(db, .setting, key: revision, at: now)
+            }
             source.style = style
             try source.update(db)
             try style.store(source.id, db, queueAt: now)
@@ -199,8 +208,27 @@ extension InfluxStore {
     }
 
     public func observeSources() -> AsyncValueObservation<[Source]> {
-        ValueObservation.tracking { db in try Self.listedSources(db) }
+        ValueObservation.tracking { db in try Self.presentedSources(db) }
             .removeDuplicates().values(in: writer)
+    }
+
+    public func presentedSources() async throws -> [Source] {
+        try await writer.read { db in try Self.presentedSources(db) }
+    }
+
+    private static func presentedSources(_ db: Database) throws -> [Source] {
+        let available = try Row.fetchAll(db, sql: "SELECT sourceID, revision FROM feedPicture")
+        let icons = try Row.fetchAll(db, sql: "SELECT sourceID, url FROM feedIcon")
+        let originals = Dictionary(uniqueKeysWithValues: icons.map { ($0["sourceID"] as String, $0["url"] as String) })
+        let revisions = Dictionary(uniqueKeysWithValues: available.map { ($0["revision"] as String, $0["sourceID"] as String) })
+        return try listedSources(db).map { source in
+            var source = source
+            if source.kind == .rss {
+                source.originalIcon = originals[source.id]
+                source.hasPhoto = source.choices.picture.flatMap { revisions[$0] } == source.id
+            }
+            return source
+        }
     }
 
     static func listedSources(_ db: Database) throws -> [Source] {

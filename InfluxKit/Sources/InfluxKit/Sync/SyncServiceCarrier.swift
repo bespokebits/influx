@@ -264,7 +264,8 @@ enum SyncServiceWork {
     /// already holds is its own save coming back, or one it has merged, and
     /// changes nothing. A deletion forgets the record here: what it was
     /// about is deleted with its view, which iCloud carries.
-    static func merge(_ records: [FetchedSyncRecord], deletions: [String], _ db: Database, at now: Date) throws -> SyncMergeResult {
+    static func merge(_ records: [FetchedSyncRecord], deletions: [String], _ db: Database, at now: Date,
+                      timing: PreviewPlaceTiming? = nil) throws -> SyncMergeResult {
         var result = SyncMergeResult()
         var merged = 0
         // Apply markers before their supporting history, including on conflicts.
@@ -273,7 +274,7 @@ enum SyncServiceWork {
                 continue
             }
             merged += 1
-            try SyncMerge.merge(fetched, from: .influxSync, db, at: now, into: &result)
+            try SyncMerge.merge(fetched, from: .influxSync, db, at: now, into: &result, timing: timing)
         }
         for fetched in records where fetched.record.type == .timelinePosition {
             let old = try SyncServiceRecordState.fetchOne(db, key: fetched.record.name)
@@ -420,7 +421,7 @@ extension InfluxStore {
             try SyncServiceWork.didSave(saved, db, at: now)
             try SyncServiceWork.didDelete(deleted, db)
             try SyncServiceWork.forgetSystemFields(unknown, db)
-            return try SyncServiceWork.merge(conflicts, deletions: [], db, at: now)
+            return try SyncServiceWork.merge(conflicts, deletions: [], db, at: now, timing: self.timing)
         }
     }
 
@@ -429,7 +430,7 @@ extension InfluxStore {
     public func mergeSyncServiceRecords(_ records: [FetchedSyncRecord], deletions: [String], cursor: String?,
                                         at now: Date = Date()) async throws -> SyncMergeResult {
         try await writer.write { db in
-            let result = try SyncServiceWork.merge(records, deletions: deletions, db, at: now)
+            let result = try SyncServiceWork.merge(records, deletions: deletions, db, at: now, timing: self.timing)
             if let cursor {
                 try db.execute(sql: "UPDATE syncServiceCarrier SET cursor = ? WHERE id = 1", arguments: [cursor])
             }

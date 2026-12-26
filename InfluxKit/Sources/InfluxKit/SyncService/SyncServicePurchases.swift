@@ -349,6 +349,11 @@ public actor SyncServicePurchases {
     }
 
     private func publish() {
+        // A purchase handover and an unanswered subscription check share
+        // the retry timer. Keep it only while one of them still needs it.
+        if waiting == nil, status.server != .unreachable {
+            resetRetry()
+        }
         for watcher in watchers.values { watcher.yield(status) }
     }
 
@@ -368,6 +373,7 @@ public actor SyncServicePurchases {
                 await self.received(transaction)
             }
         }
+        if subscription.requiresPurchase { await subscription.recheckThrough(self) }
         await refresh()
     }
 
@@ -376,8 +382,7 @@ public actor SyncServicePurchases {
     public func stop() {
         listening?.cancel()
         listening = nil
-        retrying?.cancel()
-        retrying = nil
+        resetRetry()
     }
 
     // MARK: Reading
@@ -407,6 +412,16 @@ public actor SyncServicePurchases {
         } catch {
             status.server = .unreachable
             publish()
+            // A store build cannot use a served route to discover that
+            // access has returned. Retry verification even without a
+            // pending transaction, including while the app stays open.
+            if subscription.requiresPurchase, listening != nil {
+                switch error {
+                case .offline, .serverError, .badResponse: scheduleRetry(after: nil)
+                case .retryLater(let date): scheduleRetry(after: date)
+                default: break
+                }
+            }
             return
         }
         status.server = .answered(answer)
@@ -553,14 +568,19 @@ public actor SyncServicePurchases {
         await handOver(transaction)
     }
 
-    /// The app came on screen: a purchase waiting is handed over now.
+    /// The app came on screen. Give a waiting purchase priority over
+    /// retrying an unanswered subscription check.
     public func cameOnScreen() async {
-        guard waiting != nil else { return }
-        await handOverWaiting()
+        if waiting != nil {
+            await handOverWaiting()
+        } else if subscription.requiresPurchase, status.server == .unreachable {
+            await refresh()
+        }
     }
 
     private func hold(_ transaction: AppStoreTransaction) {
         if let waiting, !transaction.isNewer(than: waiting) { return }
+        if waiting == nil { resetRetry() }
         waiting = transaction
         status.handOverWaiting = true
         publish()
@@ -617,11 +637,15 @@ public actor SyncServicePurchases {
     private func answered(for transaction: AppStoreTransaction) {
         if let waiting, !waiting.isNewer(than: transaction) {
             self.waiting = nil
-            retries = 0
-            retrying?.cancel()
-            retrying = nil
+            resetRetry()
         }
         status.handOverWaiting = waiting != nil
+    }
+
+    private func resetRetry() {
+        retries = 0
+        retrying?.cancel()
+        retrying = nil
     }
 
     private func scheduleRetry(after date: Date?) {
@@ -640,8 +664,9 @@ public actor SyncServicePurchases {
     }
 
     private func retry() async {
+        guard !Task.isCancelled else { return }
         retrying = nil
-        await handOverWaiting()
+        await cameOnScreen()
     }
 }
 

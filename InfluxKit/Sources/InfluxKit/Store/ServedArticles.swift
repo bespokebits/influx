@@ -192,45 +192,31 @@ struct PushedFeeds: Codable, Sendable, Hashable {
 }
 
 extension InfluxStore {
-    // MARK: The switch
+    // MARK: Preview
 
-    /// The synced setting that holds whether the reader's feeds come from
-    /// Influx Sync: set ("on") when they do, unset when each device fetches
-    /// them itself, the default. A synced setting, so it turns every device
-    /// on or off together (ADR 0045).
-    public static let syncServiceFeedsSettingKey = "syncService.feeds"
+    static let previewPremiumKey = "preview.premium"
 
-    static let syncServiceFeedsOn = Data("on".utf8)
-
-    /// Whether the reader has put their feeds on Influx Sync.
-    public func isSyncServiceFeedsOn() async throws -> Bool {
-        try await setting(Self.syncServiceFeedsSettingKey) == Self.syncServiceFeedsOn
+    /// Old per-device choices have no shared clock. Start together at On,
+    /// without writing anything until the reader makes a shared choice.
+    /// Outside Preview there is no override of the subscription.
+    public func premiumEnabled() async throws -> Bool {
+        guard previewsPremium else { return true }
+        return try await setting(Self.previewPremiumKey) != Data("off".utf8)
     }
 
-    /// The same, delivered again after each change, from this device or
-    /// another, for the switch on screen.
-    public func observeSyncServiceFeedsOn() -> AsyncValueObservation<Bool> {
+    public func observePreviewPremium() -> AsyncValueObservation<Bool> {
         ValueObservation
-            .tracking { db in
-                try SyncedSetting.fetchOne(db, key: Self.syncServiceFeedsSettingKey)?.value == Self.syncServiceFeedsOn
+            .tracking { [previewsPremium] db in
+                guard previewsPremium else { return true }
+                return try SyncedSetting.fetchOne(db, key: Self.previewPremiumKey)?.value != Data("off".utf8)
             }
             .removeDuplicates()
             .values(in: writer)
     }
 
-    /// Puts the reader's feeds on Influx Sync, or takes them off, on every
-    /// device. Nothing stored moves either way: a device that reads from
-    /// the server files each article under the source a fetch of its own
-    /// gives it, with the same merge key.
-    ///
-    /// Turning it off also forgets the feeds a server handed back, so
-    /// turning it on again offers the server every feed. One the server
-    /// handed back less than a week before is named again and taken back;
-    /// later, the server has deleted it and tries it afresh: one it couldn't
-    /// reach before may be reachable now.
-    public func setSyncServiceFeeds(on: Bool, at now: Date = Date()) async throws {
-        try await setSetting(Self.syncServiceFeedsSettingKey, to: on ? Self.syncServiceFeedsOn : nil, at: now)
-        if !on { try await setSetting(Self.syncServiceHandedBackSettingKey, to: nil, at: now) }
+    public func setPreviewPremium(_ on: Bool, at now: Date = Date()) async throws {
+        guard previewsPremium else { return }
+        try await setSetting(Self.previewPremiumKey, to: Data((on ? "on" : "off").utf8), at: now)
     }
 
     // MARK: Feeds handed back
