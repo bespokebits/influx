@@ -216,7 +216,7 @@ struct FindResultRow: View {
               text.distance(from: text.startIndex, to: match.lowerBound) > 90
         else { return text }
         let start = text.index(match.lowerBound, offsetBy: -40)
-        let wordStart = text[start...].firstIndex(of: " ").map { text.index(after: $0) } ?? start
+        let wordStart = text[start..<match.lowerBound].firstIndex(of: " ").map { text.index(after: $0) } ?? start
         return "…" + text[wordStart...]
     }
 

@@ -20,6 +20,21 @@ private func state(_ source: Source, _ problem: SourceProblem?, since date: Date
     return state
 }
 
+@MainActor
+@Test func aSammyAccountWithoutFeedsCanBeNotifiedAgainAfterSigningIn() {
+    var inbox = Accounts.Account(id: "reader@example.com", service: .sammy, name: "Inbox", sources: [], isSignedIn: true)
+    inbox.isRefused = true
+    let first = SignInNotices.stillNotified([inbox.id], accounts: [inbox], states: [:])
+    #expect(first.contains(inbox.id))
+    inbox.isRefused = false
+    let recovered = SignInNotices.stillNotified(first, accounts: [inbox], states: [:])
+    #expect(!recovered.contains(inbox.id))
+    // An account with feeds may still be waiting for the initial state read.
+    let other = account(sources: [following])
+    #expect(SignInNotices.stillNotified([other.id], accounts: [other], states: [:]).contains(other.id))
+    #expect(SignInNotices.stillNotified([other.id], accounts: [other], states: [following.id: state(following, nil)]).isEmpty)
+}
+
 @Test func anAccountNeedsSigningInWhenASourceIsSignedOutOrItHasNoSignInHere() {
     let fine = [following.id: state(following, nil), feed.id: state(feed, .offline)]
     #expect(!account(sources: [following, feed]).needsSignIn(fine))

@@ -1008,6 +1008,15 @@ func aPassiveMoveBeforeTheSaveKeepsTheLastReaderPosition(find: Bool) async throw
     bookmarks.stop()
 }
 
+@MainActor
+@Test func aMatchDeepInALinkStaysInTheExcerpt() {
+    let text = "See https://example.com/" + String(repeating: "section/", count: 16) + "cafe/details for more"
+    let excerpt = FindResultRow.excerpt(of: [text], words: ["cafe"])
+    #expect(excerpt.hasPrefix("…"))
+    #expect(excerpt.hasSuffix("/cafe/details for more"))
+    #expect(excerpt.count < 70)
+}
+
 /// A result's text starts near the match when it's far in, and the
 /// matching words are bold, ignoring case and accents.
 @MainActor

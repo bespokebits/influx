@@ -165,6 +165,16 @@ enum SignInNotices {
     private static let notifiedKey = "InfluxSignInNotified"
     private static var lastCount: Int?
 
+    /// Wait for fetch states at launch before forgetting a refusal.
+    /// A Sammy account without feeds has no fetch states to wait for.
+    static func stillNotified(_ previous: Set<String>, accounts: [Accounts.Account], states: [String: SourceFetchState]) -> Set<String> {
+        var notified = previous
+        for account in accounts where !account.needsSignIn(states) && (!states.isEmpty || account.sources.isEmpty) {
+            notified.remove(account.id)
+        }
+        return notified
+    }
+
     /// Call whenever the accounts or their states change.
     static func update(accounts: [Accounts.Account], states: [String: SourceFetchState]) {
         let needing = accounts.filter { $0.needsSignIn(states) }
@@ -173,15 +183,8 @@ enum SignInNotices {
         #endif
         // Sample runs (previews, UI tests) never ask for notifications.
         guard !AppSettings.seedTimeline, !AppSettings.perfStore else { return }
-        var notified = Set(UserDefaults.standard.stringArray(forKey: notifiedKey) ?? [])
-        // An account notified about is forgotten only once it is seen
-        // signed in, with the states read, so a launch that reads the
-        // accounts before their states doesn't notify again.
-        if !states.isEmpty {
-            for account in accounts where !account.needsSignIn(states) {
-                notified.remove(account.id)
-            }
-        }
+        let previous = Set(UserDefaults.standard.stringArray(forKey: notifiedKey) ?? [])
+        var notified = stillNotified(previous, accounts: accounts, states: states)
         let fresh = needing.filter { !notified.contains($0.id) }
         notified.formUnion(fresh.map(\.id))
         UserDefaults.standard.set(Array(notified).sorted(), forKey: notifiedKey)
