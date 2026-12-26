@@ -30,11 +30,6 @@ Influx is in early development.
   reading history. Your social posts stay on your devices.
 - **Saved views and filters.** Build views over any mix of sources, and hide
   posts by keyword or regular expression, everywhere or in one view.
-  In **Views & Filters → Transfer Views & Filters**, load the current settings
-  and copy the document. Paste it on the other device, review the changes
-  and choose **Import**. The import adds copies and skips missing sources.
-  It never subscribes to a feed. The document contains view names, filter
-  patterns and hashes of source identifiers. Treat it as private.
 - **Shortcuts.** Choose **Get Unread Count** and a saved view. After local
   authentication, the action counts cached rows after that view’s last-read
   marker, with filters and duplicate merging applied. A new view without a

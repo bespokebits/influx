@@ -4,9 +4,7 @@ import InfluxKit
 
 /// Settings (influx-dev#518): the reader's accounts, their feeds (add one
 /// by address, import an OPML file, see which are having trouble),
-/// everything about syncing in one section (`SyncSection`), and moving views
-/// and filters between devices. Problems show as a quiet line under the
-/// source, never an alert.
+/// and sync settings. Problems show as a quiet line under the source.
 struct SettingsScreen: View {
     /// What the menus can ask of the screen: only to show, or to start
     /// something too.
@@ -24,8 +22,6 @@ struct SettingsScreen: View {
     /// Influx Sync, in a build that names its server; nil otherwise, when
     /// the sync section says only that iCloud carries it.
     var syncService: SyncService? = nil
-    /// The views, for moving them and their filters between devices.
-    var views: Views? = nil
     @Environment(\.dismiss) private var dismiss
     @State private var isAdding = false
     @State private var isAddingMastodon = false
@@ -105,26 +101,6 @@ struct SettingsScreen: View {
                     }
                     .flatSection()
                     SyncSection(service: syncService)
-                    if let views {
-                        Section {
-                            SectionLabel(title: "Views")
-                                .labelRow()
-                            NavigationLink {
-                                ViewSettingsScreen(store: views.store)
-                                    .flatBackButton()
-                            } label: {
-                                Label {
-                                    Text("Transfer Views & Filters")
-                                } icon: {
-                                    Image(systemName: "arrow.left.arrow.right")
-                                        .foregroundStyle(Color.paint(Broadsheet.ink))
-                                }
-                            }
-                            .accessibilityIdentifier("views-transfer")
-                            .listRowSeparator(.hidden)
-                        }
-                        .flatSection()
-                    }
                     Section {
                         // Which build this is, so the reader can tell an update arrived.
                         Text("Influx \(BuildInfo.versionLine)")

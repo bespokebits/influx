@@ -7,7 +7,7 @@ final class ViewsTests: XCTestCase {
     private func launch() -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-InfluxSeedTimeline", "YES", "-InfluxSelectedView", "all"]
-        app.launch()
+        app.launchWithSidebarOnPad()
         return app
     }
 
@@ -23,14 +23,21 @@ final class ViewsTests: XCTestCase {
         openNewView(in: app)
         let field = app.textFields["new-view-name"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
-        field.tap()
-        // Return ends editing, so the keyboard isn't over the sheet.
-        field.typeText(name + "\n")
-        // The switch sits at the row's trailing edge; tapping the row's
-        // middle lands on its label, which doesn't toggle it.
+        // Select the source before the keyboard can move or cover the row.
+        // SwiftUI can expose the switch inside a full-width labelled switch.
         let toggle = app.switches["source-\(source)"].firstMatch
         XCTAssertTrue(toggle.waitForExistence(timeout: 5))
-        toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        let control = toggle.switches.firstMatch
+        if control.exists {
+            control.tap()
+        } else {
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+                .withOffset(CGVector(dx: -22, dy: 0)).tap()
+        }
+        expectation(for: NSPredicate(format: "value == '1'"), evaluatedWith: toggle)
+        waitForExpectations(timeout: 5)
+        field.tap()
+        field.typeText(name)
         let confirm = app.buttons["new-view-confirm"]
         expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: confirm)
         waitForExpectations(timeout: 5)
@@ -38,12 +45,16 @@ final class ViewsTests: XCTestCase {
         XCTAssertTrue(confirm.waitForNonExistence(timeout: 5))
     }
 
-    /// The view menu's Add, then New View. Items in a menu are found by
-    /// their titles: a menu doesn't pass on their identifiers.
+    /// The sidebar has its own Add menu. The phone nests it in the view menu.
     @MainActor
     private func openNewView(in app: XCUIApplication) {
-        app.buttons["views-menu"].tap()
-        let add = app.buttons["Add"].firstMatch
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
+        if !pad {
+            let menu = app.buttons["views-menu"]
+            XCTAssertTrue(menu.waitForExistence(timeout: 15))
+            menu.tap()
+        }
+        let add = app.buttons[pad ? "add-menu" : "Add"].firstMatch
         XCTAssertTrue(add.waitForExistence(timeout: 5))
         add.tap()
         let new = app.buttons["New View"].firstMatch
@@ -115,16 +126,21 @@ final class ViewsTests: XCTestCase {
         let placeInAll = [topRow(timeline).label, timeline.staticTexts.element(boundBy: 1).label]
 
         addView(named: "Daring Fireball", source: "seed:daringfireball.net", in: app)
-        let switched = NSPredicate(format: "value CONTAINS 'Daring Fireball'")
-        expectation(for: switched, evaluatedWith: app.buttons["views-menu"])
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
+        let switched = NSPredicate(format: pad ? "label == 'Daring Fireball'" : "value CONTAINS 'Daring Fireball'")
+        expectation(for: switched, evaluatedWith: pad ? app.staticTexts["timeline-title"] : app.buttons["views-menu"])
         waitForExpectations(timeout: 5)
         XCTAssertTrue(timeline.waitForExistence(timeout: 5))
         XCTAssertTrue(topRow(timeline).waitForExistence(timeout: 5))
         XCTAssertFalse(placeInAll.contains(topRow(timeline).label), "the new view shows only its own source")
 
-        app.buttons["views-menu"].tap()
-        // The menu's own label can read "All" too; tap the item in it.
-        app.buttons.matching(NSPredicate(format: "label == 'All' AND identifier != 'views-menu'")).firstMatch.tap()
+        if pad {
+            app.buttons["view-all"].tap()
+        } else {
+            app.buttons["views-menu"].tap()
+            // The menu's own label can read "All" too; tap the item in it.
+            app.buttons.matching(NSPredicate(format: "label == 'All' AND identifier != 'views-menu'")).firstMatch.tap()
+        }
         XCTAssertTrue(timeline.waitForExistence(timeout: 5))
         let back = NSPredicate(format: "label IN %@", placeInAll)
         expectation(for: back, evaluatedWith: topRow(timeline))
@@ -136,7 +152,6 @@ final class ViewsTests: XCTestCase {
     @MainActor
     func testSelectAllSources() throws {
         let app = launch()
-        XCTAssertTrue(app.buttons["views-menu"].waitForExistence(timeout: 15))
         openNewView(in: app)
         let field = app.textFields["new-view-name"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
@@ -164,43 +179,20 @@ final class ViewsTests: XCTestCase {
         XCTAssertEqual(selectAll.label, "Select All")
     }
 
-    @MainActor
-    func testReviewAndImportSavedViewAsACopy() {
-        let app = launch()
-        XCTAssertTrue(app.buttons["views-menu"].waitForExistence(timeout: 15))
-        addView(named: "Morning", source: "seed:daringfireball.net", in: app)
-        // Transfer lives in Settings.
-        app.buttons["settings-button"].tap()
-        let transfer = app.buttons["views-transfer"]
-        for _ in 0..<8 where !(transfer.exists && transfer.isHittable) { app.swipeUp(velocity: .slow) }
-        XCTAssertTrue(transfer.waitForExistence(timeout: 5))
-        transfer.tap()
-        let load = app.buttons["transfer-export"]
-        XCTAssertTrue(load.waitForExistence(timeout: 5))
-        load.tap()
-        XCTAssertTrue(app.buttons["transfer-copy"].waitForExistence(timeout: 5))
-        app.buttons["transfer-review"].tap()
-        let apply = app.buttons["transfer-apply"]
-        XCTAssertTrue(apply.waitForExistence(timeout: 5))
-        apply.tap()
-        XCTAssertTrue(apply.waitForNonExistence(timeout: 5))
-        // The copy is in the view menu beside the original.
-        app.buttons["Done"].firstMatch.tap()
-        let menu = app.buttons["views-menu"]
-        XCTAssertTrue(menu.waitForExistence(timeout: 5))
-        menu.tap()
-        XCTAssertTrue(app.buttons["Morning (2)"].firstMatch.waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["Morning"].firstMatch.exists)
-    }
-
     /// An invalid regular expression can't be saved, and says why.
     @MainActor
     func testInvalidRegexSaysSo() throws {
         let app = launch()
-        XCTAssertTrue(app.buttons["views-menu"].waitForExistence(timeout: 15))
         // All is the view shown, and its editor holds its filters.
-        app.buttons["views-menu"].tap()
-        let edit = app.buttons["Edit All…"].firstMatch
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
+        if pad {
+            app.buttons["view-all"].press(forDuration: 1)
+        } else {
+            let menu = app.buttons["views-menu"]
+            XCTAssertTrue(menu.waitForExistence(timeout: 15))
+            menu.tap()
+        }
+        let edit = app.buttons[pad ? "Edit View…" : "Edit All…"].firstMatch
         XCTAssertTrue(edit.waitForExistence(timeout: 5))
         edit.tap()
         app.buttons["add-filter"].firstMatch.tap()

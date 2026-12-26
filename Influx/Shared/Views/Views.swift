@@ -19,7 +19,7 @@ final class Views {
         }
     }
 
-    @ObservationIgnored let store: InfluxStore
+    @ObservationIgnored private let store: InfluxStore
     @ObservationIgnored private var hasLoaded = false
     @ObservationIgnored private var watching: [Task<Void, Never>] = []
 

@@ -5,10 +5,11 @@
 import XCTest
 
 final class SyncServiceTests: XCTestCase {
+    @MainActor
     func openSettings(_ arguments: [String]) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-InfluxSeedTimeline", "YES"] + arguments
-        app.launch()
+        app.launchWithSidebarOnPad()
         let sources = app.buttons["settings-button"]
         XCTAssertTrue(sources.waitForExistence(timeout: 15))
         sources.tap()
@@ -47,6 +48,7 @@ final class SyncServiceTests: XCTestCase {
         reveal(version, in: app)
         XCTAssertTrue(version.waitForExistence(timeout: 5))
         XCTAssertTrue(version.label.hasPrefix("Influx "), version.label)
+        XCTAssertFalse(app.buttons["views-transfer"].exists)
     }
 
     @MainActor

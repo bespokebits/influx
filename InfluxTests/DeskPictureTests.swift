@@ -251,15 +251,14 @@ private func record(_ image: CGImage?, _ name: String) throws {
         try await until { app.views.saved.count == 1 && app.views.filters(for: view.id).count == 2 }
 
         try await draw("settings", SettingsScreen(feeds: app.feeds, accounts: app.accounts, requests: SourcesRequests(),
-                                                  syncService: service, views: app.views))
-        try await draw("settings-without-a-server", SettingsScreen(feeds: app.feeds, accounts: app.accounts, requests: SourcesRequests(),
-                                                                   views: app.views))
+                                                  syncService: service))
+        try await draw("settings-without-a-server", SettingsScreen(feeds: app.feeds, accounts: app.accounts, requests: SourcesRequests()))
         await service.signIn()
         try await draw("settings-signed-in", SettingsScreen(feeds: app.feeds, accounts: app.accounts, requests: SourcesRequests(),
-                                                            syncService: service, views: app.views))
+                                                            syncService: service))
         await service.subscribe()
         try await draw("settings-subscribed", SettingsScreen(feeds: app.feeds, accounts: app.accounts, requests: SourcesRequests(),
-                                                             syncService: service, views: app.views))
+                                                             syncService: service))
         try await draw("view-editor", ViewEditorSheet(views: app.views, feeds: app.feeds, viewID: view.id))
         try await draw("view-editor-all", ViewEditorSheet(views: app.views, feeds: app.feeds, viewID: SavedView.allID))
         try await draw("new-view", NewViewSheet(views: app.views, feeds: app.feeds))

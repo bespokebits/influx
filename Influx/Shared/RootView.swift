@@ -304,7 +304,7 @@ struct RootView: View {
             .onChange(of: jumps.rowsChanged) { find.rowsChanged() }
             .sheet(isPresented: $showsSettings) {
                 SettingsScreen(feeds: app.feeds, accounts: app.accounts, requests: app.sourcesRequests, inbox: app.sammyInbox,
-                               syncService: app.syncService, views: app.views)
+                               syncService: app.syncService)
             }
             .sheet(item: $library) { sheet in
                 switch sheet {

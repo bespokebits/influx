@@ -3,6 +3,22 @@
 // whose layout the other UI tests cover.
 import XCTest
 
+extension XCUIApplication {
+    /// Leave the sidebar beside the timeline so switching views doesn't
+    /// change the column width between saving a place and checking it.
+    @MainActor
+    func launchWithSidebarOnPad() {
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
+        if pad { XCUIDevice.shared.orientation = .landscapeLeft }
+        launch()
+        guard pad else { return }
+        let show = buttons["show-sidebar"]
+        XCTAssertTrue(show.waitForExistence(timeout: 15))
+        show.tap()
+        XCTAssertTrue(buttons["view-all"].waitForExistence(timeout: 5))
+    }
+}
+
 final class DeskTests: XCTestCase {
     @MainActor
     private func launch() throws -> XCUIApplication {

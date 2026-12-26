@@ -28,7 +28,6 @@ let package = Package(
         .target(
             name: "InfluxKit",
             dependencies: [
-                .product(name: "SettingsDocument", package: "SharedContracts"),
                 .product(name: "OAuthPKCE", package: "SharedContracts"),
                 .product(name: "ServerSentEvents", package: "SharedContracts"),
                 "InfluxAddressPolicy",
