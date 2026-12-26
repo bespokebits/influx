@@ -130,11 +130,19 @@ enum TimelineHistory {
         }
     }
 
+    /// Several missing rows may share a date. Keep the same tie-break
+    /// as the timeline and LastReadMarker.isAhead(of:).
+    private static func furthestPending(in view: String, _ db: Database) throws -> LastReadMarker? {
+        guard let marker = try PendingLastReadMarker.filter(Column("viewID") == view)
+            .order(Column("sortDate").desc, Column("mergeKey").desc).fetchOne(db),
+              let date = marker.sortDate else { return nil }
+        return LastReadMarker(viewID: view, sortDate: date, mergeKey: marker.mergeKey, updatedAt: marker.updatedAt)
+    }
+
     // History can be on an earlier page than its marker. Only look
     // through the bounded batches when the new anchor itself is absent.
     static func restorePending(view: String, _ db: Database) throws {
-        guard let marker = try PendingLastReadMarker.filter(Column("viewID") == view)
-            .order(Column("sortDate").desc).fetchOne(db), let anchor = marker.sortDate else { return }
+        guard let marker = try furthestPending(in: view, db) else { return }
         let best = try Row.fetchOne(db, sql: """
             SELECT p.mergeKey, p.sortDate
             FROM syncServiceHistory h, json_each(CAST(h.payload AS TEXT)) e
@@ -142,7 +150,7 @@ enum TimelineHistory {
             WHERE (p.sortDate, p.mergeKey) <= (?, ?)
               AND EXISTS (SELECT 1 FROM json_each(e.value, '$.passed') WHERE value = ?)
             ORDER BY p.sortDate DESC, p.mergeKey DESC LIMIT 1
-            """, arguments: [anchor, marker.mergeKey, view])
+            """, arguments: [marker.sortDate, marker.mergeKey, view])
         if let best {
             try restore(LastReadMarker(viewID: view, sortDate: best["sortDate"], mergeKey: best["mergeKey"],
                                        updatedAt: marker.updatedAt), db)
@@ -156,10 +164,9 @@ enum TimelineHistory {
               let rowKey = try InfluxStore.rowKey(for: entry.key, db),
               let date = try Date.fetchOne(db, sql: "SELECT sortDate FROM timelinePosition WHERE mergeKey = ?", arguments: [rowKey]) else { return }
         for view in entry.passed {
-            guard let marker = try PendingLastReadMarker.filter(Column("viewID") == view)
-                .order(Column("sortDate").desc).fetchOne(db),
-                  let anchor = marker.sortDate, (date, rowKey) <= (anchor, marker.mergeKey) else { continue }
-            try restore(LastReadMarker(viewID: view, sortDate: date, mergeKey: rowKey, updatedAt: marker.updatedAt), db)
+            guard let marker = try furthestPending(in: view, db) else { continue }
+            let passed = LastReadMarker(viewID: view, sortDate: date, mergeKey: rowKey, updatedAt: marker.updatedAt)
+            if !passed.isAhead(of: marker) { try restore(passed, db) }
         }
     }
 

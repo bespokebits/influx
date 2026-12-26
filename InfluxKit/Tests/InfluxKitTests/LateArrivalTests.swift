@@ -485,6 +485,47 @@ extension LateArrivals {
         }
     }
 
+    @Test(arguments: [false, true])
+    func twoMissingMarkersAtTheSameTimeUseTheFurtherOne(postArrivesLast: Bool) async throws {
+        let cloud = FakePlaceServer()
+        let mac = try await store()
+        let phone = try await store()
+        let send = SyncServicePlaces(store: mac, client: cloud.client(FakeSyncSessions()), keys: .test())
+        let receive = SyncServicePlaces(store: phone, client: cloud.client(FakeSyncSessions()), keys: .test())
+        try await send.sync()
+        let now = Date(timeIntervalSince1970: floor(Date().timeIntervalSince1970) - 60)
+        // The decomposed accent sorts before f in the timeline's byte
+        // order, but after f in Swift's string order.
+        let posts = ["alpha", "e\u{301}", "final"].map { item("social", $0, at: now, fetched: now) }
+        try await refresh(mac, "social", posts, at: now)
+        if !postArrivesLast { try await refresh(phone, "social", [posts[1]], at: now) }
+
+        // Both marker rows are missing on the phone. The Mac passes
+        // the middle post only on its way to the second marker.
+        try await read(mac, to: "alpha")
+        try await send.sync()
+        try await receive.sync()
+        #expect(try await phone.lastReadMarker(viewID: SavedView.allID) == nil)
+        #expect(try await mac.moveLastReadMarker(viewID: SavedView.allID, to: (now, posts[2].mergeKey),
+                                                passedPosts: [posts[1].mergeKey, posts[2].mergeKey]))
+        if postArrivesLast {
+            try await send.sync()
+            try await receive.sync()
+            try await refresh(phone, "social", [posts[1]], at: now + 30)
+        } else {
+            // The history comes on a page before the new marker.
+            let page = try await mac.syncServiceOutgoing().saving.map {
+                FetchedSyncRecord(record: $0.record, systemFields: Data("new".utf8))
+            }
+            for type in [SyncRecordType.timelinePosition, .lastReadMarker] {
+                _ = try await phone.mergeSyncServiceRecords(page.filter { $0.record.type == type }, deletions: [], cursor: nil)
+            }
+        }
+        #expect(try await phone.lastReadMarker(viewID: SavedView.allID)?.mergeKey == posts[1].mergeKey)
+        try await refresh(phone, "social", [posts[2]], at: now + 60)
+        #expect(try await phone.lastReadMarker(viewID: SavedView.allID)?.mergeKey == posts[2].mergeKey)
+    }
+
     @Test func passedPostsSupplyAPartialMarkerWithoutTheAnchor() async throws {
         let cloud = FakePlaceServer()
         let mac = try await timeline()
