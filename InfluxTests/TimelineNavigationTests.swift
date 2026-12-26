@@ -1494,6 +1494,57 @@ private func isNear(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 1 }
 }
 #endif
 
+/// Older builds may have left both a place and a marker in the source.
+@MainActor
+@Test func sourceVisitsIgnoreOldPlacesAndLeaveViewsAlone() async throws {
+    let store = try InfluxStore.inMemory()
+    try await SeedFeed.load(into: store, count: 600)
+    let source = try #require(SeedFeed.sources.first)
+    let view = SavedView(name: "Following", sourceIDs: [source.id], sortIndex: 0)
+    try await store.save(view: view)
+    let rows = try await store.rows(inView: view.id)
+    try #require(rows.count > 50)
+    let early = (rows[3].sortDate, rows[3].mergeKey)
+    for id in [SavedView.allID, view.id] {
+        try await store.moveReadingPlace(viewID: id, to: early)
+        try await store.moveLastReadMarker(viewID: id, to: early)
+    }
+    let counts = try await store.deskTally().views
+    for id in [SavedView.sourceViewID(source.id), SavedView.serviceViewID(.bluesky)] {
+        try await store.moveLastReadMarker(viewID: id, to: early)
+        try await store.moveReadingPlace(viewID: id, to: early)
+        for preload in [false, true] {
+            let opening = preload ? TimelineOpening.read(from: store, viewID: id) : nil
+            let timeline = TimelineController(store: store, viewID: id, opening: opening)
+            let surface = FakeSurface()
+            surface.timeline = timeline
+            timeline.surface = surface
+            timeline.start()
+            timeline.use(RowEnvironment(width: 390, scale: 2, dark: false, typography: Typography()))
+            let expected = try await store.rows(inView: id).count
+            try await waitFor { timeline.model.count == expected && timeline.markerKey != nil }
+            let model = timeline.model
+            try #require(model.count > 50)
+            #expect(isNear(surface.viewportTop, model.totalHeight - surface.viewportHeight))
+            surface.scroll(to: 0)
+            surface.scroll(to: model.offsets[15])
+            let top = surface.viewportTop
+            await timeline.saveForLeaving()
+            #expect(await TimelineController.placesPresented(in: store))
+            #expect(isNear(surface.viewportTop, top))
+            #expect(surface.unread == 0)
+            #expect(try await store.readingPlace(viewID: id)?.mergeKey == early.1)
+            timeline.stop()
+            await timeline.closing?.value
+        }
+    }
+    #expect(try await store.deskTally().views == counts)
+    for id in [SavedView.allID, view.id] {
+        #expect(try await store.readingPlace(viewID: id)?.mergeKey == early.1)
+        #expect(try await store.lastReadMarker(viewID: id)?.mergeKey == early.1)
+    }
+}
+
 /// Opens the sample timeline and waits until every row is in.
 @MainActor
 private func openTimeline(before: (InfluxStore) async throws -> Void = { _ in }) async throws -> (TimelineController, FakeSurface, InfluxStore) {

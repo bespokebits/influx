@@ -3,24 +3,16 @@
 // hairline between rows, in place of the system's grey grouped form.
 import SwiftUI
 
-/// A small-capitals section label, with a count when it has one.
+/// A small-capitals section label.
 struct SectionLabel: View {
     let title: String
-    var count: Int?
 
     var body: some View {
-        HStack(spacing: 6) {
-            Text(title.uppercased())
-                .foregroundStyle(.secondary)
-            if let count {
-                Text("\(count)")
-                    .foregroundStyle(.tertiary)
-            }
-        }
-        .font(.caption.weight(.semibold))
-        .tracking(0.9)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
+        Text(title.uppercased())
+            .foregroundStyle(.secondary)
+            .font(.caption.weight(.semibold))
+            .tracking(0.9)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 

@@ -23,7 +23,7 @@ public struct SavedView: Codable, Sendable, Hashable, Identifiable, FetchableRec
     }
 
     /// The timeline of one service's sources, as the sidebar's service row
-    /// opens it. It keeps a place of its own, as a saved view does.
+    /// opens it.
     public static func serviceViewID(_ service: SourceService) -> String {
         servicePrefix + service.rawValue
     }
@@ -60,8 +60,7 @@ public struct SavedView: Codable, Sendable, Hashable, Identifiable, FetchableRec
         }
 
         /// Whether it is a slice of All: a service's or one source's
-        /// timeline. It hides what All's filters hide, and starts at All's
-        /// place.
+        /// timeline. It uses All's filters and opens at the newest row.
         public var isSliceOfAll: Bool {
             switch self {
             case .service, .source: true

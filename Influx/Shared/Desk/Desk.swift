@@ -127,7 +127,7 @@ final class Desk {
     }
     #endif
 
-    /// The sidebar's counts ahead of the reader's places.
+    /// The sidebar's view counts and source list.
     private(set) var tally = DeskTally.empty
 
     /// The pane's actions on posts and articles.

@@ -11,6 +11,7 @@ struct TimelineScreen: NSViewControllerRepresentable {
     /// The window's way to this timeline for the Item menu.
     let items: TimelineItems
     let windowTimeline: WindowTimeline
+    let sourceVisit: Int
     /// The window's Desk, where pages open.
     var desk: Desk?
     /// Whether the Desk's spine shows beside the timeline, and the row the
@@ -21,7 +22,7 @@ struct TimelineScreen: NSViewControllerRepresentable {
     var holdsRows = false
 
     func makeNSViewController(context: Context) -> TimelineContainer {
-        let timeline = windowTimeline.controller(for: viewID) {
+        let timeline = windowTimeline.controller(for: viewID, visit: sourceVisit) {
             TimelineViewController(app: app, viewID: viewID, jumps: jumps, items: items, desk: desk)
         }
         return TimelineContainer(timeline)
@@ -58,16 +59,16 @@ final class TimelineContainer: NSViewController {
 
 /// A split view can remount its detail when a window grows. The window
 /// owns one timeline through those remounts. Only a different saved view
-/// or closing the window ends the timeline and saves its position.
+/// or source visit, or closing the window, ends the timeline.
 @MainActor
 final class WindowTimeline {
-    private var current: (viewID: String, controller: TimelineViewController)?
+    private var current: (viewID: String, visit: Int, controller: TimelineViewController)?
 
-    func controller(for viewID: String, make: () -> TimelineViewController) -> TimelineViewController {
-        if let current, current.viewID == viewID { return current.controller }
+    func controller(for viewID: String, visit: Int, make: () -> TimelineViewController) -> TimelineViewController {
+        if let current, current.viewID == viewID, current.visit == visit { return current.controller }
         current?.controller.tearDown()
         let controller = make()
-        current = (viewID, controller)
+        current = (viewID, visit, controller)
         return controller
     }
 

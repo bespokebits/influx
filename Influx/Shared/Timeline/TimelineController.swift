@@ -24,7 +24,8 @@
 //   never moves back. Both sync, and each saved view has its own,
 //   so switching views opens each where its reader left it.
 // - The timeline opens on the reading place, or with no place yet on the
-//   first row after the marker.
+//   first row after the marker. Source visits open at the newest row,
+//   ignore shared places and keep their marker for jumps and late posts.
 // - The shared place moves when the reader moves on from it, on any
 //   device, or reads on past it (ADR 0028). When another device moves it,
 //   the timeline goes there, so open devices keep up with each other,
@@ -101,6 +102,7 @@ final class TimelineController {
     /// The saved view shown; its filters are applied by the store, so
     /// hidden rows never get here.
     let viewID: String
+    private let isSource: Bool
     /// The marker the timeline opened with, read before the first rows.
     private var openingMarker: LastReadMarker?
     /// The rules for the reading place: when it's saved, when a place from
@@ -158,7 +160,7 @@ final class TimelineController {
     /// The catch-up has committed. Observation and layout run separately,
     /// so a fixed delay cannot tell when the screen has caught up.
     static func placesPresented(in store: InfluxStore) async -> Bool {
-        for timeline in started.allObjects where timeline.store === store {
+        for timeline in started.allObjects where timeline.store === store && !timeline.isSource {
             do {
                 let stored = try await store.readingPlace(viewID: timeline.viewID)
                 guard timeline.isOpen, let stored else { continue }
@@ -323,6 +325,7 @@ final class TimelineController {
         self.opening = opening
         self.store = store
         self.viewID = viewID
+        isSource = SavedView.Scope(viewID: viewID).isSliceOfAll
         tracker = PlaceTracker(viewID: viewID)
         onScreen = store.timelineOnScreen(viewID: viewID)
         recentKey = RecentKey(store: ObjectIdentifier(store), viewID: viewID)
@@ -359,7 +362,7 @@ final class TimelineController {
                 if let pending {
                     let early = await pending.value
                     self?.begin(with: early)
-                } else {
+                } else if self?.isSource == false {
                     async let stored = try? store.lastReadMarker(viewID: viewID)
                     async let place = try? store.readingPlace(viewID: viewID)
                     let opening = await TimelineOpening(marker: Self.furthest(stored, Self.recentMarkers[recentKey]),
@@ -395,15 +398,19 @@ final class TimelineController {
                 // As above: the timeline keeps the marker it has.
             }
         }
-        let places = store.observeReadingPlace(viewID: viewID)
-        placeObservation = Task { [weak self] in
-            do {
-                for try await stored in places {
-                    guard let self else { return }
-                    if let stored { self.placeArrived(stored) }
+        // Older builds sync source places. Following one here would undo
+        // the opening scroll or move a reader returning to the app.
+        if !isSource {
+            let places = store.observeReadingPlace(viewID: viewID)
+            placeObservation = Task { [weak self] in
+                do {
+                    for try await stored in places {
+                        guard let self else { return }
+                        if let stored { self.placeArrived(stored) }
+                    }
+                } catch {
+                    // As above: the timeline stays where it is.
                 }
-            } catch {
-                // As above: the timeline stays where it is.
             }
         }
         if AppSettings.syncDrivePeriod > 0 {
@@ -416,10 +423,12 @@ final class TimelineController {
         LaunchClock.mark("marker")
         // A marker the store delivered first may be further along.
         let opened = Self.furthest(opening.marker, marker)
-        openingMarker = opened
         marker = opened
         savedMarkerKey = opened?.mergeKey
-        tracker.begin(with: opening.place, writing: Self.recentPlaces[recentKey])
+        if !isSource {
+            openingMarker = opened
+            tracker.begin(with: opening.place, writing: Self.recentPlaces[recentKey])
+        }
         guard !opening.rows.isEmpty else { return }
         LaunchClock.mark("rows")
         prepared = opening.prepared
@@ -815,9 +824,10 @@ final class TimelineController {
         updateScrollBack()
         let last = lastRowOnScreen()
         tellStore(rowToHoldBelow: rowToHoldBelow(lastOnScreen: last))
-        let count = last.map { model.count - ($0 + 1) } ?? 0
         // The pause after scrolling writes the settled place.
         if !readerIsMoving || AppSettings.syncDrivePeriod > 0 { probe() }
+        guard !isSource else { return }
+        let count = last.map { model.count - ($0 + 1) } ?? 0
         guard count != shownUnread else { return }
         let time = ContinuousClock.now
         guard now || count == 0 || unreadShownAt.duration(to: time) >= .milliseconds(200) else { return }
@@ -1360,6 +1370,7 @@ final class TimelineController {
         if let marker, stored.mergeKey != marker.mergeKey, !stored.isAhead(of: marker) { return }
         marker = stored
         savedMarkerKey = stored.mergeKey
+        guard !isSource else { return }
         guard didInitialScroll else {
             // Not open yet: open on it instead, if there's no place.
             openingMarker = stored
@@ -1381,7 +1392,7 @@ final class TimelineController {
     /// `reason` says what made it save, for the sync journal: a place that
     /// every device takes should be traceable to something the reader did.
     private func savePlace(because reason: String = "the scroll paused") {
-        guard didInitialScroll, let surface, model.count > 0 else { return }
+        guard !isSource, didInitialScroll, let surface, model.count > 0 else { return }
         let screen = Screen(timeline: self, surface: surface, readAt: tracker.moved ? lastReaderTop() : nil)
         switch tracker.save(from: screen, at: Date(), because: reason) {
         case .nothing:

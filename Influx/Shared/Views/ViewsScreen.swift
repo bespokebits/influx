@@ -143,7 +143,7 @@ private struct SourcePicker: View {
     var body: some View {
         Section {
             HStack {
-                SectionLabel(title: "Sources", count: sources.count)
+                SectionLabel(title: "Sources")
                 Spacer()
                 if !sources.isEmpty {
                     Button { setAll(allSelected ? [] : Set(sources.map(\.id))) } label: {

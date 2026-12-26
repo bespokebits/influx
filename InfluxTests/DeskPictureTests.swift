@@ -96,6 +96,59 @@ import AppKit
     }
 
     #if os(macOS)
+    @Test func sourceAndViewCounts() async throws {
+        let defaults = UserDefaults.standard
+        let previous = defaults.string(forKey: "InfluxSelectedView")
+        defer { defaults.set(previous, forKey: "InfluxSelectedView") }
+        for dark in Pictures.looks {
+            let app = AppModel.sample(count: 400)
+            try await waitForRows(app.store)
+            let rows = try await app.store.rows()
+            try #require(rows.count > 60)
+            let marker = rows[rows.count - 61]
+            try await app.store.moveLastReadMarker(viewID: SavedView.allID, to: (marker.sortDate, marker.mergeKey))
+            app.views.select(SavedView.allID)
+            let desk = Desk(app: app)
+            let host = Host(RootView(app: app, desk: desk, sidebar: .all),
+                            size: CGSize(width: 1220, height: 800), dark: dark)
+            defer { host.close() }
+            let look = dark ? "dark" : "light"
+            try await Task.sleep(for: .seconds(2))
+            let all = try #require(host.timeline)
+            func pill(in feed: TimelineScrollView) throws -> PillButton {
+                try #require(feed.superview?.subviews.compactMap { $0 as? PillButton }
+                    .first { $0.accessibilityIdentifier() == "unread-pill" })
+            }
+            #expect(desk.tally.views[SavedView.allID] == 60)
+            let viewPill = try pill(in: all)
+            #expect(!viewPill.isHidden)
+            try record(host.picture(), "mac-view-\(look)")
+
+            let source = SavedView.serviceViewID(.bluesky)
+            app.views.select(source)
+            try await Task.sleep(for: .seconds(2))
+            let feed = try #require(host.timeline)
+            #expect(feed !== all)
+            let layout = try #require((feed.documentView as? NSCollectionView)?.collectionViewLayout as? PrecomputedLayout)
+            let model = try #require(layout.model)
+            try #require(model.count > 20)
+            let newest = feed.contentView.bounds.minY
+            #expect(newest > 0)
+            try record(host.picture(), "mac-source-\(look)")
+            feed.contentView.scroll(to: .zero)
+            feed.reflectScrolledClipView(feed.contentView)
+            try await Task.sleep(for: .milliseconds(700))
+            #expect(feed.contentView.bounds.minY < newest)
+            let sourcePill = try pill(in: feed)
+            #expect(sourcePill.isHidden)
+            app.views.select(source)
+            try await Task.sleep(for: .seconds(1))
+            let reopened = try #require(host.timeline)
+            #expect(reopened !== feed)
+            #expect(abs(reopened.contentView.bounds.minY - newest) < 1)
+        }
+    }
+
     /// The timeline's edge under the toolbar, as the fade and as the line
     /// that stands in for it: with nothing scrolled, partway through a
     /// post's words, and partway through a picture.

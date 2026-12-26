@@ -81,10 +81,17 @@ struct TimelineOpening: Sendable {
                      expected: (RowEnvironment, CGFloat)? = nil) -> Pending {
         let pending = Pending(viewID: viewID)
         pending.task = Task.detached(priority: .userInitiated) { [result = pending.result] in
-            async let marker = try? store.lastReadMarker(viewID: viewID)
-            async let place = try? store.readingPlace(viewID: viewID)
-            async let rows = try? store.rows(inView: viewID)
-            var opening = await TimelineOpening(marker: marker, place: place, rows: rows ?? [])
+            var opening: TimelineOpening
+            if SavedView.Scope(viewID: viewID).isSliceOfAll {
+                // Prepare the same newest window the source will show.
+                let rows = try? await store.rows(inView: viewID)
+                opening = TimelineOpening(marker: nil, place: nil, rows: rows ?? [])
+            } else {
+                async let marker = try? store.lastReadMarker(viewID: viewID)
+                async let place = try? store.readingPlace(viewID: viewID)
+                async let rows = try? store.rows(inView: viewID)
+                opening = await TimelineOpening(marker: marker, place: place, rows: rows ?? [])
+            }
             LaunchClock.mark("read")
             if case let (environment, screenHeight)? = expected, !opening.rows.isEmpty {
                 opening.prepared = await prepare(opening, environment: environment, screenHeight: screenHeight)

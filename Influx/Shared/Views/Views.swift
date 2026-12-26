@@ -16,7 +16,6 @@ final class Views {
     var selectedID: String {
         didSet {
             UserDefaults.standard.set(selectedID, forKey: Self.selectionKey)
-            requested = selectedID
         }
     }
 
@@ -82,28 +81,14 @@ final class Views {
         }
     }
 
-    /// Shows `viewID` on the timeline. A service's or one source's
-    /// timeline opened for the first time starts at the All view's place,
-    /// before the timeline reads its own.
-    func select(_ viewID: String) {
-        requested = viewID
-        guard viewID != selectedID else { return }
-        guard SavedView.Scope(viewID: viewID).isSliceOfAll else {
-            selectedID = viewID
-            return
-        }
-        let store = store
-        Task {
-            try? await store.startSlice(viewID: viewID)
-            // A later choice, made while this one started, stands.
-            guard requested == viewID else { return }
-            selectedID = viewID
-        }
-    }
+    /// Only an explicit choice starts a visit. Dismissing a post or
+    /// returning from another app leaves the existing timeline in place.
+    private(set) var sourceVisit = 0
 
-    /// The view asked for last, so a slice that took a moment to start
-    /// doesn't replace a choice made after it.
-    @ObservationIgnored private var requested: String?
+    func select(_ viewID: String) {
+        if SavedView.Scope(viewID: viewID).isSliceOfAll { sourceVisit += 1 }
+        if selectedID != viewID { selectedID = viewID }
+    }
 
     /// Goes back to All when the source or service the timeline shows is
     /// gone: removed here or on another device.

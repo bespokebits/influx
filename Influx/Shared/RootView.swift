@@ -18,7 +18,7 @@ struct RootView: View {
     /// counts, kept across view switches.
     @State private var desk: Desk
     /// Showing the reader must never change the user's sidebar choice.
-    @State private var sidebar: NavigationSplitViewVisibility = .detailOnly
+    @State private var sidebar: NavigationSplitViewVisibility
     #if os(iOS)
     @FocusState private var findFocused: Bool
     #endif
@@ -34,8 +34,10 @@ struct RootView: View {
 
     /// `desk` is for tests that open a page in the pane; a window makes
     /// its own.
-    init(app: AppModel, desk: Desk? = nil, retry: @escaping () -> Void = {}) {
+    init(app: AppModel, desk: Desk? = nil, sidebar: NavigationSplitViewVisibility = .detailOnly,
+         retry: @escaping () -> Void = {}) {
         self.app = app
+        _sidebar = State(initialValue: sidebar)
         self.retry = retry
         let jumps = TimelineJumps()
         _jumps = State(initialValue: jumps)
@@ -144,16 +146,9 @@ struct RootView: View {
                 .sharedBackgroundVisibility(.hidden)
                 ToolbarItem(placement: .navigation) {
                     AtMost(width: nameWidth) {
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(app.views.selectedName)
-                                .font(.headline)
-                            if let aheadLine {
-                                Text(aheadLine)
-                                    .font(.subheadline)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        .lineLimit(1)
+                        Text(app.views.selectedName)
+                            .font(.headline)
+                            .lineLimit(1)
                     }
                     .padding(.horizontal, 6)
                     .accessibilityElement(children: .combine)
@@ -184,20 +179,13 @@ struct RootView: View {
     }
     #endif
 
-    /// "214 ahead", an empty line until the counts are read, so the name
-    /// above it doesn't move; nil for Bookmarks, which has no count.
-    private var aheadLine: String? {
-        guard app.views.selectedID != SavedView.bookmarksID else { return nil }
-        return desk.tally.ahead(in: app.views.selectedID).map { "\($0.formatted()) ahead" } ?? " "
-    }
-
     /// The timeline's column in the Desk: on iPad with its own header,
     /// since the window has no toolbar; on the Mac under the window's.
     @ViewBuilder
     private func deskTimeline(_ arrangement: DeskLayout.Arrangement, postWidth: Double?) -> some View {
         #if os(iOS)
         VStack(spacing: 0) {
-            DeskTimelineHeader(title: app.views.selectedName, subtitle: aheadLine,
+            DeskTimelineHeader(title: app.views.selectedName,
                                showsSidebarButton: sidebar == .detailOnly,
                                showSidebar: { sidebar = .all }, find: { find.begin() })
             timeline(arrangement, postWidth: postWidth)
@@ -208,9 +196,10 @@ struct RootView: View {
     }
 
     private func timeline(_ arrangement: DeskLayout.Arrangement, postWidth: Double? = nil) -> some View {
-        // Leaving a view saves its place; the next one opens at its own.
+        // Picking even the same source again starts a fresh visit.
         timelineScreen(arrangement, postWidth: postWidth)
             .id(app.views.selectedID)
+            .id(app.views.sourceVisit)
             .ignoresSafeArea(edges: .bottom)
             .accessibilityHidden(isFirstRun)
             // Nothing to read yet: what Influx is, and what to add.
@@ -385,6 +374,8 @@ struct RootView: View {
                 // load during launch.
                 await app.sync?.start()
             }
+            // Choosing the same source again starts a new timeline without changing its ID.
+            .onChange(of: app.views.sourceVisit) { find.cancel() }
             // Bookmarks made on another device or in another app show up
             // when the view opens, not at the next pass. A search was of
             // the view left behind, so it closes.
@@ -448,8 +439,8 @@ struct RootView: View {
                               postWidth: postWidth, holdsRows: desk.dividerMoves)
         #else
         return TimelineScreen(app: app, viewID: app.views.selectedID, jumps: jumps, items: items,
-                              windowTimeline: windowTimeline, desk: desk, showsSpine: spine, openRowKey: openRow,
-                              holdsRows: desk.dividerMoves)
+                              windowTimeline: windowTimeline, sourceVisit: app.views.sourceVisit,
+                              desk: desk, showsSpine: spine, openRowKey: openRow, holdsRows: desk.dividerMoves)
         #endif
     }
 

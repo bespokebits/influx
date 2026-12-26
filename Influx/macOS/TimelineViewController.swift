@@ -92,8 +92,7 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
             unreadPill.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -16),
         ])
 
-        // Left of the unread pill, which keeps its place at the centre: the
-        // button shows only above the newest rows, so the pill shows with it.
+        // Sources have only the scroll-back button. Centre it there.
         scrollBackButton.image = NSImage(systemSymbolName: ScrollBackButton.symbol, accessibilityDescription: nil)
         scrollBackButton.imagePosition = .imageLeading
         scrollBackButton.target = self
@@ -104,7 +103,9 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
         scrollBackButton.translatesAutoresizingMaskIntoConstraints = false
         container.addSubview(scrollBackButton)
         NSLayoutConstraint.activate([
-            scrollBackButton.trailingAnchor.constraint(equalTo: unreadPill.leadingAnchor, constant: -8),
+            SavedView.Scope(viewID: timeline.viewID).isSliceOfAll
+                ? scrollBackButton.centerXAnchor.constraint(equalTo: container.centerXAnchor)
+                : scrollBackButton.trailingAnchor.constraint(equalTo: unreadPill.leadingAnchor, constant: -8),
             scrollBackButton.centerYAnchor.constraint(equalTo: unreadPill.centerYAnchor),
         ])
 

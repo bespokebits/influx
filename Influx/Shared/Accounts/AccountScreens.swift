@@ -16,7 +16,7 @@ struct AccountRow: View {
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(Color.paint(Broadsheet.alarm))
             } else {
-                Text(account.sources.count == 1 ? "\(account.service.name) · 1 source" : "\(account.service.name) · \(account.sources.count) sources")
+                Text(account.service.name)
                     .font(.footnote)
                     .foregroundStyle(.tertiary)
             }

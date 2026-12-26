@@ -72,7 +72,7 @@ struct SettingsScreen: View {
                         // All sources help distinguish one failed feed from an offline device.
                         let states = feeds.states
                         let failing = Set(FailingSources.ids(in: Array(states.values)))
-                        feedsHeader(count: rssSources.count)
+                        feedsHeader
                             .labelRow()
                         if rssSources.isEmpty {
                             Text("No feeds yet. Add one, or import an OPML file from another reader.")
@@ -234,10 +234,9 @@ struct SettingsScreen: View {
         }
     }
 
-    /// "Feeds" and its count, with importing and adding beside it.
-    private func feedsHeader(count: Int) -> some View {
+    private var feedsHeader: some View {
         HStack(alignment: .center, spacing: 16) {
-            SectionLabel(title: "Feeds", count: count)
+            SectionLabel(title: "Feeds")
             Spacer()
             Button { isImporting = true } label: {
                 FlatAction(title: "Import OPML", symbol: nil)

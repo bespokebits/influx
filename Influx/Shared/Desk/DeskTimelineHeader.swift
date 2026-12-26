@@ -1,13 +1,11 @@
 // The timeline's header in the Desk on iPad (ADR 0059), where the window has
-// no toolbar: the view's name and how much is ahead, with Find, and the
+// no toolbar: the view's name, Find, and the
 // sidebar's button while the sidebar is hidden. The Mac shows the same in
 // its window's toolbar. Flat buttons, as in the sidebar (influx-dev#518).
 import SwiftUI
 
 struct DeskTimelineHeader: View {
     let title: String
-    /// How much is ahead; nil where there is no count.
-    let subtitle: String?
     let showsSidebarButton: Bool
     let showSidebar: () -> Void
     let find: () -> Void
@@ -21,20 +19,11 @@ struct DeskTimelineHeader: View {
                     .contentShape(Rectangle())
                     .accessibilityIdentifier("show-sidebar")
             }
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title)
-                    .font(.system(size: 19, weight: .semibold))
-                    .lineLimit(1)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("timeline-title")
-                if let subtitle {
-                    Text(subtitle)
-                        .font(.system(size: 13))
-                        .foregroundStyle(Color.paint(Broadsheet.ink2))
-                        .lineLimit(1)
-                        .accessibilityIdentifier("ahead-line")
-                }
-            }
+            Text(title)
+                .font(.system(size: 19, weight: .semibold))
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("timeline-title")
             Spacer(minLength: 8)
             Button(action: find) {
                 Label("Find", systemImage: "magnifyingglass")

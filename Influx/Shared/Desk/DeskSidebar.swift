@@ -1,6 +1,6 @@
 // The Desk's sidebar (ADR 0059, influx-dev#518). Views first: All,
-// Bookmarks and the saved views, each with its count ahead of its own
-// place; right-click, touch and hold, or the row's "…" edits one. Then one
+// Bookmarks and the saved views. All and saved views show unread counts.
+// Right-click, touch and hold, or the row's "…" edits one. Then one
 // row per service, which opens that service's timeline and unfolds to its
 // feeds. At the foot, a flat Add menu (a view, an account or an RSS feed),
 // Settings, and the sync line. Flat, neutral rows: the sources' dots are
@@ -98,7 +98,7 @@ struct DeskSidebar: View {
             }
         }
         .accessibilityLabel(name)
-        .accessibilityValue(count.map { "\($0) ahead" } ?? "")
+        .accessibilityValue(count.map { "\($0) unread" } ?? "")
         .accessibilityIdentifier(id == SavedView.bookmarksID ? "view-bookmarks" : id == SavedView.allID ? "view-all" : "view-\(name)")
     }
 
@@ -113,7 +113,6 @@ struct DeskSidebar: View {
             Text(service.name)
                 .lineLimit(1)
             Spacer(minLength: 8)
-            SidebarCount(count: tally.services[service] ?? 0)
             if feeds.count > 1 {
                 Button {
                     withAnimation(.easeOut(duration: 0.18)) {
@@ -135,7 +134,6 @@ struct DeskSidebar: View {
             EmptyView()
         }
         .accessibilityLabel(service.name)
-        .accessibilityValue("\(tally.services[service] ?? 0) ahead")
         .accessibilityIdentifier("sidebar-service-\(service.rawValue)")
         .accessibilityActions {
             if feeds.count > 1 {
@@ -152,12 +150,10 @@ struct DeskSidebar: View {
                     Text(feed.title)
                         .lineLimit(1)
                     Spacer(minLength: 8)
-                    SidebarCount(count: tally.sources[feed.id] ?? 0)
                 } menu: {
                     EmptyView()
                 }
                 .accessibilityLabel(feed.title)
-                .accessibilityValue("\(tally.sources[feed.id] ?? 0) ahead")
                 .accessibilityIdentifier("sidebar-feed-\(feed.title)")
             }
         }

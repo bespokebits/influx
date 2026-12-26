@@ -140,6 +140,61 @@ final class DeskTests: XCTestCase {
         app.buttons["Done"].firstMatch.tap()
     }
 
+    @MainActor
+    func testReselectingSourceClosesFindAndShowsNewest() throws {
+        let app = try launch()
+        app.buttons["show-sidebar"].tap()
+        let rss = app.buttons["sidebar-service-rss"].firstMatch
+        XCTAssertTrue(rss.waitForExistence(timeout: 5))
+        rss.tap()
+        expectation(for: NSPredicate(format: "label == 'RSS'"), evaluatedWith: app.staticTexts["timeline-title"])
+        waitForExpectations(timeout: 5)
+        let timeline = app.collectionViews["timeline"]
+        // Accessibility order can include rows outside the viewport. Read
+        // the bottom visible article and its frame from the same snapshot.
+        func bottomArticle() throws -> String? {
+            let screen = try timeline.snapshot()
+            var pending = screen.children
+            var bottom: (y: CGFloat, label: String)?
+            while let row = pending.popLast() {
+                pending.append(contentsOf: row.children)
+                guard row.elementType == .staticText, !row.label.isEmpty,
+                      screen.frame.contains(CGPoint(x: row.frame.midX, y: row.frame.midY)) else { continue }
+                if row.frame.midY > (bottom?.y ?? -.infinity) { bottom = (row.frame.midY, row.label) }
+            }
+            return bottom?.label
+        }
+        func waitForArticle(_ matches: (String) -> Bool) throws -> String {
+            let deadline = Date().addingTimeInterval(5)
+            repeat {
+                if let label = try bottomArticle(), matches(label) { return label }
+                Thread.sleep(forTimeInterval: 0.1)
+            } while Date() < deadline
+            return try XCTUnwrap(bottomArticle())
+        }
+        XCTAssertTrue(timeline.staticTexts.firstMatch.waitForExistence(timeout: 5))
+        let newest = try waitForArticle { _ in true }
+        timeline.swipeDown(velocity: .fast)
+        let back = app.buttons["scroll-back"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        XCTAssertNotEqual(try waitForArticle { $0 != newest }, newest)
+
+        app.buttons["find-button"].tap()
+        let field = app.textFields["find-field"]
+        XCTAssertTrue(field.waitForExistence(timeout: 5))
+        field.tap()
+        field.typeText("hairlines")
+        let result = app.buttons.matching(identifier: "find-result").firstMatch
+        XCTAssertTrue(result.waitForExistence(timeout: 5))
+        rss.tap()
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5))
+        XCTAssertFalse(result.exists)
+        XCTAssertTrue(back.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(timeline.staticTexts.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(try waitForArticle { $0 == newest }, newest)
+        XCTAssertTrue(timeline.isHittable)
+    }
+
     /// A service in the sidebar shows its own timeline, and one of its
     /// feeds shows only that feed; neither opens Settings.
     @MainActor
@@ -149,6 +204,11 @@ final class DeskTests: XCTestCase {
         let title = app.staticTexts["timeline-title"]
         let rss = app.buttons["sidebar-service-rss"].firstMatch
         XCTAssertTrue(rss.waitForExistence(timeout: 5))
+        let all = app.buttons["view-all"].firstMatch
+        expectation(for: NSPredicate(format: "value == '60 unread'"), evaluatedWith: all)
+        waitForExpectations(timeout: 5)
+        XCTAssertFalse(app.staticTexts["ahead-line"].exists)
+        XCTAssertFalse((rss.value as? String ?? "").contains(where: { $0.isNumber }))
         rss.tap()
         expectation(for: NSPredicate(format: "label == 'RSS'"), evaluatedWith: title)
         waitForExpectations(timeout: 5)
@@ -159,12 +219,26 @@ final class DeskTests: XCTestCase {
         rss.coordinate(withNormalizedOffset: CGVector(dx: 0.96, dy: 0.5)).tap()
         let feed = app.buttons["sidebar-feed-Daring Fireball"].firstMatch
         XCTAssertTrue(feed.waitForExistence(timeout: 5))
+        XCTAssertFalse((feed.value as? String ?? "").contains(where: { $0.isNumber }))
         feed.tap()
         expectation(for: NSPredicate(format: "label == 'Daring Fireball'"), evaluatedWith: title)
         waitForExpectations(timeout: 5)
         let timeline = app.collectionViews["timeline"]
         let other = timeline.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'The Verge'")).firstMatch
         XCTAssertFalse(other.exists, "only the feed's own rows show")
+        XCTAssertTrue(timeline.staticTexts.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["ahead-line"].exists)
         snap("ipad-desk-one-feed")
+        timeline.swipeDown(velocity: .fast)
+        XCTAssertTrue(app.buttons["scroll-back"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["unread-pill"].exists)
+
+        all.tap()
+        expectation(for: NSPredicate(format: "label == 'All'"), evaluatedWith: title)
+        waitForExpectations(timeout: 5)
+        XCTAssertTrue(app.buttons["unread-pill"].waitForExistence(timeout: 5))
+        XCTAssertEqual(all.value as? String, "60 unread")
+        XCTAssertFalse(app.staticTexts["ahead-line"].exists)
+        snap("ipad-desk-view")
     }
 }

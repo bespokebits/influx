@@ -794,8 +794,7 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
 
     // MARK: - Scroll-back button
 
-    /// Beside the unread pill: the button shows only above the newest
-    /// rows, so the pill shows with it.
+    /// Beside the unread pill in views, on its own in sources.
     private func setUpScrollBackButton() {
         var configuration = UIButton.Configuration.filled()
         configuration.cornerStyle = .capsule

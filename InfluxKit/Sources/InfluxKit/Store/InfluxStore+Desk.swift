@@ -31,26 +31,15 @@ public enum SourceService: String, CaseIterable, Sendable, Hashable, Identifiabl
     }
 }
 
-/// The counts the Desk's sidebar shows (ADR 0059): how many rows are ahead
-/// of the reader's place in each view, each service and each source.
+/// The sidebar lists services and feeds, but only counts unread rows in
+/// All and saved views, each from its own last-read marker.
 public struct DeskTally: Sendable, Hashable {
-    /// Rows ahead of each view's own place: All and every saved view, by
-    /// view ID. Bookmarks has no place, so no count.
     public var views: [String: Int]
-    /// Rows ahead from each service the reader has a source on: from the
-    /// service's own timeline's place once the reader has opened it, and
-    /// until then from the All view's place. A service with no sources
-    /// isn't listed.
-    public var services: [SourceService: Int]
     /// The colour of each listed service's dot: its first source's.
     public var serviceColors: [SourceService: Int]
     /// Each service's sources, in the sidebar's order, for its list of
     /// feeds.
     public var serviceSources: [SourceService: [Entry]]
-    /// Rows ahead from each source, by source ID, counted as `services`
-    /// is, from the source's own timeline's place or the All view's.
-    public var sources: [String: Int]
-
     /// One source as the sidebar lists it.
     public struct Entry: Sendable, Hashable, Identifiable {
         public var id: String
@@ -64,31 +53,18 @@ public struct DeskTally: Sendable, Hashable {
         }
     }
 
-    public static let empty = DeskTally(views: [:], services: [:], serviceColors: [:])
+    public static let empty = DeskTally(views: [:], serviceColors: [:])
 
-    public init(views: [String: Int], services: [SourceService: Int], serviceColors: [SourceService: Int],
-                serviceSources: [SourceService: [Entry]] = [:], sources: [String: Int] = [:]) {
+    public init(views: [String: Int], serviceColors: [SourceService: Int],
+                serviceSources: [SourceService: [Entry]] = [:]) {
         self.views = views
-        self.services = services
         self.serviceColors = serviceColors
         self.serviceSources = serviceSources
-        self.sources = sources
     }
 
     /// The services listed, in the sidebar's order.
     public var listedServices: [SourceService] {
-        SourceService.allCases.filter { services[$0] != nil }
-    }
-
-    /// The count ahead the sidebar shows beside `viewID`: a view, a
-    /// service's timeline or one source's. Nil for Bookmarks.
-    public func ahead(in viewID: String) -> Int? {
-        switch SavedView.Scope(viewID: viewID) {
-        case .bookmarks: nil
-        case let .service(service): services[service]
-        case let .source(sourceID): sources[sourceID]
-        case .all, .saved: views[viewID]
-        }
+        SourceService.allCases.filter { serviceSources[$0] != nil }
     }
 }
 
@@ -99,7 +75,7 @@ extension InfluxStore {
     }
 
     /// The Desk's counts, delivered again after every write that changes
-    /// them: a fetch, a filter, a view, or a reader's place moving.
+    /// them: a fetch, a filter, a view, or a last-read marker moving.
     public func observeDeskTally() -> AsyncValueObservation<DeskTally> {
         ValueObservation
             .tracking(region: TimelineRegion(), LastReadMarker.all()) { db in try Self.deskTally(db) }
@@ -131,15 +107,6 @@ extension InfluxStore {
 
         include(SavedView.allID, sources: sources.map(\.id), after: allMarker)
         for view in saved { include(view.id, sources: view.sourceIDs, after: markers[view.id]) }
-        for source in sources {
-            let id = SavedView.sourceViewID(source.id)
-            include(id, sources: [source.id], after: markers[id] ?? allMarker)
-        }
-        for (service, members) in Dictionary(grouping: sources, by: { SourceService($0.kind) }) {
-            let id = SavedView.serviceViewID(service)
-            include(id, sources: members.map(\.id), after: markers[id] ?? allMarker)
-        }
-
         // Walk the positions once. With filters, visit the copies of each
         // position in display order, taking the first in each view even
         // when its text hides it. Without filters no text or ranking is needed.
@@ -181,18 +148,8 @@ extension InfluxStore {
                 }
             }
         }
-        var views = [SavedView.allID: counts[SavedView.allID, default: 0]]
-        for view in saved { views[view.id] = counts[view.id] }
-
-        // Each service and each source, counted along its own timeline's
-        // rows: a post that several sources carry shows in each of their
-        // timelines, though All shows one copy. The count runs from the
-        // slice's own place once the reader has opened it, and from All's
-        // until then.
-        var services: [SourceService: Int] = [:]
         var colors: [SourceService: Int] = [:]
         var entries: [SourceService: [DeskTally.Entry]] = [:]
-        var perSource: [String: Int] = [:]
         for source in sources.sorted(by: { $0.id < $1.id }) {
             let service = SourceService(source.kind)
             if colors[service] == nil { colors[service] = source.colorIndex }
@@ -200,13 +157,7 @@ extension InfluxStore {
         for source in sources {
             let service = SourceService(source.kind)
             entries[service, default: []].append(DeskTally.Entry(id: source.id, title: source.title, colorIndex: source.colorIndex))
-            let viewID = SavedView.sourceViewID(source.id)
-            perSource[source.id] = counts[viewID]
         }
-        for service in entries.keys {
-            let viewID = SavedView.serviceViewID(service)
-            services[service] = counts[viewID]
-        }
-        return DeskTally(views: views, services: services, serviceColors: colors, serviceSources: entries, sources: perSource)
+        return DeskTally(views: counts, serviceColors: colors, serviceSources: entries)
     }
 }

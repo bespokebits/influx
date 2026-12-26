@@ -1430,29 +1430,6 @@ public final class InfluxStore: Sendable {
         return TimelineFilter(filters).apply(to: rows)
     }
 
-    /// Gets a service's or one source's timeline ready to open: one the
-    /// reader hasn't opened yet starts at the All view's marker and place,
-    /// so it opens where they are, and its count ahead is the one the
-    /// sidebar showed. Any other view, or one opened before, is left as it
-    /// is.
-    public func startSlice(viewID: String, at now: Date = Date()) async throws {
-        guard SavedView.Scope(viewID: viewID).isSliceOfAll else { return }
-        try await writer.write { db in
-            if try LastReadMarker.fetchOne(db, key: viewID) == nil,
-               let all = try LastReadMarker.fetchOne(db, key: SavedView.allID) {
-                try LastReadMarker(viewID: viewID, sortDate: all.sortDate, mergeKey: all.mergeKey, updatedAt: now).upsert(db)
-                try SyncLog.recordChange(db, .lastReadMarker, key: viewID, at: now)
-            }
-            if try ReadingPlace.fetchOne(db, key: viewID) == nil,
-               let all = try ReadingPlace.fetchOne(db, key: SavedView.allID) {
-                let place = ReadingPlace(viewID: viewID, mergeKey: all.mergeKey, sortDate: all.sortDate, updatedAt: now,
-                                         move: ReadingPlace.move(after: nil), device: try SyncLog.device(db))
-                try place.upsert(db)
-                try SyncLog.recordChange(db, .readingPlace, key: viewID, at: now)
-            }
-        }
-    }
-
     // MARK: Saved views and filters
 
     /// Rows a saved view has to catch up on, using its last-read marker.

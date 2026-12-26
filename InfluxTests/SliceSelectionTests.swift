@@ -43,23 +43,20 @@ import InfluxKit
         }
     }
 
-    @Test func aLaterChoiceWinsOverASliceStillStarting() async throws {
+    @Test func choosingTheSameSourceStartsANewVisit() async throws {
         try await keepingSelection {
-            let store = try InfluxStore.inMemory()
-            try await store.save(sources: [rss])
-            let views = Views(store: store)
-            views.selectedID = SavedView.allID
-            views.select(SavedView.sourceViewID(rss.id))
-            views.select(SavedView.bookmarksID)
-            // Long enough for the slice to have started.
-            try await Task.sleep(for: .milliseconds(300))
-            #expect(views.selectedID == SavedView.bookmarksID)
-
-            views.select(SavedView.sourceViewID(rss.id))
-            for _ in 0..<50 where views.selectedID != SavedView.sourceViewID(rss.id) {
-                try await Task.sleep(for: .milliseconds(20))
+            let views = Views(store: try InfluxStore.inMemory())
+            for id in [SavedView.serviceViewID(.rss), SavedView.sourceViewID(rss.id)] {
+                views.select(id)
+                #expect(views.selectedID == id)
+                let visit = views.sourceVisit
+                views.select(id)
+                #expect(views.sourceVisit != visit)
             }
-            #expect(views.selectedID == SavedView.sourceViewID(rss.id))
+            views.select(SavedView.allID)
+            let visit = views.sourceVisit
+            views.select(SavedView.allID)
+            #expect(views.sourceVisit == visit)
         }
     }
 }

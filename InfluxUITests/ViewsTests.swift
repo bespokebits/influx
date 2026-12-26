@@ -51,6 +51,51 @@ final class ViewsTests: XCTestCase {
         new.tap()
     }
 
+    @MainActor
+    func testSourceVisitsStartAtNewestWithoutAnUnreadPill() throws {
+        guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("Uses the phone view menu") }
+        let app = launch()
+        let timeline = app.collectionViews["timeline"]
+        let menu = app.buttons["views-menu"]
+        let pill = app.buttons["unread-pill"]
+        let back = app.buttons["scroll-back"]
+        XCTAssertTrue(topRow(timeline).waitForExistence(timeout: 15))
+        timeline.swipeDown(velocity: .fast)
+        XCTAssertTrue(pill.waitForExistence(timeout: 5))
+        func picture(_ name: String) {
+            let image = XCTAttachment(screenshot: app.screenshot())
+            image.name = name
+            image.lifetime = .keepAlways
+            add(image)
+        }
+        picture("iphone-view")
+        menu.tap()
+        let source = app.buttons["Bluesky"].firstMatch
+        XCTAssertTrue(source.waitForExistence(timeout: 5))
+        picture("iphone-sources")
+        source.tap()
+        expectation(for: NSPredicate(format: "value == 'Bluesky'"), evaluatedWith: menu)
+        waitForExpectations(timeout: 5)
+        XCTAssertTrue(topRow(timeline).waitForExistence(timeout: 5))
+        XCTAssertFalse(pill.exists)
+        let newestScreen = topRow(timeline).label
+        picture("iphone-source")
+        timeline.swipeDown(velocity: .fast)
+        XCTAssertTrue(back.waitForExistence(timeout: 5))
+        XCTAssertNotEqual(topRow(timeline).label, newestScreen)
+        XCTAssertFalse(pill.exists)
+        menu.tap()
+        source.tap()
+        XCTAssertTrue(back.waitForNonExistence(timeout: 5))
+        expectation(for: NSPredicate(format: "label == %@", newestScreen), evaluatedWith: topRow(timeline))
+        waitForExpectations(timeout: 5)
+        XCTAssertFalse(pill.exists)
+
+        menu.tap()
+        app.buttons["All"].firstMatch.tap()
+        XCTAssertTrue(pill.waitForExistence(timeout: 5))
+    }
+
     /// Leaving a view and coming back opens it where the reader left it,
     /// and each view keeps its own place.
     @MainActor
