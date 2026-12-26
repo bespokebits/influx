@@ -44,6 +44,15 @@ import AppKit
     ]
     #endif
 
+    // The mixed pictures need All even if the last visit was to an RSS
+    // feed. Restore the test runner's choice before another test can run.
+    private func select(_ id: String, in app: AppModel) {
+        let key = "InfluxSelectedView"
+        let previous = UserDefaults.standard.string(forKey: key)
+        app.views.select(id)
+        UserDefaults.standard.set(previous, forKey: key)
+    }
+
     @Test(arguments: shapes)
     func draw(_ shape: Shape) async throws {
         #if os(iOS)
@@ -53,6 +62,7 @@ import AppKit
         #endif
         for dark in Pictures.looks {
             let app = AppModel.sample(count: 400, ahead: 60)
+            select(SavedView.allID, in: app)
             let desk = Desk(app: app)
             let host = Host(RootView(app: app, desk: desk), size: CGSize(width: shape.width, height: shape.height), dark: dark)
             defer { host.close() }
@@ -97,9 +107,6 @@ import AppKit
 
     #if os(macOS)
     @Test func sourceAndViewCounts() async throws {
-        let defaults = UserDefaults.standard
-        let previous = defaults.string(forKey: "InfluxSelectedView")
-        defer { defaults.set(previous, forKey: "InfluxSelectedView") }
         for dark in Pictures.looks {
             let app = AppModel.sample(count: 400)
             try await waitForRows(app.store)
@@ -107,7 +114,7 @@ import AppKit
             try #require(rows.count > 60)
             let marker = rows[rows.count - 61]
             try await app.store.moveLastReadMarker(viewID: SavedView.allID, to: (marker.sortDate, marker.mergeKey))
-            app.views.select(SavedView.allID)
+            select(SavedView.allID, in: app)
             let desk = Desk(app: app)
             let host = Host(RootView(app: app, desk: desk, sidebar: .all),
                             size: CGSize(width: 1220, height: 800), dark: dark)
@@ -125,7 +132,7 @@ import AppKit
             try record(host.picture(), "mac-view-\(look)")
 
             let source = SavedView.serviceViewID(.bluesky)
-            app.views.select(source)
+            select(source, in: app)
             try await Task.sleep(for: .seconds(2))
             let feed = try #require(host.timeline)
             #expect(feed !== all)
@@ -141,7 +148,7 @@ import AppKit
             #expect(feed.contentView.bounds.minY < newest)
             let sourcePill = try pill(in: feed)
             #expect(sourcePill.isHidden)
-            app.views.select(source)
+            select(source, in: app)
             try await Task.sleep(for: .seconds(1))
             let reopened = try #require(host.timeline)
             #expect(reopened !== feed)
@@ -155,6 +162,7 @@ import AppKit
     @Test func topEdge() async throws {
         for dark in [false, true] {
             let app = AppModel.sample(count: 400, ahead: 60)
+            select(SavedView.allID, in: app)
             let host = Host(RootView(app: app, desk: Desk(app: app)), size: CGSize(width: 720, height: 500), dark: dark)
             defer { host.close() }
             try await waitForRows(app.store)
