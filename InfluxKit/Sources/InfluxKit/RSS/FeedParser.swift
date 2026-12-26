@@ -48,6 +48,9 @@ struct ParsedFeed: Sendable, Hashable {
         var content: String?
         var author: String?
         var published: Date?
+        /// Keep this separate from published. Older readers used a nil
+        /// date in fallbackID for these entries without a GUID or link.
+        var publishedWithComment: Date?
         /// `published` with a US standard-time zone read as daylight
         /// time, when that differs (`FeedDate.daylightReading`).
         var publishedAsDaylight: Date?
@@ -408,7 +411,9 @@ private final class Delegate: NSObject, XMLParserDelegate {
                     if entry?.author == nil { entry?.author = value }
                 case ("", "pubDate"):
                     entry?.published = FeedDate.parse(value)
-                    entry?.publishedAsDaylight = FeedDate.daylightReading(value)
+                    let bare = FeedDate.withoutZoneComment(value)
+                    entry?.publishedWithComment = bare.flatMap(FeedDate.rfc822)
+                    entry?.publishedAsDaylight = FeedDate.daylightReading(bare ?? value)
                 case (FeedParser.dcNamespace, "date"):
                     if entry?.published == nil { entry?.published = FeedDate.parse(value) }
                 default:

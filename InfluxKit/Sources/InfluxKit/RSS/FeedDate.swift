@@ -72,6 +72,18 @@ enum FeedDate {
         rfc822(string, readingStandardAsDaylight: false)
     }
 
+    /// Some RSS publishers append a label such as "(Eastern Daylight
+    /// Time)" after the zone. The zone itself names the offset.
+    static func withoutZoneComment(_ value: String) -> String? {
+        guard value.last == ")", let opening = value.firstIndex(of: "("),
+              value[..<opening].last?.isWhitespace == true,
+              !value[value.index(after: opening)...].dropLast().contains(where: { $0 == "(" || $0 == ")" }) else { return nil }
+        let date = value[..<opening].trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let zone = date.split(whereSeparator: \.isWhitespace).last,
+              zones[zone.lowercased()] != nil || zone.wholeMatch(of: /[+-][0-9]{2}:?[0-9]{2}/) != nil else { return nil }
+        return date
+    }
+
     private static func rfc822(_ string: String, readingStandardAsDaylight: Bool) -> Date? {
         let tokens = string
             .split(whereSeparator: { $0 == " " || $0 == "," || $0 == "\t" || $0 == "\n" })

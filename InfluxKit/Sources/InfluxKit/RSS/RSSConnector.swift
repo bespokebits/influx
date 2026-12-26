@@ -251,7 +251,9 @@ enum ArticleMapper {
     /// When `entry` says it was published, else updated, else `fetchedAt`.
     /// `daylight` is as for `item(from:feed:feedURL:source:fetchedAt:daylight:siteIcon:)`.
     static func date(of entry: ParsedFeed.Entry, daylight: Bool, fetchedAt: Date) -> Date {
-        (daylight ? entry.publishedAsDaylight : nil) ?? entry.published ?? entry.updated ?? fetchedAt
+        // A later dc:date may fill published. Prefer the recovered pubDate
+        // here while keeping the original fields for fallbackID.
+        (daylight ? entry.publishedAsDaylight : nil) ?? entry.publishedWithComment ?? entry.published ?? entry.updated ?? fetchedAt
     }
 
     /// The article for `entry`, or nil when it has nothing to show.

@@ -287,6 +287,61 @@ private let feedSource = Source(id: "rss:https://sixcolors.com/feed/", kind: .rs
         #expect(!ArticleMapper.labelsDaylightTimeAsStandard(URL(string: "https://notespn.com/feed")))
     }
 
+    @Test func aZoneCommentDoesNotMakeAnOldArticleNew() async throws {
+        let xml = """
+        <rss><channel>
+        <item><guid isPermaLink="false">late</guid><title>Late</title>
+        <pubDate>Sun, 01 Nov 2026 01:30:00 -0500 (EST)</pubDate></item>
+        <item><guid isPermaLink="false">early</guid><title>Early</title>
+        <pubDate>Sun, 01 Nov 2026 01:30:00 -0400 (Eastern Daylight Time)</pubDate></item>
+        </channel></rss>
+        """
+        let articles = try await items(xml, fetchedAt: utc(2026, 11, 3))
+        #expect(articles.map(\.publishedAt) == [utc(2026, 11, 1, 6, 30), utc(2026, 11, 1, 5, 30)])
+        #expect(try await items(xml, fetchedAt: utc(2026, 12, 5)).isEmpty)
+    }
+
+    @Test func publicationWinsOverDublinCoreInEitherOrder() async throws {
+        let fallback = "<dc:date>2026-12-04T12:00:00-05:00</dc:date>"
+        for suffix in [" (EST)", ""] {
+            let publication = "<pubDate>Sun, 01 Nov 2026 01:30:00 -0500\(suffix)</pubDate>"
+            for dates in [publication + fallback, fallback + publication] {
+                let xml = """
+                <rss xmlns:dc="http://purl.org/dc/elements/1.1/"><channel>
+                <item><title>Update</title>\(dates)</item>
+                </channel></rss>
+                """
+                let recent = try await items(xml, fetchedAt: utc(2026, 11, 3))
+                #expect(recent.map(\.publishedAt) == [utc(2026, 11, 1, 6, 30)])
+                #expect(try await items(xml, fetchedAt: utc(2026, 12, 5, 17)).isEmpty)
+                if !suffix.isEmpty {
+                    // Earlier versions couldn't parse the annotated date.
+                    // For each order, retain the ID those versions chose.
+                    let legacy = xml.replacingOccurrences(of: suffix, with: " (unfinished")
+                    let previous = try await items(legacy, fetchedAt: utc(2026, 11, 3))
+                    #expect(recent.map(\.mergeKey) == previous.map(\.mergeKey))
+                }
+            }
+        }
+    }
+
+    @Test func aZoneCommentIsNeitherAnOffsetNorAnArticleID() async throws {
+        func article(_ suffix: String) async throws -> Item {
+            let xml = """
+            <rss><channel><item><title>Update</title>
+            <pubDate>Fri, 23 Oct 2026 17:30:00 -0400 \(suffix)</pubDate></item></channel></rss>
+            """
+            return try #require(try await items(xml).first)
+        }
+        let annotated = try await article("(PST)")
+        #expect(annotated.publishedAt == utc(2026, 10, 23, 21, 30))
+        // Without a GUID or link the old reader hashed these as undated.
+        let undated = try await article("(unfinished")
+        #expect(undated.publishedAt == t0)
+        #expect(annotated.mergeKey == undated.mergeKey)
+        #expect(try await article("(EDT) extra").publishedAt == t0)
+    }
+
     @Test func rssEntriesBecomeArticles() async throws {
         let items = try await items(rss2Feed)
         #expect(items.count == 2)
