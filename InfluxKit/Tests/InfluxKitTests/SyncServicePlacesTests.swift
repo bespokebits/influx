@@ -101,6 +101,91 @@ private struct Pair {
 }
 
 @Suite struct PlacesThroughInfluxSync {
+    @Test func aLateReceiptOnTheSameCarrierCannotShareAnUnsentWinner() async throws {
+        let store = try InfluxStore.inMemory()
+        try await store.startSyncServiceCarrier(server: "example", readerID: "one", keyID: "k")
+        try await store.moveReadingPlace(viewID: "all", to: (simStart + 10, "local"))
+        let first = try #require(try await store.syncServiceOutgoing().saving.first)
+        let remote = ReadingPlacePayload(viewID: "all", mergeKey: "remote", sortDate: simStart + 5,
+                                         updatedAt: simStart, move: 4, device: "other")
+        let record = SyncRecord(type: .readingPlace, key: "all", payload: try SyncCoding.encode(remote, for: .readingPlace))
+        let arrival = FetchedSyncRecord(record: record, systemFields: Data("remote".utf8))
+        _ = try await store.mergeSyncServiceRecords([arrival], deletions: [], cursor: "1")
+        #expect(try await store.readingPlace(viewID: "all")?.move == 5)
+
+        func acknowledge(_ sent: OutgoingSyncRecord, tag: String) async throws {
+            let receipt = SavedSyncRecord(name: sent.record.name, version: sent.version, systemFields: Data(tag.utf8))
+            _ = try await store.applySyncServiceAnswer(saved: [receipt], deleted: [], unknown: [], conflicts: [])
+        }
+        try await acknowledge(first, tag: "first")
+        let base = try await store.writer.read { try ReadingPlaceBase.fetchOne($0, key: "all") }
+        #expect(base == nil)
+        let next = try #require(try await store.syncServiceOutgoing().saving.first)
+        #expect(next.version != first.version)
+        let winner = try #require(SyncCoding.decode(ReadingPlacePayload.self, from: next.record.payload))
+        #expect(winner.move == 5)
+        #expect(winner.mergeKey == "local")
+        try await acknowledge(next, tag: "winner")
+        #expect(try await store.syncServiceOutgoing().saving.isEmpty)
+        let shared = try await store.writer.read { try ReadingPlaceBase.fetchOne($0, key: "all") }
+        #expect(shared?.move == 5)
+    }
+
+    /// The carriers send independently. While one is saving move 1, the
+    /// other learns of move 4. Either it wins, or the local place becomes
+    /// move 5. A late receipt for move 1 cannot acknowledge either change.
+    @Test(arguments: [SyncCarrier.iCloud, .influxSync], [false, true])
+    func anInFlightSaveDoesNotClearThePlaceSettledThroughTheOtherCarrier(
+        sending: SyncCarrier, localWins: Bool
+    ) async throws {
+        let store = try InfluxStore.inMemory()
+        try await store.startSyncServiceCarrier(server: "example", readerID: "one", keyID: "k")
+        try await store.moveReadingPlace(viewID: "all", to: (simStart + 10, "local"))
+        let name = SyncRecord.name(type: .readingPlace, key: "all")
+        func outgoing() async throws -> OutgoingSyncRecord? {
+            switch sending {
+            case .iCloud: try await store.syncRecordToSend(named: name)
+            case .influxSync: try await store.syncServiceOutgoing().saving.first { $0.record.name == name }
+            }
+        }
+        let first = try #require(try await outgoing())
+        let receipt = SavedSyncRecord(name: name, version: first.version, systemFields: Data("first".utf8))
+        let remote = ReadingPlacePayload(viewID: "all", mergeKey: "remote", sortDate: simStart + (localWins ? 5 : 15),
+                                         updatedAt: simStart, move: 4, device: "other")
+        let record = SyncRecord(type: .readingPlace, key: "all", payload: try SyncCoding.encode(remote, for: .readingPlace))
+        let arrival = FetchedSyncRecord(record: record, systemFields: Data("other".utf8))
+        switch sending {
+        case .iCloud:
+            _ = try await store.mergeSyncServiceRecords([arrival], deletions: [], cursor: "1")
+            try await store.didSaveSyncRecords([receipt])
+        case .influxSync:
+            _ = try await store.mergeSyncRecords([arrival])
+            _ = try await store.applySyncServiceAnswer(saved: [receipt], deleted: [], unknown: [], conflicts: [])
+        }
+        let next = try #require(try await outgoing())
+        #expect(next.version != first.version)
+        #expect(next.systemFields == receipt.systemFields)
+        let place = try #require(SyncCoding.decode(ReadingPlacePayload.self, from: next.record.payload))
+        #expect(place.move == (localWins ? 5 : 4))
+        #expect(place.mergeKey == (localWins ? "local" : "remote"))
+    }
+
+    @Test func anInFlightMarkerSaveDoesNotClearReadingProgressFromICloud() async throws {
+        let device = try SimDevice("phone", server: InMemorySyncServer(), clock: SimClock())
+        try await device.fetch(0..<4)
+        let store = device.store
+        try await store.startSyncServiceCarrier(server: "example", readerID: "one", keyID: "k")
+        try await store.moveLastReadMarker(viewID: "all", to: (simStart, simKey(0)))
+        let first = try #require(try await store.syncServiceOutgoing().saving.first { $0.record.type == .lastReadMarker })
+        let remote = LastReadMarkerPayload(viewID: "all", mergeKey: simKey(2), sortDate: simStart + 120, updatedAt: simStart + 180)
+        let record = SyncRecord(type: .lastReadMarker, key: "all", payload: try SyncCoding.encode(remote, for: .lastReadMarker))
+        _ = try await store.mergeSyncRecords([FetchedSyncRecord(record: record, systemFields: Data("other".utf8))])
+        let receipt = SavedSyncRecord(name: first.record.name, version: first.version, systemFields: Data("first".utf8))
+        _ = try await store.applySyncServiceAnswer(saved: [receipt], deleted: [], unknown: [], conflicts: [])
+        let next = try #require(try await store.syncServiceOutgoing().saving.first { $0.record.type == .lastReadMarker })
+        #expect(SyncCoding.decode(LastReadMarkerPayload.self, from: next.record.payload)?.mergeKey == simKey(2))
+    }
+
     @Test(arguments: [true, false])
     func onlyTheSenderCanSkipItsAcceptedBatch(returnsCursors: Bool) async throws {
         let server = FakePlaceServer(returnsCursors: returnsCursors)

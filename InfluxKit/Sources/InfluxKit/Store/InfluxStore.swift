@@ -1692,7 +1692,7 @@ public final class InfluxStore: Sendable {
                                  because reason: String? = nil) async throws -> ReadingPlaceMove {
         let write: @Sendable (Database) throws -> ReadingPlaceMove = { db in
             let current = try ReadingPlace.fetchOne(db, key: viewID)
-            if let current, current.mergeKey == row.mergeKey {
+            if let current, current.standsOn(mergeKey: row.mergeKey, sortDate: row.sortDate) {
                 return .unchanged(current)
             }
             var place = ReadingPlace(viewID: viewID, mergeKey: row.mergeKey, sortDate: row.sortDate, updatedAt: now,

@@ -144,8 +144,8 @@ enum TimelineHistory {
             ORDER BY p.sortDate DESC, p.mergeKey DESC LIMIT 1
             """, arguments: [anchor, marker.mergeKey, view])
         if let best {
-            _ = try InfluxStore.advance(db, to: LastReadMarker(viewID: view, sortDate: best["sortDate"],
-                                                               mergeKey: best["mergeKey"], updatedAt: marker.updatedAt))
+            try restore(LastReadMarker(viewID: view, sortDate: best["sortDate"], mergeKey: best["mergeKey"],
+                                       updatedAt: marker.updatedAt), db)
         }
     }
 
@@ -159,7 +159,22 @@ enum TimelineHistory {
             guard let marker = try PendingLastReadMarker.filter(Column("viewID") == view)
                 .order(Column("sortDate").desc).fetchOne(db),
                   let anchor = marker.sortDate, (date, rowKey) <= (anchor, marker.mergeKey) else { continue }
-            _ = try InfluxStore.advance(db, to: LastReadMarker(viewID: view, sortDate: date, mergeKey: rowKey, updatedAt: marker.updatedAt))
+            try restore(LastReadMarker(viewID: view, sortDate: date, mergeKey: rowKey, updatedAt: marker.updatedAt), db)
+        }
+    }
+
+    /// A receipt for the previous marker must not clear a newer save.
+    /// History alone creates no work for either carrier.
+    private static func restore(_ marker: LastReadMarker, _ db: Database) throws {
+        guard try InfluxStore.advance(db, to: marker) else { return }
+        let name = SyncRecord.name(type: .lastReadMarker, key: marker.viewID)
+        if var cloud = try SyncRecordState.fetchOne(db, key: name), cloud.pending != nil, !cloud.isDeleted {
+            cloud.pending = try SyncLog.nextVersion(db)
+            try cloud.update(db)
+        }
+        if var service = try SyncServiceRecordState.fetchOne(db, key: name), service.pending != nil, !service.isDeleted {
+            service.pending = try SyncLog.nextVersion(db)
+            try service.update(db)
         }
     }
 }

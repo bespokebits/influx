@@ -84,6 +84,12 @@ public actor SyncServiceFeeds {
         return await subscription.allowsServedFeeds()
     }
 
+    /// A pass, stream hint or queued send can outlive the reader's choice.
+    /// Check it again before using the server, including between pages.
+    private func checkSwitch() async throws {
+        guard try await store.isSyncServiceFeedsOn() else { throw FetchPutOff() }
+    }
+
     /// The connector for one pass over the reader's feeds. When `isOn()`,
     /// it reads each feed the server serves from the server, and fetches
     /// every other feed with `direct`, the device's own (`RSSConnector`):
@@ -143,6 +149,7 @@ public actor SyncServiceFeeds {
     /// less than `freshFor` ago, the end of the read under way when there
     /// is one, else a read.
     public func refresh() async throws {
+        try await checkSwitch()
         guard await subscription.allowsServedFeeds() else {
             throw SyncServiceError.refused(status: 403, code: SyncServiceErrorCode.subscriptionRequired.rawValue)
         }
@@ -203,9 +210,11 @@ public actor SyncServiceFeeds {
         var handedBack = false
         for _ in 0..<maxPages {
             try Task.checkCancellation()
+            try await checkSwitch()
             let page = try await client.articles(after: cursor, limit: pageLimit, as: session)
             try Task.checkCancellation()
             try await stillSignedIn(as: session)
+            try await checkSwitch()
             if let unreachable = page.unreachable, !unreachable.isEmpty,
                try await store.noteHandedBack(unreachable, server: serverKey, at: now()) {
                 handedBack = true
@@ -278,6 +287,9 @@ public actor SyncServiceFeeds {
         let filing = try await store.filingSourceIDs(server: serverKey)
         var current = PushedFeeds(feeds: served.addresses, sources: filing.sorted())
         let last = try await store.pushedFeeds(key: key)
+        // Take the list first. A feed added after the switch went off
+        // must never be included by a send that was waiting its turn.
+        try await checkSwitch()
         let isOld = last?.sentAt.map { date.timeIntervalSince($0) >= Self.resendAfter } ?? false
         if last?.feeds != current.feeds || isOld {
             guard last != nil || !current.feeds.isEmpty else { return }
@@ -333,6 +345,9 @@ public struct SyncServiceConnector: Connector {
         guard request.direction == .newer else { return unchanged }
         do {
             try await feeds.refresh()
+        } catch is FetchPutOff {
+            // This pass chose its connector before the switch went off.
+            return try await direct.fetch(request, from: source)
         } catch let error as SyncServiceError {
             if error == .signedOut { throw FetchPutOff() }
             if error.isSubscriptionRequired { return try await direct.fetch(request, from: source) }

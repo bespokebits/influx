@@ -151,6 +151,12 @@ private enum Rig {
         return store
     }
 
+    static func servingStore(_ sources: [Source] = [feed, social]) async throws -> InfluxStore {
+        let store = try await store(sources)
+        try await store.setSyncServiceFeeds(on: true)
+        return store
+    }
+
     /// A fetch of the device's own: one page of `source`.
     static func fetch(_ store: InfluxStore, _ source: Source, _ items: [Item], at now: Date) async throws {
         let state = try await store.fetchState(sourceID: source.id)
@@ -771,6 +777,33 @@ private func eventually(_ condition: () async throws -> Bool) async throws {
 @Suite struct SyncServiceSwitch {
     let t0 = Rig.t0
 
+    @Test func aPassStartedBeforeOptingOutCannotSendNewSubscriptions() async throws {
+        let store = try await Rig.store([Rig.feed])
+        try await store.setSyncServiceFeeds(on: true)
+        let server = FakeSyncServer()
+        let feeds = Rig.feeds(store, server: server)
+        let direct = DirectFetches()
+        let connector = try await feeds.feedConnector(direct: direct)
+        try #require(connector is SyncServiceConnector)
+        try await store.setSyncServiceFeeds(on: false)
+        try await store.save(sources: [Rig.other])
+
+        // A delayed task from the pass still has its original connector.
+        let outcome = try await Refresher(store: store).refresh(Rig.feed, with: connector, now: t0)
+        #expect(server.puts.isEmpty)
+        #expect(server.gets.isEmpty)
+        #expect(direct.fetched == [Rig.feed.id])
+        #expect(outcome == .fetched(newItems: 0))
+        // An earlier feed-list send or stream hint can also run late.
+        await #expect(throws: FetchPutOff.self) { try await feeds.pushFeedsIfChanged() }
+        await #expect(throws: FetchPutOff.self) { try await feeds.read() }
+        #expect(server.puts.isEmpty)
+        #expect(server.gets.isEmpty)
+        try await store.setSyncServiceFeeds(on: true)
+        try await feeds.read()
+        #expect(server.puts == [[Rig.feedURL, Rig.otherURL]])
+    }
+
     @Test func turningItOnWithAFullStoreDoublesAndMovesNothing() async throws {
         let store = try await Rig.store()
         try await Rig.fetch(store, Rig.feed, [Rig.article("a", published: t0), Rig.article("b", published: t0 + 60)], at: t0 + 120)
@@ -970,7 +1003,7 @@ private func eventually(_ condition: () async throws -> Bool) async throws {
     }
 
     @Test func defaultCatchUpFillsEachPageAndChecksForMore() async throws {
-        let store = try await Rig.store()
+        let store = try await Rig.servingStore()
         let server = FakeSyncServer()
         server.store(articles(501))
         let feeds = Rig.feeds(store, server: server, pageLimit: SyncServiceClient.pageLimit)
@@ -980,7 +1013,7 @@ private func eventually(_ condition: () async throws -> Bool) async throws {
     }
 
     @Test func theCursorSurvivesACrashBetweenPages() async throws {
-        let store = try await Rig.store()
+        let store = try await Rig.servingStore()
         let server = FakeSyncServer()
         server.store(articles(5))
         server.fail(afterGets: 2)
@@ -1007,7 +1040,7 @@ private func eventually(_ condition: () async throws -> Bool) async throws {
     /// under the first reader's key, and the next read is the new reader's
     /// own, from the start of its list.
     @Test func aPageAnsweredAfterAnotherReaderSignedInIsNotKept() async throws {
-        let store = try await Rig.store()
+        let store = try await Rig.servingStore()
         let server = FakeSyncServer()
         server.store(articles(2))
         let sessions = FakeSyncSessions()
@@ -1029,9 +1062,31 @@ private func eventually(_ condition: () async throws -> Bool) async throws {
         #expect(try await store.servedCursor(key: SyncServiceFeeds.stateKey(server: FakeSyncServer.origin, readerID: "reader-0001")) == nil)
     }
 
+    @Test func turningFeedsOffDuringAPageStopsTheRead() async throws {
+        let store = try await Rig.servingStore()
+        let server = FakeSyncServer()
+        server.store(articles(3))
+        let feeds = Rig.feeds(store, server: server, pageLimit: 1)
+        server.beforeAnsweringGet {
+            // A synced switch arrives while the first request is in flight.
+            _ = try? store.writer.write { db in
+                try SyncedSetting.deleteOne(db, key: InfluxStore.syncServiceFeedsSettingKey)
+            }
+        }
+        await #expect(throws: FetchPutOff.self) { try await feeds.read() }
+        #expect(try await !store.isSyncServiceFeedsOn())
+        #expect(server.gets == [nil])
+        #expect(try await store.rows().isEmpty)
+
+        server.beforeAnsweringGet(nil)
+        try await store.setSyncServiceFeeds(on: true)
+        #expect(try await feeds.read() == 3)
+        #expect(try await store.rows().count == 3)
+    }
+
     @Test func aDeviceThatNeverSentAListSendsNoEmptyOne() async throws {
         // A new install with the switch from iCloud and no feeds yet.
-        let store = try await Rig.store([Rig.social])
+        let store = try await Rig.servingStore([Rig.social])
         let server = FakeSyncServer()
         server.store(articles(2))
         let feeds = Rig.feeds(store, server: server)
@@ -1050,7 +1105,7 @@ private func eventually(_ condition: () async throws -> Bool) async throws {
     }
 
     @Test func theFeedListGoesWhenItChanges() async throws {
-        let store = try await Rig.store()
+        let store = try await Rig.servingStore()
         let server = FakeSyncServer()
         let feeds = Rig.feeds(store, server: server)
         try await feeds.read()
@@ -1080,7 +1135,7 @@ private func eventually(_ condition: () async throws -> Bool) async throws {
     }
 
     @Test func aFeedThatArrivesLaterGetsWhatTheServerHadForIt() async throws {
-        let store = try await Rig.store()
+        let store = try await Rig.servingStore()
         let server = FakeSyncServer()
         let feeds = Rig.feeds(store, server: server)
         // The other device added the feed; this one hasn't heard yet.
@@ -1095,7 +1150,7 @@ private func eventually(_ condition: () async throws -> Bool) async throws {
     }
 
     @Test func readingFromTheStartAgainChangesNothing() async throws {
-        let store = try await Rig.store()
+        let store = try await Rig.servingStore()
         let server = FakeSyncServer()
         server.store(articles(3))
         let feeds = Rig.feeds(store, server: server)
@@ -1113,7 +1168,7 @@ private func eventually(_ condition: () async throws -> Bool) async throws {
     }
 
     @Test func theConnectorReadsTheServerAndLeavesEachFeedItsCursor() async throws {
-        let store = try await Rig.store([Rig.feed, Rig.other, Rig.social])
+        let store = try await Rig.servingStore([Rig.feed, Rig.other, Rig.social])
         let server = FakeSyncServer()
         server.store(articles(2) + articles(1, from: 2, feed: Rig.otherURL))
         let feeds = Rig.feeds(store, server: server)
@@ -1127,14 +1182,14 @@ private func eventually(_ condition: () async throws -> Bool) async throws {
     }
 
     @Test func theConnectorShowsAFailureButNotARefusedSession() async throws {
-        let store = try await Rig.store()
+        let store = try await Rig.servingStore()
         let server = FakeSyncServer()
         server.fail(afterGets: 0)
         let failing = Rig.feeds(store, server: server)
         let outcome = try await Refresher(store: store).refresh(Rig.feed, with: try await Rig.connector(failing), now: t0)
         #expect(outcome == .failed(.badResponse("Influx Premium: HTTP 500")))
 
-        let other = try await Rig.store()
+        let other = try await Rig.servingStore()
         let signedOut = Rig.feeds(other, server: FakeSyncServer(), sessions: FakeSyncSessions(nil))
         #expect(try await Refresher(store: other).refresh(Rig.feed, with: try await Rig.connector(signedOut), now: t0) == .cancelled)
         #expect(try await other.fetchState(sourceID: Rig.feed.id)?.problem == nil)
@@ -1232,6 +1287,23 @@ extension InfluxStore {
         }
     }
 
+    @Test func aQueuedListChecksTheSwitchWhenItsTurnComes() async throws {
+        let store = try await Rig.store([Rig.feed])
+        try await store.setSyncServiceFeeds(on: true)
+        let http = HeldFirstPut()
+        let client = SyncServiceClient(server: FakeSyncServer.origin, sessions: FakeSyncSessions(), http: http)
+        let feeds = SyncServiceFeeds(store: store, client: client)
+        let first = Task { try await feeds.pushFeedsIfChanged() }
+        try await eventually { http.isHolding }
+        let second = Task { try await feeds.pushFeedsIfChanged() }
+        try await store.setSyncServiceFeeds(on: false)
+        try await store.save(sources: [Rig.other])
+        http.release()
+        try await first.value
+        await #expect(throws: FetchPutOff.self) { try await second.value }
+        #expect(http.applied == [[Rig.feedURL]])
+    }
+
     @Test func aNewerListWaitsForTheOlderToBeAnswered() async throws {
         let store = try await Rig.store([Rig.feed, Rig.other])
         try await store.setSyncServiceFeeds(on: true)
@@ -1315,7 +1387,7 @@ extension InfluxStore {
             Self.source("https://feed\(String(format: "%03d", $0)).example.com/feed.xml")
         }
         let (first, last) = (try #require(sources.first?.url), try #require(sources.last?.url))
-        let store = try await Rig.store(sources)
+        let store = try await Rig.servingStore(sources)
         let server = FakeSyncServer()
         server.unreachable = [first]
         server.store([
@@ -1382,7 +1454,7 @@ extension InfluxStore {
     /// read went past that feed's articles, gets them: the read starts
     /// from the start, though the list stays as it was.
     @Test func aSourceOfAFormAlreadySentGetsWhatWasReadBefore() async throws {
-        let store = try await Rig.store([Rig.feed])
+        let store = try await Rig.servingStore([Rig.feed])
         let server = FakeSyncServer()
         server.store([Rig.served("a", published: t0, arrived: t0 + 60)])
         let feeds = Rig.feeds(store, server: server)
@@ -1407,7 +1479,7 @@ extension InfluxStore {
     /// A state written when only the addresses were kept reads on from
     /// its cursor, and keeps the sources from then on.
     @Test func aStateWithoutSourcesReadsOn() async throws {
-        let store = try await Rig.store([Rig.feed])
+        let store = try await Rig.servingStore([Rig.feed])
         let server = FakeSyncServer()
         let key = SyncServiceFeeds.stateKey(server: FakeSyncServer.origin, readerID: "reader-0001")
         try await store.writer.write { db in
@@ -1424,7 +1496,7 @@ extension InfluxStore {
     /// the read goes on from its cursor.
     @Test func aMoveToTheServersFormSendsNothing() async throws {
         let cleartext = Self.source("http://Example.org/atom.xml")
-        let store = try await Rig.store([Rig.feed, cleartext])
+        let store = try await Rig.servingStore([Rig.feed, cleartext])
         let server = FakeSyncServer()
         server.store([Rig.served("a", published: t0, arrived: t0 + 60)])
         let feeds = Rig.feeds(store, server: server)
@@ -1447,7 +1519,7 @@ extension InfluxStore {
     let t0 = Rig.t0
 
     @Test func aFeedTheServerHandsBackIsFetchedHereFromThen() async throws {
-        let store = try await Rig.store([Rig.feed, Rig.other, Rig.social])
+        let store = try await Rig.servingStore([Rig.feed, Rig.other, Rig.social])
         let server = FakeSyncServer()
         let feeds = Rig.feeds(store, server: server)
         try await feeds.read()
@@ -1473,7 +1545,7 @@ extension InfluxStore {
     }
 
     @Test func anotherDeviceLeavesItOutThroughTheSyncedSetting() async throws {
-        let first = try await Rig.store([Rig.feed, Rig.other])
+        let first = try await Rig.servingStore([Rig.feed, Rig.other])
         let server = FakeSyncServer()
         server.unreachable = [Rig.otherURL]
         let feeds = Rig.feeds(first, server: server)
@@ -1482,7 +1554,7 @@ extension InfluxStore {
 
         // The setting reaches the other device through iCloud.
         let setting = try await first.setting(InfluxStore.syncServiceHandedBackSettingKey)
-        let second = try await Rig.store([Rig.feed, Rig.other])
+        let second = try await Rig.servingStore([Rig.feed, Rig.other])
         try await second.setSetting(InfluxStore.syncServiceHandedBackSettingKey, to: setting)
         let quiet = FakeSyncServer()
         try await Rig.feeds(second, server: quiet).read()
@@ -1494,7 +1566,7 @@ extension InfluxStore {
     /// the server to fetch.
     @Test func everyFeedHandedBackStillReadsWhatTheServerKept() async throws {
         let setting = #"{"\#(FakeSyncServer.origin.absoluteString)":["\#(Rig.feedURL)"]}"#
-        let store = try await Rig.store([Rig.feed])
+        let store = try await Rig.servingStore([Rig.feed])
         try await store.setSetting(InfluxStore.syncServiceHandedBackSettingKey, to: Data(setting.utf8))
         let server = FakeSyncServer()
         let feeds = Rig.feeds(store, server: server)
@@ -1509,7 +1581,7 @@ extension InfluxStore {
     /// what the server kept once the source arrives.
     @Test func aHandedBackFeedThatArrivesLaterGetsWhatTheServerKept() async throws {
         let setting = #"{"\#(FakeSyncServer.origin.absoluteString)":["\#(Rig.otherURL)"]}"#
-        let store = try await Rig.store([Rig.feed])
+        let store = try await Rig.servingStore([Rig.feed])
         try await store.setSetting(InfluxStore.syncServiceHandedBackSettingKey, to: Data(setting.utf8))
         let server = FakeSyncServer()
         server.store([
@@ -1526,7 +1598,7 @@ extension InfluxStore {
     }
 
     @Test func anotherServerIsOfferedEveryFeed() async throws {
-        let store = try await Rig.store([Rig.feed, Rig.other])
+        let store = try await Rig.servingStore([Rig.feed, Rig.other])
         let server = FakeSyncServer()
         server.unreachable = [Rig.otherURL]
         let feeds = Rig.feeds(store, server: server)
@@ -1538,12 +1610,11 @@ extension InfluxStore {
     /// Turning the feeds off and on again offers the server every feed:
     /// one it couldn't reach may be reachable now.
     @Test func turningTheSwitchOffForgetsThem() async throws {
-        let store = try await Rig.store([Rig.feed, Rig.other])
+        let store = try await Rig.servingStore([Rig.feed, Rig.other])
         let server = FakeSyncServer()
         server.unreachable = [Rig.otherURL]
         let feeds = Rig.feeds(store, server: server)
         try await feeds.read()
-        try await store.setSyncServiceFeeds(on: true)
         #expect(try await store.handedBackFeeds(server: feeds.serverKey) == [Rig.otherURL])
         try await store.setSyncServiceFeeds(on: false)
         #expect(try await store.handedBackFeeds(server: feeds.serverKey).isEmpty)
@@ -1554,7 +1625,7 @@ extension InfluxStore {
     /// was away all that time never heard, so a list a week old goes again,
     /// and the server tells it then.
     @Test func aListAWeekOldGoesAgain() async throws {
-        let store = try await Rig.store([Rig.feed])
+        let store = try await Rig.servingStore([Rig.feed])
         let server = FakeSyncServer()
         let clock = TestClock(t0)
         let client = SyncServiceClient(server: FakeSyncServer.origin, sessions: FakeSyncSessions(), http: server.http)

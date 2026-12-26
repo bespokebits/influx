@@ -499,15 +499,16 @@ enum SyncMerge {
         let record = fetched.record
         // A name that doesn't match its key isn't one this store made.
         guard record.name == SyncRecord.name(type: record.type, key: record.key) else { return }
-        let state = try SyncRecordState.fetchOne(db, key: record.name)
+        var state = try SyncRecordState.fetchOne(db, key: record.name)
         // Whether a change made here waits to go up through either carrier.
         let pendingHere = try state?.pending != nil || SyncServiceLog.isPending(db, name: record.name)
-        // What this device held before, for the journal.
+        // What this device held before, for the outboxes and the journal.
         let before = try Position.held(record.type, key: record.key, db)
 
         // A later version of this type's payload isn't read, even where
         // its fields would decode: they may not mean what they did.
         let isNewer = SyncCoding.version(of: record.payload) > record.type.payloadVersion
+        var markerSetAside = false
         let outcome: Outcome
         if isNewer {
             outcome = .unreadable
@@ -518,7 +519,7 @@ enum SyncMerge {
             case .source:
                 outcome = try mergeSource(record, local: state, db)
             case .lastReadMarker:
-                outcome = try mergeMarker(record, db)
+                outcome = try mergeMarker(record, db, setAside: &markerSetAside)
             case .readingPlace:
                 outcome = try mergePlace(record, local: state, pendingHere: pendingHere, db)
             case .articleReadState:
@@ -540,9 +541,25 @@ enum SyncMerge {
             }
         }
 
+        var after = try Position.held(record.type, key: record.key, db)
+        if pendingHere, before != after {
+            // The other carrier may be sending the previous position.
+            // Its receipt must keep the new one pending, including when
+            // the same row won with a higher move count.
+            if carrier == .iCloud, case .tookRemote = outcome {
+                if var service = try SyncServiceRecordState.fetchOne(db, key: record.name),
+                   service.pending != nil, !service.isDeleted {
+                    service.pending = try SyncLog.nextVersion(db)
+                    try service.update(db)
+                }
+            } else if state?.pending != nil, state?.isDeleted == false {
+                state?.pending = try SyncLog.nextVersion(db)
+            }
+        }
         if carrier == .influxSync {
-            try SyncServiceWork.record(outcome: outcome.carried, of: fetched, state: state, db, at: now, into: &result)
-            try journal(record, from: carrier, before: before, outcome: outcome, db, at: now)
+            try SyncServiceWork.record(outcome: outcome.carried, of: fetched, state: state, positionChanged: before != after,
+                                       db, at: now, into: &result)
+            try journal(record, from: carrier, before: before, after: after, outcome: outcome, db, at: now)
             return
         }
 
@@ -595,11 +612,18 @@ enum SyncMerge {
             // Whatever was kept under this name is behind what just merged.
             try UnreadSyncRecord.deleteOne(db, key: record.name)
         }
-        try journal(record, from: carrier, before: before, outcome: outcome, db, at: now)
+        // Premium checks earlier history after its page. Do the same for
+        // iCloud after settling its outbox, so a restored marker can
+        // renew any outstanding save without that change being overwritten.
+        if markerSetAside, try SyncServiceLog.isOn(db) {
+            try TimelineHistory.restorePending(view: record.key, db)
+            after = try Position.held(record.type, key: record.key, db)
+        }
+        try journal(record, from: carrier, before: before, after: after, outcome: outcome, db, at: now)
     }
 
     /// The journal's line for a place or a marker that arrived.
-    private static func journal(_ record: SyncRecord, from carrier: SyncCarrier, before: Position?, outcome: Outcome,
+    private static func journal(_ record: SyncRecord, from carrier: SyncCarrier, before: Position?, after: Position?, outcome: Outcome,
                                 _ db: Database, at now: Date) throws {
         guard let before else { return }
         let decision: String
@@ -610,7 +634,6 @@ enum SyncMerge {
         case .keptWaiting: decision = "kept the one waiting"
         case .unreadable: decision = "couldn't read it"
         }
-        let after = try Position.held(record.type, key: record.key, db)
         try SyncJournal.note(db, .merge, """
             \(before.name) of \(record.key) from \(carrier.name): \(decision); ours was \(before.text), \
             now \(after?.text ?? "none")
@@ -619,16 +642,30 @@ enum SyncMerge {
 
     /// The reading place or marker a view holds, as the journal shows it;
     /// nil for the record types whose merges are only counted.
-    struct Position {
-        var name: String
-        var text: String
+    enum Position: Equatable {
+        case place(ReadingPlace?)
+        case marker(LastReadMarker?)
+
+        var name: String {
+            switch self {
+            case .place: "place"
+            case .marker: "marker"
+            }
+        }
+
+        var text: String {
+            switch self {
+            case .place(let place): SyncJournal.describe(place)
+            case .marker(let marker): SyncJournal.describe(marker)
+            }
+        }
 
         static func held(_ type: SyncRecordType, key: String, _ db: Database) throws -> Position? {
             switch type {
             case .readingPlace:
-                Position(name: "place", text: SyncJournal.describe(try ReadingPlace.fetchOne(db, key: key)))
+                .place(try ReadingPlace.fetchOne(db, key: key))
             case .lastReadMarker:
-                Position(name: "marker", text: SyncJournal.describe(try LastReadMarker.fetchOne(db, key: key)))
+                .marker(try LastReadMarker.fetchOne(db, key: key))
             default:
                 nil
             }
@@ -711,7 +748,7 @@ enum SyncMerge {
     /// The marker here never goes back for it, as that would make the rows
     /// between unread again: the arriving one is set aside, and placed when
     /// its row's position is agreed (`moveRow`).
-    private static func mergeMarker(_ record: SyncRecord, _ db: Database) throws -> Outcome {
+    private static func mergeMarker(_ record: SyncRecord, _ db: Database, setAside markerSetAside: inout Bool) throws -> Outcome {
         guard let payload = SyncCoding.decode(LastReadMarkerPayload.self, from: record.payload), payload.viewID == record.key else {
             return .unreadable
         }
@@ -722,6 +759,7 @@ enum SyncMerge {
                 return .keptLocal
             }
             try PendingLastReadMarker(viewID: payload.viewID, mergeKey: payload.mergeKey, updatedAt: payload.updatedAt, sortDate: payload.sortDate).upsert(db)
+            markerSetAside = true
             return .tookRemote(modifiedAt: remoteModified)
         }
         // The row it names, which this device can hold under another key.
@@ -908,6 +946,11 @@ enum SyncMerge {
         }
         guard var ours = try ReadingPlace.fetchOne(db, key: theirs.viewID), ours.identity != theirs.identity else {
             return try take()
+        }
+        // Same move and post, different positions. Keep the later
+        // position without inventing a new move, even during a save.
+        if ours.move == theirs.move, ours.mergeKey == theirs.mergeKey {
+            return theirs.sortDate > ours.sortDate ? try take() : .keptLocal
         }
         let base = try ReadingPlaceBase.fetchOne(db, key: theirs.viewID)?.place
         // The place here can also wait to go up without anyone having

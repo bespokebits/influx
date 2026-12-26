@@ -217,4 +217,125 @@ private func place(_ key: String, at minutes: Double) -> ReadingPlace {
         tracker.rowsChanged(on: screen)
         #expect(screen.topKey == "c")
     }
+
+    @Test(arguments: [true, false])
+    func equalMovesOnTheSamePostKeepTheFurtherPosition(laterFirst: Bool) async throws {
+        let store = try InfluxStore.inMemory()
+        let view = SavedView.allID
+        var earlier = place("late", at: 0.5)
+        var later = place("late", at: 30)
+        earlier.move = 4
+        later.move = 4
+        func delivery(_ place: ReadingPlace) throws -> FetchedSyncRecord {
+            let payload = ReadingPlacePayload(viewID: view, mergeKey: place.mergeKey, sortDate: place.sortDate,
+                                              updatedAt: t0, move: place.move, device: "remote")
+            let record = SyncRecord(type: .readingPlace, key: view, payload: try SyncCoding.encode(payload, for: .readingPlace))
+            return FetchedSyncRecord(record: record, systemFields: Data(String(place.sortDate.timeIntervalSince1970).utf8))
+        }
+        let first = laterFirst ? later : earlier
+        _ = try await store.mergeSyncRecords([delivery(first)])
+        let tracker = PlaceTracker(viewID: view)
+        let screen = SimScreen(height: 1)
+        screen.rows = rows
+        tracker.begin(with: first)
+        tracker.open(on: screen, marker: nil)
+        let result = try await store.mergeSyncRecords([delivery(laterFirst ? earlier : later)])
+        #expect(result.toSend.count == (laterFirst ? 1 : 0))
+        let winner = try #require(try await store.readingPlace(viewID: view))
+        #expect(winner.sortDate == later.sortDate)
+        #expect(winner.move == 4)
+        _ = tracker.arrived(winner, on: screen)
+        #expect(screen.topKey == "c")
+        let stale = try await store.moveReadingPlace(viewID: view, to: (rows[0].sortDate, "a"), knowing: .seen(earlier.identity))
+        #expect(!stale.changed)
+        let back = try await store.moveReadingPlace(viewID: view, to: (earlier.sortDate, earlier.mergeKey), knowing: .seen(winner.identity))
+        #expect(back.changed)
+        let chosen = try #require(try await store.readingPlace(viewID: view))
+        #expect(chosen.move == 5)
+        #expect(tracker.arrived(chosen, on: screen) == .followed)
+        #expect(screen.topKey == "late")
+    }
+
+    @Test func seeingAnEarlierTieDoesNotMeanTheWindowSawTheWinner() {
+        let tracker = PlaceTracker(viewID: SavedView.allID)
+        let screen = SimScreen(height: 1)
+        screen.rows = rows
+        var earlier = place("late", at: 0.5)
+        var later = place("late", at: 30)
+        earlier.move = 4
+        later.move = 4
+        tracker.begin(with: earlier)
+        tracker.open(on: screen, marker: nil)
+        screen.isScrolling = true
+        screen.top = 0
+        tracker.readerScrolled(at: t0, on: screen)
+        #expect(tracker.arrived(later, on: screen) == .stayed)
+        screen.isScrolling = false
+        #expect(tracker.save(from: screen, at: t0, because: "pause") == .stayedLocal)
+        #expect(screen.topKey == "c")
+    }
+
+    @Test func deliberatelyReturningToTheEarlierPostMovesThePlace() async throws {
+        let store = try InfluxStore.inMemory()
+        let view = SavedView.allID
+        let original = place("late", at: 30)
+        try await store.moveReadingPlace(viewID: view, to: (original.sortDate, original.mergeKey))
+        let stored = try #require(try await store.readingPlace(viewID: view))
+        let tracker = PlaceTracker(viewID: view)
+        let screen = SimScreen(height: 2)
+        screen.rows = rows
+        tracker.begin(with: stored)
+        tracker.open(on: screen, marker: nil)
+        #expect(screen.topKey == "c")
+
+        // The reader chooses the post itself, now half an hour earlier
+        // than the position where they last read it.
+        screen.top = 1
+        tracker.readerScrolled(at: t0, on: screen)
+        if case .save(let save) = tracker.save(from: screen, at: t0, because: "pause") {
+            #expect(save.place.sortDate == rows[1].sortDate)
+            #expect(save.knowing == .seen(stored.identity))
+        } else {
+            Issue.record("The old and new places name the same post but stand on different rows")
+        }
+        let target = (rows[1].sortDate, rows[1].mergeKey)
+        let unseen = try await store.moveReadingPlace(viewID: view, to: target, knowing: .seen(nil))
+        #expect(!unseen.changed)
+        let outcome = try await store.moveReadingPlace(viewID: view, to: target, knowing: .seen(stored.identity))
+        #expect(outcome.changed)
+        let updated = try #require(try await store.readingPlace(viewID: view))
+        #expect(ReadingPosition.row(at: updated, in: rows) == 1)
+        // Neither rounding on a round trip nor a later local copy
+        // makes a second move.
+        for offset in [-0.0001, 0, 60] {
+            let same = try await store.moveReadingPlace(viewID: view, to: (target.0 + offset, target.1))
+            #expect(!same.changed)
+        }
+    }
+
+    @Test func anotherDeviceCanReturnToTheEarlierPostAfterItsPositionChanges() {
+        let tracker = PlaceTracker(viewID: SavedView.allID)
+        let screen = SimScreen(height: 2)
+        screen.rows = rows
+        tracker.begin(with: place("late", at: 30))
+        tracker.open(on: screen, marker: nil)
+        #expect(screen.topKey == "c")
+        var chosen = place("late", at: 0.5)
+        chosen.move = 1
+        #expect(tracker.arrived(chosen, on: screen) == .followed)
+        #expect(screen.topKey == "late")
+        var echo = chosen
+        echo.sortDate += 0.0001
+        echo.move += 1
+        #expect(tracker.arrived(echo, on: screen) == .ignored)
+
+        // A second window opens before the write finishes. Its first
+        // delivery can still be the place that this move replaces.
+        let opening = PlaceTracker(viewID: SavedView.allID)
+        let old = place("late", at: 30)
+        opening.begin(with: old, writing: chosen)
+        opening.arrivedBeforeOpening(old)
+        opening.open(on: screen, marker: nil)
+        #expect(screen.topKey == "late")
+    }
 }

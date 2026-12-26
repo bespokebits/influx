@@ -41,8 +41,8 @@ private func markerKey(_ store: InfluxStore) async throws -> String? {
     try await store.lastReadMarker(viewID: SavedView.allID)?.mergeKey
 }
 
-private func markerOnX(at date: Date) throws -> FetchedSyncRecord {
-    let payload = LastReadMarkerPayload(viewID: SavedView.allID, mergeKey: "post:x", sortDate: date, updatedAt: lateFetch)
+private func marker(on id: String, at date: Date) throws -> FetchedSyncRecord {
+    let payload = LastReadMarkerPayload(viewID: SavedView.allID, mergeKey: "post:\(id)", sortDate: date, updatedAt: lateFetch)
     return FetchedSyncRecord(record: SyncRecord(type: .lastReadMarker, key: SavedView.allID, payload: try SyncCoding.encode(payload, for: .lastReadMarker)),
                              systemFields: Data("1".utf8))
 }
@@ -69,12 +69,76 @@ private func caughtUp(_ items: [Item]) async throws -> InfluxStore {
 }
 
 @Suite struct MarkerStaysPut {
+    @Test(arguments: [true, false])
+    func aLateMondayReceiptKeepsTuesdayQueuedWhileThursdayIsMissing(historyFirst: Bool) async throws {
+        let store = try InfluxStore.inMemory()
+        let view = SavedView.allID
+        try await store.save(sources: [source])
+        try await store.insert(Array(days.prefix(3)))
+        for change in try await store.pendingSyncChanges() {
+            let sent = try #require(try await store.syncRecordToSend(named: change.name))
+            try await store.didSaveSyncRecords([SavedSyncRecord(name: change.name, version: sent.version, systemFields: Data())])
+        }
+        try await store.startSyncServiceCarrier(server: "example", readerID: "reader", keyID: "key")
+        try await store.moveLastReadMarker(viewID: view, to: (start, days[0].mergeKey), at: start)
+        let name = SyncRecord.name(type: .lastReadMarker, key: view)
+        let monday = try #require(try await store.syncRecordToSend(named: name))
+        let entry = TimelineHistory.Entry(key: days[1].mergeKey, position: days[1].publishedAt,
+                                          first: days[1].fetchedAt, passed: [view])
+        let record = SyncRecord(type: .timelinePosition, key: TimelineHistory.bucket(entry.key),
+                                payload: try TimelineHistory.packed([entry]).payload)
+        let history = FetchedSyncRecord(record: record, systemFields: Data("history".utf8))
+        let thursday = try marker(on: "thu", at: days[3].publishedAt)
+        for (index, incoming) in (historyFirst ? [history, thursday] : [thursday, history]).enumerated() {
+            _ = try await store.mergeSyncServiceRecords([incoming], deletions: [], cursor: String(index), at: lateFetch)
+        }
+        #expect(try await markerKey(store) == "post:tue")
+        let tag = Data("monday".utf8)
+        try await store.didSaveSyncRecords([SavedSyncRecord(name: name, version: monday.version, systemFields: tag)])
+        let tuesday = try #require(try await store.syncRecordToSend(named: name))
+        #expect(tuesday.systemFields == tag)
+        #expect(tuesday.version != monday.version)
+        #expect(SyncCoding.decode(LastReadMarkerPayload.self, from: tuesday.record.payload)?.mergeKey == "post:tue")
+        let waiting = try await store.writer.read { db in try PendingLastReadMarker.fetchAll(db).map(\.mergeKey) }
+        #expect(waiting == ["post:thu"])
+        try await store.didSaveSyncRecords([SavedSyncRecord(name: name, version: tuesday.version, systemFields: Data("tuesday".utf8))])
+        let service = try await store.syncServiceOutgoing()
+        #expect(!service.saving.contains { $0.record.type == .lastReadMarker })
+        let saved = service.saving.map { SavedSyncRecord(name: $0.record.name, version: $0.version, systemFields: Data("ok".utf8)) }
+        _ = try await store.applySyncServiceAnswer(saved: saved, deleted: [], unknown: [], conflicts: [])
+        #expect(try await store.pendingSyncChanges().isEmpty)
+        #expect(try await store.syncServiceOutgoing().saving.isEmpty)
+        #expect(try await store.syncServiceOutgoing().deleting.isEmpty)
+        try await store.insert([days[3]])
+        #expect(try await markerKey(store) == "post:thu")
+    }
+
+    @Test func anICloudMarkerUsesPassedPostsThatAlreadyArrivedThroughPremium() async throws {
+        let phone = try InfluxStore.inMemory()
+        try await phone.save(sources: [source])
+        try await phone.insert(Array(days.prefix(3)))
+        try await phone.startSyncServiceCarrier(server: "example", readerID: "reader", keyID: "key")
+        let passed = TimelineHistory.Entry(key: days[1].mergeKey, position: days[1].publishedAt,
+                                           first: days[1].fetchedAt, passed: [SavedView.allID])
+        let history = SyncRecord(type: .timelinePosition, key: TimelineHistory.bucket(passed.key),
+                                 payload: try TimelineHistory.packed([passed]).payload)
+        _ = try await phone.mergeSyncServiceRecords([FetchedSyncRecord(record: history, systemFields: Data("first".utf8))],
+                                                     deletions: [], cursor: "1", at: lateFetch)
+        #expect(try await markerKey(phone) == nil)
+        // Thursday's post isn't on the phone. Tuesday is known to have
+        // been passed, but Wednesday has no such evidence.
+        _ = try await phone.mergeSyncRecords([marker(on: "thu", at: days[3].publishedAt)])
+        #expect(try await markerKey(phone) == "post:tue")
+        try await phone.insert([days[3]])
+        #expect(try await markerKey(phone) == "post:thu")
+    }
+
     /// The report: the reader read on to a post the Mac held below
     /// Thursday's. The phone had that post at its own date, on Monday, and
     /// its marker went there.
     @Test func aMarkerOnARowThatSitsEarlierHereDoesNotTakeTheReaderBack() async throws {
         let phone = try await caughtUp(days + early)
-        _ = try await phone.mergeSyncRecords([markerOnX(at: start + 3 * day + 0.001)])
+        _ = try await phone.mergeSyncRecords([marker(on: "x", at: start + 3 * day + 0.001)])
         #expect(try await unread(phone) == [])
         #expect(try await markerKey(phone) == "post:thu")
         // The sender is ahead in its own order, so only it speaks.
@@ -86,7 +150,7 @@ private func caughtUp(_ items: [Item]) async throws -> InfluxStore {
     @Test func theMarkerCountsOnceItsRowsPositionIsAgreed() async throws {
         let phone = try await caughtUp(days + [post("x", at: start + 600, fetched: lateFetch + 60)])
         let held = start + 3 * day + 0.001
-        _ = try await phone.mergeSyncRecords([markerOnX(at: held)])
+        _ = try await phone.mergeSyncRecords([marker(on: "x", at: held)])
         #expect(try await markerKey(phone) == "post:thu")
         _ = try await phone.mergeSyncRecords([position(of: "x", at: held, placed: lateFetch)])
         #expect(try await phone.rows().last?.mergeKey == "post:x")

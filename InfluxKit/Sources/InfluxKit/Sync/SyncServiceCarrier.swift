@@ -308,8 +308,8 @@ enum SyncServiceWork {
     /// server fields are never touched, and its outbox only gains: a place
     /// taken from Influx Sync may still go to iCloud from here, which is
     /// the same place and changes nothing there.
-    static func record(outcome: Outcome, of fetched: FetchedSyncRecord, state: SyncRecordState?, _ db: Database, at now: Date,
-                       into result: inout SyncMergeResult) throws {
+    static func record(outcome: Outcome, of fetched: FetchedSyncRecord, state: SyncRecordState?, positionChanged: Bool,
+                       _ db: Database, at now: Date, into result: inout SyncMergeResult) throws {
         let record = fetched.record
         var row = try SyncServiceRecordState.fetchOne(db, key: record.name) ?? SyncServiceRecordState(
             recordName: record.name, type: record.type, key: record.key, systemFields: nil, pending: nil, isDeleted: false)
@@ -326,7 +326,9 @@ enum SyncServiceWork {
             try updated.upsert(db)
             result.changed.insert(record.type)
         case .keptLocal:
-            if row.pending == nil { row.pending = try SyncLog.nextVersion(db) }
+            // Winning a conflict can raise the move count while the
+            // previous move is in flight on this very carrier.
+            if row.pending == nil || positionChanged { row.pending = try SyncLog.nextVersion(db) }
             result.toSend.append(PendingSyncChange(name: record.name, type: record.type, isDeletion: false))
             // iCloud gets what stood here too: the merge may have changed
             // it (a place's move count).

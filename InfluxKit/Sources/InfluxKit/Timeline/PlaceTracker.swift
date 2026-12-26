@@ -206,7 +206,7 @@ public final class PlaceTracker {
     /// the store can settle on that place again later.
     private func isFromBeforeTheMove(_ stored: ReadingPlace) -> Bool {
         defer { replacedByMove = nil }
-        return stored.identity == replacedByMove && stored.mergeKey != place?.mergeKey
+        return stored.identity == replacedByMove && stored.identity != place?.identity
     }
 
     /// Opens the screen on the reading place, or on the first row after
@@ -277,9 +277,9 @@ public final class PlaceTracker {
         let index = screen.rowToSave
         let row = rows[index]
         let known = place
-        if let known, known.mergeKey == row.mergeKey {
-            // Its row may have moved back since the place was set. Only
-            // seeing where it stands now counts as reaching the place.
+        // The reader can scroll back to the same post after sync moved
+        // it earlier. Like any move back, that requires seeing the place.
+        if let known, known.standsOn(mergeKey: row.mergeKey, sortDate: row.sortDate) {
             noteSeen(on: screen)
             return .nothing
         }
@@ -353,7 +353,7 @@ public final class PlaceTracker {
     /// shown its first rows: it opens there instead.
     public func arrivedBeforeOpening(_ stored: ReadingPlace) {
         guard !isFromBeforeTheMove(stored) else { return }
-        if let place, place.mergeKey == stored.mergeKey {
+        if let place, place.samePosition(as: stored) {
             take(stored)
             openingPlace = stored
             return
@@ -371,7 +371,7 @@ public final class PlaceTracker {
     /// it, by the rule.
     public func arrived(_ stored: ReadingPlace, on screen: some PlaceScreen) -> PlaceArrival {
         guard !isFromBeforeTheMove(stored) else { return .ignored }
-        if let place, place.mergeKey == stored.mergeKey {
+        if let place, place.samePosition(as: stored) {
             take(stored)
             return .ignored
         }
@@ -442,7 +442,7 @@ public final class PlaceTracker {
     public func rowsChanged(on screen: some PlaceScreen) {
         defer { if !moved { noteSeen(on: screen) } }
         guard let pending = unresolved else { return }
-        guard !moved, pending.mergeKey == place?.mergeKey else {
+        guard !moved, pending.identity == place?.identity else {
             note("place \(pending.mergeKey) let go: moved \(moved), place now \(place?.mergeKey ?? "none")")
             unresolved = nil
             return

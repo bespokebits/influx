@@ -543,19 +543,37 @@ public struct ReadingPlace: Codable, Sendable, Hashable, FetchableRecord, Persis
         self.device = device
     }
 
-    /// What tells one shared place from another: the row, and which move
-    /// put the place there.
+    /// Two devices can make the same numbered move to the same post
+    /// while holding it at different positions. Compare at store precision.
+    private static func milliseconds(_ date: Date) -> Double {
+        (date.timeIntervalSince1970 * 1_000).rounded()
+    }
+
     public struct Identity: Sendable, Hashable {
         public var move: Int
         public var mergeKey: String
 
-        public init(move: Int, mergeKey: String) {
+        private let millisecond: Double
+
+        public init(move: Int, mergeKey: String, sortDate: Date) {
             self.move = move
             self.mergeKey = mergeKey
+            millisecond = ReadingPlace.milliseconds(sortDate)
         }
     }
 
-    public var identity: Identity { Identity(move: move, mergeKey: mergeKey) }
+    public var identity: Identity { Identity(move: move, mergeKey: mergeKey, sortDate: sortDate) }
+
+    /// A row moved earlier by sync no longer stands for this place.
+    /// Keep the store's millisecond precision when a save comes back.
+    func standsOn(mergeKey: String, sortDate: Date) -> Bool {
+        self.mergeKey == mergeKey && Self.milliseconds(self.sortDate) <= Self.milliseconds(sortDate)
+    }
+
+    /// A new move count at the same position is just an acknowledgement.
+    func samePosition(as other: ReadingPlace) -> Bool {
+        mergeKey == other.mergeKey && Self.milliseconds(sortDate) == Self.milliseconds(other.sortDate)
+    }
 
     /// Whether this place is further along the timeline than `other`, by
     /// the dates the two carry and then by merge key, as rows are ordered.

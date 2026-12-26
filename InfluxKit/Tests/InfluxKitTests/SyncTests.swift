@@ -299,11 +299,11 @@ private struct Pair {
         #expect(on.changed)
         // And back, having seen the place it replaces: stands too.
         let seen = try #require(try await pair.phone.readingPlace(viewID: "all")).identity
-        #expect(seen == ReadingPlace.Identity(move: 2, mergeKey: "post:c"))
+        #expect(seen == ReadingPlace.Identity(move: 2, mergeKey: "post:c", sortDate: rows[2].sortDate))
         let chosen = try await pair.phone.moveReadingPlace(viewID: "all", to: (rows[0].sortDate, rows[0].mergeKey), knowing: .seen(seen))
         #expect(chosen.changed)
         try await pair.settle()
-        #expect(try await pair.mac.readingPlace(viewID: "all")?.identity == ReadingPlace.Identity(move: 3, mergeKey: "post:a"))
+        #expect(try await pair.mac.readingPlace(viewID: "all")?.identity == ReadingPlace.Identity(move: 3, mergeKey: "post:a", sortDate: rows[0].sortDate))
     }
 
     /// A move made here that iCloud hasn't had goes back on purpose from a
@@ -358,7 +358,7 @@ private struct Pair {
         try await pair.phone.moveReadingPlace(viewID: "all", to: (rows[2].sortDate, rows[2].mergeKey))
         try await pair.settle()
         let shared = try #require(try await pair.mac.readingPlace(viewID: "all"))
-        #expect(shared.identity == ReadingPlace.Identity(move: 2, mergeKey: "post:c"))
+        #expect(shared.identity == ReadingPlace.Identity(move: 2, mergeKey: "post:c", sortDate: rows[2].sortDate))
 
         // The earlier place arrives at the Mac again: the Mac's stays, and
         // waits to go up again.
@@ -375,10 +375,10 @@ private struct Pair {
         try await pair.phone.moveReadingPlace(viewID: "all", to: (rows[0].sortDate, rows[0].mergeKey), knowing: .seen(shared.identity))
         let back = try #require(try await pair.phone.readingPlace(viewID: "all"))
         _ = try await pair.mac.mergeSyncRecords([try arriving(back)])
-        #expect(try await pair.mac.readingPlace(viewID: "all")?.identity == ReadingPlace.Identity(move: 3, mergeKey: "post:a"))
+        #expect(try await pair.mac.readingPlace(viewID: "all")?.identity == ReadingPlace.Identity(move: 3, mergeKey: "post:a", sortDate: rows[0].sortDate))
         try await pair.settle()
-        #expect(try await pair.mac.readingPlace(viewID: "all")?.identity == ReadingPlace.Identity(move: 3, mergeKey: "post:a"))
-        #expect(try await pair.phone.readingPlace(viewID: "all")?.identity == ReadingPlace.Identity(move: 3, mergeKey: "post:a"))
+        #expect(try await pair.mac.readingPlace(viewID: "all")?.identity == ReadingPlace.Identity(move: 3, mergeKey: "post:a", sortDate: rows[0].sortDate))
+        #expect(try await pair.phone.readingPlace(viewID: "all")?.identity == ReadingPlace.Identity(move: 3, mergeKey: "post:a", sortDate: rows[0].sortDate))
     }
 
     /// A store from before moves were counted has no record of the place
@@ -403,7 +403,7 @@ private struct Pair {
         try Schema.migrator.migrate(db)
         let bases = try db.read { try ReadingPlaceBase.fetchAll($0) }
         #expect(bases.map(\.viewID) == ["sent"])
-        #expect(bases.first?.place.identity == ReadingPlace.Identity(move: 0, mergeKey: "post:b"))
+        #expect(bases.first?.place.identity == ReadingPlace.Identity(move: 0, mergeKey: "post:b", sortDate: Date(timeIntervalSince1970: 1_792_800_000)))
     }
 
     @Test func stayingOnTheSameRowChangesNothing() async throws {
@@ -952,8 +952,8 @@ private struct Pair {
 
         try await pair.phone.resetSync(uploadingEverything: true)
         try await pair.settle()
-        #expect(try await pair.phone.readingPlace(viewID: "all")?.identity == ReadingPlace.Identity(move: 2, mergeKey: "post:a"))
-        #expect(try await pair.mac.readingPlace(viewID: "all")?.identity == ReadingPlace.Identity(move: 2, mergeKey: "post:a"))
+        #expect(try await pair.phone.readingPlace(viewID: "all")?.identity == ReadingPlace.Identity(move: 2, mergeKey: "post:a", sortDate: rows[0].sortDate))
+        #expect(try await pair.mac.readingPlace(viewID: "all")?.identity == ReadingPlace.Identity(move: 2, mergeKey: "post:a", sortDate: rows[0].sortDate))
     }
 }
 
