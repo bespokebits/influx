@@ -38,12 +38,12 @@ import InfluxKit
     @Test func aLateRowShowsWhenItArrivedAfterItsOwnTime() async throws {
         let rows = try await rows()
         let b = try #require(rows["b"]), c = try #require(rows["c"])
-        let received = try #require(RowText.receivedDate(b))
+        let received = try #require(b.receivedAt)
         #expect(b.sortDate > c.sortDate)
         #expect(received == t0 + 2_400)
-        #expect(RowText.shownDate(b) == t0 + 1_200)
+        #expect(b.shownDate == t0 + 1_200)
         let time = RowText.time(b, type).string
-        #expect(time == " · \(RowText.shownDate(b).formatted(.dateTime.weekday(.abbreviated).hour().minute())) → \(received.formatted(.dateTime.hour().minute()))")
+        #expect(time == " · \(b.shownDate.formatted(.dateTime.weekday(.abbreviated).hour().minute())) → \(received.formatted(.dateTime.hour().minute()))")
         #expect(RowText.accessibilityLabel(b).contains("received \(received.formatted(.dateTime.hour().minute()))"))
     }
 
@@ -76,7 +76,7 @@ import InfluxKit
         #expect(RowHit.arrivalFrame(a, geometry: geometry) == nil)
         for (body, written) in [("a", t0 + 600), ("c", t0 + 1_800)] {
             let row = try #require(rows[body])
-            #expect(RowText.receivedDate(row) == nil)
+            #expect(row.receivedAt == nil)
             #expect(RowText.time(row, type).string == " · \(written.formatted(.dateTime.weekday(.abbreviated).hour().minute()))")
             #expect(RowText.laterLine(row, type) == nil && RowText.contextLine(row) == nil)
             #expect(!RowText.accessibilityLabel(row).contains("received"))

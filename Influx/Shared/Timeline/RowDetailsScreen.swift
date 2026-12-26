@@ -4,13 +4,9 @@
 // it, the positions iCloud moved it to, and the sync journal's lines that
 // name it. It is text the reader can copy into a report, as Copy
 // Diagnostics is; nothing leaves the device unless they do.
-import SwiftUI
-#if os(iOS)
-import UIKit
-#else
-import AppKit
-#endif
+import Foundation
 import InfluxKit
+import SwiftUI
 
 struct RowDetailsScreen: View {
     let store: InfluxStore
@@ -54,12 +50,7 @@ struct RowDetailsScreen: View {
 
     private func copy() {
         guard let text else { return }
-        #if os(iOS)
-        UIPasteboard.general.string = text
-        #else
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-        #endif
+        Pasteboard.copy(text)
         copied = true
     }
 
@@ -103,9 +94,9 @@ struct RowDetailsScreen: View {
         }
         return [
             "Shown from \(row.sourceTitle) (\(row.sourceID)), item \(row.id)",
-            "Header time \(stamp(RowText.shownDate(row)))",
+            "Header time \(stamp(row.shownDate))",
             "Published \(stamp(row.publishedAt)); posted \(stamp(row.postedAt)); boosted \(stamp(row.boostedAt))",
-            "First fetched here \(stamp(row.fetchedAt)); first on another device \(stamp(row.arrivedElsewhereAt)); arrow shows \(stamp(RowText.receivedDate(row)))",
+            "First fetched here \(stamp(row.fetchedAt)); first on another device \(stamp(row.arrivedElsewhereAt)); arrow shows \(stamp(row.receivedAt))",
             "Sits at \(stamp(row.sortDate))",
             "Read \(row.isRead ? "yes" : "no")",
         ]

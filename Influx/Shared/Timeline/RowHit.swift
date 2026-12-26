@@ -69,7 +69,7 @@ enum RowHit {
     /// received time's own line when it has one, else the header's time.
     /// Nil for a row that shows no received time.
     static func arrivalFrame(_ row: TimelineRow, geometry: RowGeometry) -> CGRect? {
-        guard RowText.receivedDate(row) != nil else { return nil }
+        guard row.receivedAt != nil else { return nil }
         return geometry.later ?? geometry.time
     }
 
@@ -129,7 +129,7 @@ enum RowHit {
             guard let pictures = PostPictures(in: row.media, openedAt: index) else { continue }
             actions.append((pictures.all.count == 1 ? "Open image" : "Open image \(pictures.opened + 1)", .image(pictures)))
         }
-        if RowText.receivedDate(row) != nil {
+        if row.receivedAt != nil {
             actions.append((row.isLate ? "Why is this time late?" : "Why this time?", .arrival(row)))
         }
         if let profile = RowText.profileURL(row) {

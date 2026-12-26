@@ -635,7 +635,7 @@ final class TimelineController {
                                          offset: { Double(model.offsets[$0]) },
                                          height: { Double(model.geometries[$0].height) })
         else { return scrollBack.mark?.sortDate }
-        return RowText.shownDate(model.rows[index])
+        return model.rows[index].shownDate
     }
 
     // MARK: - Find in timeline

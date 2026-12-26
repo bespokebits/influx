@@ -1030,7 +1030,8 @@ func aPassiveMoveBeforeTheSaveKeepsTheLastReaderPosition(find: Bool) async throw
 
 @MainActor
 private func waitFor(_ condition: () -> Bool) async throws {
-    for _ in 0..<1000 where !condition() {
+    for _ in 0..<1000 {
+        if condition() { break }
         try await Task.sleep(for: .milliseconds(10))
     }
     #expect(condition())
@@ -1265,9 +1266,9 @@ private func index(of key: String, in timeline: TimelineController) async throws
     // the screen they had got to.
     surface.scroll(to: bottom - surface.viewportHeight * 2)
     let atBottom = model.rows[model.row(at: bottom)]
-    #expect(surface.scrollBack == RowText.shownDate(atBottom))
+    #expect(surface.scrollBack == atBottom.shownDate)
     surface.scroll(to: model.offsets[model.count / 3])
-    #expect(surface.scrollBack == RowText.shownDate(atBottom))
+    #expect(surface.scrollBack == atBottom.shownDate)
 
     let back = surface.viewportTop
     timeline.jumpToScrollBack()
@@ -1276,7 +1277,7 @@ private func index(of key: String, in timeline: TimelineController) async throws
     // A jump like the others: Jump Back returns.
     timeline.jumpBack()
     #expect(isNear(surface.viewportTop, back))
-    #expect(surface.scrollBack == RowText.shownDate(atBottom))
+    #expect(surface.scrollBack == atBottom.shownDate)
 }
 
 /// The mark stays at the furthest place: going back up and partway down
@@ -1294,7 +1295,7 @@ private func index(of key: String, in timeline: TimelineController) async throws
     #expect(isNear(surface.viewportTop, model.offsets[middle]))
 
     surface.scroll(to: model.offsets[middle / 2])
-    #expect(surface.scrollBack == RowText.shownDate(model.rows[middle]))
+    #expect(surface.scrollBack == model.rows[middle].shownDate)
     // Partway back down, not as far as before: the mark doesn't move.
     surface.scroll(to: model.offsets[middle - 20])
     surface.scroll(to: model.offsets[middle / 3])
@@ -1307,7 +1308,7 @@ private func index(of key: String, in timeline: TimelineController) async throws
     surface.scroll(to: model.offsets[further])
     #expect(surface.scrollBack == nil)
     surface.scroll(to: model.offsets[middle])
-    #expect(surface.scrollBack == RowText.shownDate(model.rows[further]))
+    #expect(surface.scrollBack == model.rows[further].shownDate)
     timeline.jumpToScrollBack()
     #expect(isNear(surface.viewportTop, model.offsets[further]))
 }
@@ -1350,10 +1351,10 @@ private func index(of key: String, in timeline: TimelineController) async throws
     let model = timeline.model
     let index = try #require(model.index(of: boostKey))
     let row = model.rows[index]
-    try #require(RowText.shownDate(row) != row.sortDate)
+    try #require(row.shownDate != row.sortDate)
     try #require(isNear(surface.viewportTop, model.offsets[index]))
     surface.scroll(to: model.offsets[index / 2])
-    #expect(surface.scrollBack == RowText.shownDate(row))
+    #expect(surface.scrollBack == row.shownDate)
 }
 
 /// New rows arriving below a reader at the bottom don't bring the button
@@ -1374,7 +1375,7 @@ private func index(of key: String, in timeline: TimelineController) async throws
 
     // Back up, the button goes to where they were, not to the new rows.
     surface.scroll(to: bottom - surface.viewportHeight * 2)
-    #expect(surface.scrollBack == RowText.shownDate(atBottom))
+    #expect(surface.scrollBack == atBottom.shownDate)
     timeline.jumpToScrollBack()
     #expect(isNear(surface.viewportTop, bottom))
 }
@@ -1399,14 +1400,14 @@ private func index(of key: String, in timeline: TimelineController) async throws
     let back = model.rows[10]
     try await store.moveReadingPlace(viewID: timeline.viewID, to: (back.sortDate, back.mergeKey), at: Date().addingTimeInterval(1))
     try await waitFor { isNear(surface.viewportTop, model.offsets[10]) }
-    #expect(surface.scrollBack == RowText.shownDate(model.rows[further]))
+    #expect(surface.scrollBack == model.rows[further].shownDate)
 
     let ahead = model.rows[middle + 60]
     try await store.moveReadingPlace(viewID: timeline.viewID, to: (ahead.sortDate, ahead.mergeKey), at: Date().addingTimeInterval(2))
     try await waitFor { isNear(surface.viewportTop, model.offsets[middle + 60]) }
     #expect(surface.scrollBack == nil)
     surface.scroll(to: model.offsets[middle])
-    #expect(surface.scrollBack == RowText.shownDate(ahead))
+    #expect(surface.scrollBack == ahead.shownDate)
 }
 
 /// Once the screen is on another day than the mark's post, the button
@@ -1429,7 +1430,7 @@ private func index(of key: String, in timeline: TimelineController) async throws
     try #require(model.rows.first?.mergeKey == oldKey)
     let bottom = model.totalHeight - surface.viewportHeight
     let atBottom = model.rows[model.row(at: bottom)]
-    let markTime = RowText.shownDate(atBottom)
+    let markTime = atBottom.shownDate
     // Today is the mark's day, so only the screen's day can bring the day in.
     timeline.now = { markTime }
 

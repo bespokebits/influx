@@ -113,19 +113,21 @@ import Testing
         #expect(!status.isCatchingUp)
     }
 
-    /// Each catch-up has its own number, so one that ran long doesn't
-    /// stop the next from holding the place.
-    @Test func eachCatchUpIsCountedOnce() async throws {
+    @Test func repeatedStartsEndOneCatchUpAndTheNextStillRuns() {
         let status = SyncStatus(minimumShown: .zero)
-        #expect(status.catchUp == 0)
+        var ended: [SyncStatus.Phase] = []
+        status.onCaughtUp = { ended.append($0) }
         status.finished(failure: nil, began: .now())
-        #expect(status.catchUp == nil)
+        #expect(ended == [.synced])
         status.began()
         status.began()
-        #expect(status.catchUp == 1)
+        #expect(status.isCatchingUp && ended == [.synced])
         status.finished(failure: nil, began: .now())
+        #expect(ended == [.synced, .synced])
         status.began()
-        #expect(status.catchUp == 2)
+        #expect(status.isCatchingUp)
+        status.finished(failure: nil, began: .now())
+        #expect(ended == [.synced, .synced, .synced])
     }
 
     /// The status panel: when sync last worked, the latest problems with

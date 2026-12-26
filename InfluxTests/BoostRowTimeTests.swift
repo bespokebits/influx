@@ -46,7 +46,7 @@ import InfluxKit
         try await store.insert([boost("a", written: written, boosted: boosted, fetched: boosted + 5)])
         let row = try #require(try await store.rows().first)
         #expect(RowText.boostDate(row) == boosted)
-        #expect(RowText.receivedDate(row) == nil)
+        #expect(row.receivedAt == nil)
         #expect(RowText.time(row, type).string == " · \(written.formatted(day)) 🚀 \(boosted.formatted(clock))")
         #expect(RowText.contextLine(row) == "Boosted by Ben")
         #expect(RowText.accessibilityLabel(row).contains("boosted \(boosted.formatted(clock))"))
@@ -64,7 +64,7 @@ import InfluxKit
         #expect(try await store.moveLastReadMarker(viewID: SavedView.allID, to: (c.sortDate, c.mergeKey)))
         try await refresh(store, [boost("b", written: t0, boosted: t0 + 1_200, fetched: t0 + 2_400)], at: t0 + 2_400)
         let b = try #require(try await store.rows().first { $0.body == "b" })
-        let received = try #require(RowText.receivedDate(b))
+        let received = try #require(b.receivedAt)
         #expect(RowText.boostDate(b) == t0 + 1_200)
         let line = try #require(RowText.laterLine(b, type)).string
         #expect(line == "🚀 \((t0 + 1_200).formatted(clock)) → \(received.formatted(clock))")

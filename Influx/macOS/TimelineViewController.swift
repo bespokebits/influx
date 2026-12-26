@@ -595,8 +595,7 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
             pasteboard.setString(url.absoluteString, forType: .URL)
             pasteboard.setString(url.absoluteString, forType: .string)
         case .copyText:
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(ItemMenu.text(of: row), forType: .string)
+            Pasteboard.copy(ItemMenu.text(of: row))
         case .share:
             guard let url = ItemMenu.originalURL(row), let frame = timeline.visibleFrame(of: row) else { return }
             NSSharingServicePicker(items: [url]).show(relativeTo: frame, of: collectionView, preferredEdge: .minY)

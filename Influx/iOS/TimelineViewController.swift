@@ -572,7 +572,7 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
             guard let url = ItemMenu.originalURL(row) else { return }
             UIPasteboard.general.url = url
         case .copyText:
-            UIPasteboard.general.string = ItemMenu.text(of: row)
+            Pasteboard.copy(ItemMenu.text(of: row))
         case .share:
             guard presentedViewController == nil, let url = ItemMenu.originalURL(row) else { return }
             let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)

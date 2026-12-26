@@ -30,9 +30,9 @@ import InfluxKit
         let late = try #require(try await store.rows().last)
         #expect(late.body == "late")
         #expect(late.sortDate > read.sortDate)
-        let header = RowText.header(late, Typography(scale: 1)).string
+        let time = RowText.time(late, Typography(scale: 1)).string
         let received = RowText.laterText(boosted + 120, after: posted)
-        #expect(header.hasSuffix("\(posted.formatted(.dateTime.weekday(.abbreviated).hour().minute())) → \(received)"))
+        #expect(time == " · \(posted.formatted(.dateTime.weekday(.abbreviated).hour().minute())) → \(received)")
     }
 }
 

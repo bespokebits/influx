@@ -439,7 +439,10 @@ private struct Outbox {
         let slow = SlowInboxAccount()
         let outbox = SammyInboxOutbox(store: store, account: { _ in slow })
         #expect(await outbox.bookmarked(.success(capture()), limit: .milliseconds(50)) == .waiting(.offline))
-        try await Task.sleep(for: .milliseconds(600))
+        let sent = await withDeadline(.milliseconds(600)) {
+            try? await store.observeSammyInboxSummary(accountID, since: .distantPast).first { $0.sent > 0 }
+        }
+        #expect(sent == SammyInboxSummary(isOn: true, sent: 1))
         #expect(try await store.sammyInboxSummary(accountID, since: .distantPast).sent == 1)
     }
 }

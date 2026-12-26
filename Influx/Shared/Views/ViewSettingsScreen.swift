@@ -1,10 +1,5 @@
 import InfluxKit
 import SwiftUI
-#if os(iOS)
-import UIKit
-#else
-import AppKit
-#endif
 
 struct ViewSettingsScreen: View {
     let store: InfluxStore
@@ -77,12 +72,7 @@ struct ViewSettingsScreen: View {
                 .accessibilityIdentifier("transfer-export")
             } else {
                 Button("Copy Document", systemImage: "doc.on.doc") {
-                    #if os(iOS)
-                    UIPasteboard.general.string = text
-                    #else
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(text, forType: .string)
-                    #endif
+                    Pasteboard.copy(text)
                     message = "Copied to the clipboard."
                 }
                 .accessibilityIdentifier("transfer-copy")

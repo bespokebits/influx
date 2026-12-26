@@ -9,15 +9,6 @@ import AppKit
 import InfluxKit
 
 enum RowText {
-    /// The whole header on one line: "Name  @handle · time". A row uses it
-    /// when it fits; otherwise the handle drops to its own line below
-    /// (`headerName`, `handle`), so the name and time are never cut.
-    static func header(_ row: TimelineRow, _ type: Typography) -> NSAttributedString {
-        let text = headerName(row, type, withHandle: true)
-        text.append(time(row, type))
-        return text
-    }
-
     /// The name, followed by the handle when it shares the name's line.
     static func headerName(_ row: TimelineRow, _ type: Typography, withHandle: Bool) -> NSMutableAttributedString {
         let text = NSMutableAttributedString(string: row.authorName, attributes: attributes(type.meta, Broadsheet.ink, singleLine: true))
@@ -40,7 +31,7 @@ enum RowText {
     /// header too narrow to hold them: they then take a line of their own
     /// (`laterLine`).
     static func time(_ row: TimelineRow, _ type: Typography, withLater: Bool = true) -> NSAttributedString {
-        let text = NSMutableAttributedString(string: " · \(shownDate(row).formatted(.dateTime.weekday(.abbreviated).hour().minute()))",
+        let text = NSMutableAttributedString(string: " · \(row.shownDate.formatted(.dateTime.weekday(.abbreviated).hour().minute()))",
                                              attributes: attributes(type.meta, Broadsheet.ink2, singleLine: true))
         if withLater, let later = later(row, type, singleLine: true) {
             text.append(NSAttributedString(string: " ", attributes: attributes(type.meta, Broadsheet.ink2, singleLine: true)))
@@ -57,10 +48,10 @@ enum RowText {
     }
 
     private static func later(_ row: TimelineRow, _ type: Typography, singleLine: Bool) -> NSAttributedString? {
-        let boosted = boostDate(row), received = receivedDate(row)
+        let boosted = boostDate(row), received = row.receivedAt
         guard boosted != nil || received != nil else { return nil }
         let text = NSMutableAttributedString()
-        var previous = shownDate(row)
+        var previous = row.shownDate
         if let boosted {
             text.append(NSAttributedString(string: "🚀 \(laterText(boosted, after: previous))",
                                            attributes: attributes(type.meta, Broadsheet.ink2, singleLine: singleLine)))
@@ -81,14 +72,8 @@ enum RowText {
     /// time of its own (`TimelineRow.hasUndatedBoost`).
     static func boostDate(_ row: TimelineRow) -> Date? {
         guard !row.boostedBy.isEmpty, let boosted = row.boostedAt,
-              boosted.timeIntervalSince(shownDate(row)) >= 60 else { return nil }
+              boosted.timeIntervalSince(row.shownDate) >= 60 else { return nil }
         return boosted
-    }
-
-    /// When a row that sits away from its own time arrived on this device
-    /// (`TimelineRow.receivedAt`). Nil for any other row.
-    static func receivedDate(_ row: TimelineRow) -> Date? {
-        row.receivedAt
     }
 
     /// A later time, with its day only when that differs from the time
@@ -97,12 +82,6 @@ enum RowText {
         Calendar.current.isDate(later, inSameDayAs: earlier)
             ? later.formatted(.dateTime.hour().minute())
             : later.formatted(.dateTime.weekday(.abbreviated).hour().minute())
-    }
-
-    /// The time a row shows: when its post was written
-    /// (`TimelineRow.shownDate`).
-    static func shownDate(_ row: TimelineRow) -> Date {
-        row.shownDate
     }
 
     /// The handle on a line of its own, for when it doesn't fit beside the
@@ -162,14 +141,14 @@ enum RowText {
             if let image = quote.image { parts.append(mediaLabel(image)) }
         }
         parts += row.media.map(mediaLabel)
-        let posted = shownDate(row)
+        let posted = row.shownDate
         var times = [posted.formatted(date: .abbreviated, time: .shortened)]
         var previous = posted
         if let boosted = boostDate(row) {
             times.append("boosted \(laterText(boosted, after: previous))")
             previous = boosted
         }
-        if let received = receivedDate(row) {
+        if let received = row.receivedAt {
             times.append("\(row.hasUndatedBoost ? "boosted, " : "")received \(laterText(received, after: previous))\(row.isLate ? ", late" : "")")
         }
         parts.append(times.count == 1 ? times[0] : "Posted " + times.joined(separator: ", "))

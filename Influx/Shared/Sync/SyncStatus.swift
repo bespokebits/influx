@@ -32,9 +32,6 @@ final class SyncStatus {
     /// the timeline holds its reading place until then, so a newer one
     /// from another device can arrive first.
     var isCatchingUp: Bool { phase == .starting || phase == .syncing }
-    /// Which catch-up is under way, counting from 0 at launch, or nil.
-    var catchUp: Int? { isCatchingUp ? round : nil }
-    @ObservationIgnored private var round = 0
 
     /// What the sync status panel shows.
     struct Problem: Equatable {
@@ -73,7 +70,6 @@ final class SyncStatus {
     func began() {
         settling?.cancel()
         settling = nil
-        if !isCatchingUp { round += 1 }
         // Start-up keeps its own animation until its first sync lands.
         if phase != .starting { phase = .syncing }
         // The circling counts from the first request; only passes begun
