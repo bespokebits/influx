@@ -98,7 +98,6 @@ export async function certificate(options: {
   signer: CryptoKey;
   serial?: Uint8Array;
   algorithm?: string;
-  notBefore?: Date;
   notAfter?: Date;
   extensions?: Uint8Array[];
 }): Promise<Uint8Array> {
@@ -110,7 +109,7 @@ export async function certificate(options: {
     integer(options.serial ?? crypto.getRandomValues(new Uint8Array(8))),
     algorithmId,
     name(options.issuer),
-    seq(utcTime(options.notBefore ?? new Date(Date.now() - 86_400_000)), utcTime(options.notAfter ?? new Date(Date.now() + 86_400_000))),
+    seq(utcTime(new Date(Date.now() - 86_400_000)), utcTime(options.notAfter ?? new Date(Date.now() + 86_400_000))),
     name(options.subject),
     options.spki,
     ...(options.extensions?.length ? [explicit(3, seq(...options.extensions))] : []),
@@ -154,7 +153,6 @@ export const AAGUID_PRODUCTION = concat(enc.encode("appattest"), new Uint8Array(
 export const AAGUID_DEVELOPMENT = enc.encode("appattestdevelop");
 
 export interface Pki {
-  root: Keys;
   rootCertificate: Uint8Array;
   intermediate: Keys;
   intermediateCertificate: Uint8Array;
@@ -282,7 +280,6 @@ export async function makePki(rootName = "Test App Attestation Root CA"): Promis
   const rootCertificate = await certificate({ subject: rootName, issuer: rootName, spki: root.spki, signer: root.privateKey });
   const receipt = await makeReceiptPki();
   return {
-    root,
     rootCertificate,
     intermediate,
     intermediateCertificate: await certificate({
@@ -543,7 +540,6 @@ export function namespace(make: (state: State) => { fetch(request: Request): Pro
   return {
     binding,
     storage: (name: string) => entry(name).storage,
-    names: () => [...objects.keys()],
     /** Fires the object's alarm as a Durable Object does: it is cleared, then `alarm()` runs. */
     fireAlarm: async (name: string) => {
       const { object, storage } = entry(name);

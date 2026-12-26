@@ -32,7 +32,6 @@ final class FakePlaceServer: @unchecked Sendable {
     private var _puts = 0
     private var _requests = 0
     private var _lapsed = false
-    private var _onChange: (@Sendable () -> Void)?
 
     /// Every request body and answer body, oldest first.
     var bodies: [Data] { lock.withLock { _bodies } }
@@ -47,9 +46,6 @@ final class FakePlaceServer: @unchecked Sendable {
         get { lock.withLock { _lapsed } }
         set { lock.withLock { _lapsed = newValue } }
     }
-    /// Runs after a `PUT` changed something, as the server sends
-    /// `place.changed`.
-    func onChange(_ action: (@Sendable () -> Void)?) { lock.withLock { _onChange = action } }
 
     var http: FakeHTTPClient {
         FakeHTTPClient { [self] request in try answer(request) }
@@ -76,13 +72,12 @@ final class FakePlaceServer: @unchecked Sendable {
                   changes.save.allSatisfy({ SyncServiceContract.PlaceLimit.isID($0.id) && $0.sealed.count <= SyncServiceContract.PlaceLimit.sealedBytes }),
                   changes.delete.allSatisfy(SyncServiceContract.PlaceLimit.isID)
             else { return .init(status: 400, text: #"{"error":"bad_request"}"#) }
-            let (result, changed) = lock.withLock { apply(changes) }
+            let result = lock.withLock { apply(changes) }
             let answer = try SyncServiceCoding.encoder().encode(result)
             lock.withLock {
                 _puts += 1
                 _bodies += [body, answer]
             }
-            if changed { lock.withLock { _onChange }?() }
             return .init(status: 200, headers: ["Content-Type": "application/json"], body: answer)
         default:
             let after = components.queryItems?.first { $0.name == "after" }?.value.flatMap(Int.init) ?? 0
@@ -100,10 +95,9 @@ final class FakePlaceServer: @unchecked Sendable {
         }
     }
 
-    private func apply(_ changes: SealedPlaceChanges) -> (SealedPlaceResult, Bool) {
+    private func apply(_ changes: SealedPlaceChanges) -> SealedPlaceResult {
         let previous = seq
         var result = SealedPlaceResult()
-        var changed = false
         for save in changes.save {
             let row = rows[save.id]
             if let tag = save.tag {
@@ -123,20 +117,18 @@ final class FakePlaceServer: @unchecked Sendable {
             tagCounter += 1
             rows[save.id] = Row(sealed: save.sealed, tag: tagCounter, seq: seq)
             result.saved.append(.init(id: save.id, tag: String(tagCounter)))
-            changed = true
         }
         for id in changes.delete {
             if rows[id]?.sealed != nil {
                 seq += 1
                 rows[id] = Row(sealed: nil, tag: rows[id]!.tag, seq: seq)
-                changed = true
             }
             result.deleted.append(id)
         }
         if returnsCursors, changes.delete.isEmpty, !changes.save.isEmpty, result.saved.count == changes.save.count {
             result.advance = .init(previous: String(previous), next: String(seq))
         }
-        return (result, changed)
+        return result
     }
 }
 
@@ -198,10 +190,10 @@ extension SyncServicePlaceKey {
 }
 
 extension SyncServicePlaceKeys {
-    /// Keys kept in memory, holding `key` when given.
-    static func test(_ key: SyncServicePlaceKey? = .test()) -> SyncServicePlaceKeys {
+    /// Keys kept in memory, holding `key`.
+    static func test(_ key: SyncServicePlaceKey = .test()) -> SyncServicePlaceKeys {
         let store = InMemoryCredentialStore()
-        if let key { try? store.save(key, for: SyncServicePlaceKeys.account) }
+        try? store.save(key, for: SyncServicePlaceKeys.account)
         return SyncServicePlaceKeys(store: store, cipher: .fake())
     }
 }

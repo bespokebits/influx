@@ -5,22 +5,6 @@ import FoundationNetworking
 import Testing
 @testable import InfluxKit
 
-/// A clock a test moves by hand.
-private final class DirectClock: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: Date
-
-    init(_ date: Date) {
-        value = date
-    }
-
-    var now: Date { lock.withLock { value } }
-
-    func advance(_ seconds: TimeInterval) {
-        lock.withLock { value += seconds }
-    }
-}
-
 /// A Sammy server that answers direct sources (ADR 0040) as a test says,
 /// grants any attachment, and serves the grants' bytes; and the source's
 /// public media servers, at `media.example.org` and `video.example.org`.
@@ -30,7 +14,7 @@ private final class DirectServer: @unchecked Sendable {
     static let imageBytes = Data(repeating: 0x49, count: 48)
     static let video = Data((0..<200).map { UInt8($0) })
 
-    let clock: DirectClock
+    let clock: TestClock
     private let lock = NSLock()
     /// The answer for one ID, or nil for the server's own default (an image
     /// at three sizes, for 15 minutes).
@@ -40,7 +24,7 @@ private final class DirectServer: @unchecked Sendable {
     /// How a media server answers a path, or nil for its default.
     private var mediaAnswer: @Sendable (URLRequest) -> FakeHTTPClient.Response? = { _ in nil }
 
-    init(clock: DirectClock) {
+    init(clock: TestClock) {
         self.clock = clock
     }
 
@@ -173,22 +157,13 @@ private extension Array where Element: Sendable {
     }
 }
 
-/// Waits, a little at a time, until `condition` holds; fails after 5 seconds.
-private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
-    for _ in 0..<1000 {
-        if await condition() { return }
-        try? await Task.sleep(for: .milliseconds(5))
-    }
-    Issue.record("never happened", sourceLocation: sourceLocation)
-}
-
 @Suite struct SammyDirectMediaTests {
     private static let server: [UInt8] = [93, 184, 216, 34]
     private static let mediaServer: [UInt8] = [203, 0, 114, 7]
 
     /// The grants of the contract's account, reading direct media through
     /// `http` with the media hosts at `mediaAddresses`.
-    private static func grants(_ http: any HTTPClient, clock: DirectClock, tally: SammyMediaTally = SammyMediaTally(),
+    private static func grants(_ http: any HTTPClient, clock: TestClock, tally: SammyMediaTally = SammyMediaTally(),
                                mediaAddresses: [String: [[UInt8]]] = [:], sourcesTimeout: Duration = .seconds(5)) throws -> SammyMediaGrants {
         let session = RichFixtures.session()
         let credentials = InMemoryCredentialStore()
@@ -213,12 +188,12 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
     // MARK: Batches
 
     @Test func rowsAboutToShowAskTogetherAndTheAnswersAreKept() async throws {
-        let clock = DirectClock(RichFixtures.now)
+        let clock = TestClock(RichFixtures.now)
         let server = DirectServer(clock: clock)
         let http = FakeHTTPClient(server.handler())
         let grants = try Self.grants(http, clock: clock)
         for id in ["a-1", "a-2", "a-3"] { grants.warm(Self.reference(id)) }
-        await eventually { http.requests.contains { $0.isSources } }
+        await waitForMedia { http.requests.contains { $0.isSources } }
         async let first = Self.load(grants, "a-1")
         async let second = Self.load(grants, "a-2")
         async let third = Self.load(grants, "a-3")
@@ -243,12 +218,12 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
     }
 
     @Test func fiftyIDsAtMostGoInOneBatch() async throws {
-        let clock = DirectClock(RichFixtures.now)
+        let clock = TestClock(RichFixtures.now)
         let server = DirectServer(clock: clock)
         let http = FakeHTTPClient(server.handler())
         let grants = try Self.grants(http, clock: clock)
         for n in 0..<60 { grants.warm(Self.reference("m-\(n)")) }
-        await eventually { http.requests.filter(\.isSources).count == 2 }
+        await waitForMedia { http.requests.filter(\.isSources).count == 2 }
         let sizes = try http.requests.filter(\.isSources).map { request in
             (try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: [String]])?["ids"]?.count ?? 0
         }
@@ -256,7 +231,7 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
     }
 
     @Test func aThreadsMediaIsAskedForByItsThread() async throws {
-        let clock = DirectClock(RichFixtures.now)
+        let clock = TestClock(RichFixtures.now)
         let http = FakeHTTPClient(DirectServer(clock: clock).handler())
         let grants = try Self.grants(http, clock: clock)
         _ = try await grants.data(for: Self.reference("t-1", thread: "thread-1"), upTo: 1_000_000, timeout: .seconds(10), pixels: 700)
@@ -267,7 +242,7 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
     // MARK: Direct loads
 
     @Test func theSmallestImageAtLeastTheDrawnSizeLoadsWithNoCredential() async throws {
-        let clock = DirectClock(RichFixtures.now)
+        let clock = TestClock(RichFixtures.now)
         let tally = SammyMediaTally()
         let http = FakeHTTPClient(DirectServer(clock: clock).handler())
         let grants = try Self.grants(http, clock: clock, tally: tally)
@@ -302,7 +277,7 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
             { _ in .init(status: 302, headers: ["Location": "https://inside.example.net/x.jpg"]) },
         ]
         for (index, failure) in failures.enumerated() {
-            let clock = DirectClock(RichFixtures.now)
+            let clock = TestClock(RichFixtures.now)
             let tally = SammyMediaTally()
             let server = DirectServer(clock: clock)
             server.media(failure)
@@ -324,7 +299,7 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
     /// load goes there again, until it happens twice while the grant's
     /// bytes do arrive.
     @Test func aSourceThatGaveNoAnswerIsTriedAgainAndGivenUpAfterTwo() async throws {
-        let clock = DirectClock(RichFixtures.now)
+        let clock = TestClock(RichFixtures.now)
         let tally = SammyMediaTally()
         let server = DirectServer(clock: clock), lost = Flag(), offline = Flag()
         let answers = server.handler()
@@ -357,7 +332,7 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
     }
 
     @Test func aLoadItsRowStoppedWaitingForIsNoFailureOfTheSource() async throws {
-        let clock = DirectClock(RichFixtures.now)
+        let clock = TestClock(RichFixtures.now)
         let tally = SammyMediaTally()
         let gate = DirectGate()
         let server = DirectServer(clock: clock)
@@ -367,7 +342,7 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
         }
         let grants = try Self.grants(http, clock: clock, tally: tally)
         let load = Task { try await Self.load(grants, "c-1") }
-        await eventually { http.requests.contains { $0.isDirect } }
+        await waitForMedia { http.requests.contains { $0.isDirect } }
         load.cancel()
         gate.open()
         _ = try? await load.value
@@ -378,7 +353,7 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
     }
 
     @Test func aSourceAtAPrivateAddressIsNeverReached() async throws {
-        let clock = DirectClock(RichFixtures.now)
+        let clock = TestClock(RichFixtures.now)
         let http = FakeHTTPClient(DirectServer(clock: clock).handler())
         let grants = try Self.grants(http, clock: clock, mediaAddresses: ["media.example.org": [[192, 168, 1, 20]]])
         #expect(try await Self.load(grants, "p-1") == DirectServer.grantBytes)
@@ -389,7 +364,7 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
         let hostile = ["http://media.example.org/a.jpg", "https://127.0.0.1/a.jpg", "https://localhost/a.jpg", "https://nas.local/a.jpg",
                        "https://reader:fictional@media.example.org/a.jpg", "https://media.example.org:8443/a.jpg",
                        "https://media.example.org/a.jpg#x", "https://[::1]/a.jpg"]
-        let clock = DirectClock(RichFixtures.now)
+        let clock = TestClock(RichFixtures.now)
         let server = DirectServer(clock: clock)
         server.answer { id in
             guard let index = Int(id.dropFirst(2)) else { return nil }
@@ -405,7 +380,7 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
     }
 
     @Test func goneNeedsNoGrant() async throws {
-        let clock = DirectClock(RichFixtures.now)
+        let clock = TestClock(RichFixtures.now)
         let server = DirectServer(clock: clock)
         server.answer { id in ["id": id, "use": "gone"] }
         let http = FakeHTTPClient(server.handler())
@@ -415,7 +390,7 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
     }
 
     @Test func useAGrantReadsThroughTheGrant() async throws {
-        let clock = DirectClock(RichFixtures.now)
+        let clock = TestClock(RichFixtures.now)
         let server = DirectServer(clock: clock)
         server.answer { id in ["id": id, "use": "grant"] }
         let http = FakeHTTPClient(server.handler())
@@ -428,7 +403,7 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
     }
 
     @Test func aPicturesDirectLoadSpendsNoGrantAllowance() async throws {
-        let clock = DirectClock(RichFixtures.now)
+        let clock = TestClock(RichFixtures.now)
         let tally = SammyMediaTally()
         let http = FakeHTTPClient(DirectServer(clock: clock).handler())
         let grants = try Self.grants(http, clock: clock, tally: tally)
@@ -441,7 +416,7 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
 
     @Test func aServerWithoutTheRouteIsReadAsBeforeAndNotAskedAgainSoon() async throws {
         for status in [404, 403, 405] {
-            let clock = DirectClock(RichFixtures.now)
+            let clock = TestClock(RichFixtures.now)
             let server = DirectServer(clock: clock)
             server.sources(status: status)
             let http = FakeHTTPClient(server.handler())
@@ -460,7 +435,7 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
     /// The server answers a feed or a thread that is gone as it answers a
     /// route it doesn't have, so a refusal holds for what was asked about.
     @Test func aRefusalForOneFeedOrThreadLeavesTheOthersDirect() async throws {
-        let clock = DirectClock(RichFixtures.now)
+        let clock = TestClock(RichFixtures.now)
         let answers = DirectServer(clock: clock).handler()
         let http = FakeHTTPClient { request in
             let gone = request.isSources && (request.url?.path.contains("/gone-feed/") == true || request.url?.query() == "thread=gone")
@@ -481,7 +456,7 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
     }
 
     @Test func aBatchTheServerStallsOnLeavesTimeForTheGrant() async throws {
-        let clock = DirectClock(RichFixtures.now)
+        let clock = TestClock(RichFixtures.now)
         let http = StallingSources(FakeHTTPClient(DirectServer(clock: clock).handler()))
         let grants = try Self.grants(http, clock: clock, sourcesTimeout: .milliseconds(200))
         // Well inside the caller's own deadline, through the grant.
@@ -498,7 +473,7 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
     }
 
     @Test func aBatchThatFailsFallsBackWithoutGivingUpOnTheRoute() async throws {
-        let clock = DirectClock(RichFixtures.now)
+        let clock = TestClock(RichFixtures.now)
         let server = DirectServer(clock: clock)
         server.sources(status: 502)
         let http = FakeHTTPClient(server.handler())
@@ -511,7 +486,7 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
     // MARK: Video
 
     @Test func aVideoPlaysFromItsSourceEveryRangeFromTheSameFile() async throws {
-        let clock = DirectClock(RichFixtures.now)
+        let clock = TestClock(RichFixtures.now)
         let server = DirectServer(clock: clock)
         server.answer { id in
             ["id": id, "use": "direct", "kind": "video", "expiresAt": server.expiry,
@@ -539,7 +514,7 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
     }
 
     @Test func aVideoWhoseFirstRangeFailsPlaysThroughItsGrant() async throws {
-        let clock = DirectClock(RichFixtures.now)
+        let clock = TestClock(RichFixtures.now)
         let server = DirectServer(clock: clock)
         server.answer { id in
             ["id": id, "use": "direct", "kind": "video", "expiresAt": server.expiry,

@@ -9,9 +9,9 @@ import Testing
 /// the server and copied verbatim), and what the rest of the rich feed
 /// tests share.
 enum RichFixtures {
-    static let origin = "https://example.com"
-    static let subject = "AbCdEfGhIjKlMnOpQrStUv"
-    static let accountID = "\(subject)@example.com"
+    static let origin = SammyContract.origin
+    static let subject = SammyContract.subject
+    static let accountID = SammyContract.accountID
     static let richFeedID = "0193a1b2-0000-7000-8000-00000000f003"
     static let richFeedURL = "\(origin)/api/v1/feeds/\(richFeedID)"
     static let secondPageURL = "\(richFeedURL)?before=contract-page-2"
@@ -22,8 +22,8 @@ enum RichFixtures {
     /// A time within a week of every post in the pages.
     static let now = FeedDate.iso8601("2026-11-05T00:00:00Z")!
 
-    static func data(_ name: String, in folder: String = "Fixtures/SammyRichContract") throws -> Data {
-        let url = try #require(Bundle.module.url(forResource: name, withExtension: nil, subdirectory: folder))
+    static func data(_ name: String) throws -> Data {
+        let url = try #require(Bundle.module.url(forResource: name, withExtension: nil, subdirectory: "Fixtures/SammyRichContract"))
         return try Data(contentsOf: url)
     }
 
@@ -163,7 +163,7 @@ enum RichFixtures {
             }
         }
         // An article body served as rich is refused too.
-        let article = try Files.data("feed-page-1.json", in: "Fixtures/SammyContract")
+        let article = try SammyContract.data("feed-page-1.json")
         let http = Files.answering(article, headers: try Files.headers("page"))
         await #expect(throws: ConnectorError.badResponse("not a rich feed page")) {
             try await Files.connector(http).fetch(Files.request(Files.source(nil)), from: Files.source(nil))
@@ -205,7 +205,7 @@ enum RichFixtures {
         #expect(throws: ConnectorError.self) {
             try SammyFeedList.decode(Files.data("rich-feed-list-oauth.json"), Files.response(Files.articleListHeaders), now: Files.now)
         }
-        let legacy = try SammyFeedList.decode(Files.data("feed-list-oauth.json", in: "Fixtures/SammyContract"),
+        let legacy = try SammyFeedList.decode(SammyContract.data("feed-list-oauth.json"),
                                               Files.response(Files.articleListHeaders), now: Files.now)
         #expect(legacy.feeds.count == 2 && legacy.feeds.allSatisfy { $0.itemKind == nil })
     }
@@ -360,7 +360,7 @@ enum RichFixtures {
     @Test func aCatchUpInAFormatTheFeedNoLongerHoldsStartsFromTheTop() async throws {
         let source = Files.source(.article)
         let saved = SammyFeedConnector.Validators(etag: nil, resume: Files.secondPageURL, accept: SammyNegotiation.either, format: .rich)
-        let article = try Files.data("feed-page-2.json", in: "Fixtures/SammyContract")
+        let article = try SammyContract.data("feed-page-2.json")
         let http = Files.answering(article, headers: ["Content-Type": "application/feed+json; charset=utf-8"])
         _ = try? await Files.connector(http).fetch(Files.request(source, cursor: saved.cursor), from: source)
         #expect(!http.requests.isEmpty)
@@ -376,7 +376,7 @@ enum RichFixtures {
         let refused = try Files.answering(Files.data("rich-feed-page-expired.json"), headers: ["Content-Type": "application/json"], status: 406)
         let first = try await Files.connector(refused).fetch(older, from: source)
         #expect(first.items.isEmpty && first.older == nil)
-        let article = try Files.answering(Files.data("feed-page-2.json", in: "Fixtures/SammyContract"), headers: ["Content-Type": "application/feed+json; charset=utf-8"])
+        let article = try Files.answering(SammyContract.data("feed-page-2.json"), headers: ["Content-Type": "application/feed+json; charset=utf-8"])
         let second = try await Files.connector(article).fetch(older, from: source)
         #expect(second.items.isEmpty && second.older == nil)
     }
@@ -545,7 +545,7 @@ enum RichFixtures {
 
     @Test func whatTheSourceHoldsMustBeWhatTheServerSends() async throws {
         let rich = try Files.data("rich-feed-page-1.json")
-        let article = try Files.data("feed-page-1.json", in: "Fixtures/SammyContract")
+        let article = try SammyContract.data("feed-page-1.json")
         let richHeaders = try Files.headers("page")
         // Listed as posts, answered as an article: no article fallback.
         await #expect(throws: ConnectorError.badResponse("a rich feed answered as an article feed")) {
@@ -567,7 +567,7 @@ enum RichFixtures {
     @Test func aCatchUpThatMixesFormatsIsRefused() async throws {
         let richHeaders = try Files.headers("page")
         let first = try Files.data("rich-feed-page-1.json")
-        let article = try Files.data("feed-page-2.json", in: "Fixtures/SammyContract")
+        let article = try SammyContract.data("feed-page-2.json")
         let http = FakeHTTPClient { request in
             request.url?.query() == nil ? .init(headers: richHeaders, body: first) : .init(headers: RichFixtures.articlePageHeaders, body: article)
         }

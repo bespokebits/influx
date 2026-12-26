@@ -28,9 +28,9 @@ private func article(_ remoteID: String, at offset: TimeInterval) -> Item {
     )
 }
 
-private func store(with sources: [Source] = [rss, mastodon, bluesky]) async throws -> InfluxStore {
+private func store() async throws -> InfluxStore {
     let store = try InfluxStore.inMemory()
-    try await store.save(sources: sources)
+    try await store.save(sources: [rss, mastodon, bluesky])
     return store
 }
 

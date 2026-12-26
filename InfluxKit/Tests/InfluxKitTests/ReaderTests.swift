@@ -367,14 +367,3 @@ import Testing
         #expect(http.requests.count == 1)
     }
 }
-
-/// A clock a test moves by hand.
-private final class TestClock: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _now: Date
-    init(_ now: Date) { _now = now }
-    var now: Date {
-        get { lock.withLock { _now } }
-        set { lock.withLock { _now = newValue } }
-    }
-}

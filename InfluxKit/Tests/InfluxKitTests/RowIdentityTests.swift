@@ -43,10 +43,10 @@ private func articles(_ xml: String, from source: Source, answered: String? = ni
     return await RSSConnector(client: http, resolver: .testing(http)).page(parsed, response: response, from: source, fetchedAt: fetchedAt).items
 }
 
-private func post(_ remoteID: String, in source: Source = home, key: String, body: String = "What Bo posted.", boostedBy: String? = nil,
+private func post(_ remoteID: String, in source: Source = home, key: String, boostedBy: String? = nil,
                   at offset: TimeInterval = 60) -> Item {
     Item(sourceID: source.id, remoteID: remoteID, kind: .post, mergeKey: key, authorName: "Bo", authorHandle: "@bo@other.example",
-         body: body, url: "https://other.example/@bo/4400", publishedAt: t0, fetchedAt: t0.addingTimeInterval(offset),
+         body: "What Bo posted.", url: "https://other.example/@bo/4400", publishedAt: t0, fetchedAt: t0.addingTimeInterval(offset),
          sortDate: t0.addingTimeInterval(boostedBy == nil ? 0 : offset), boostedBy: boostedBy, boostedByID: boostedBy.map { "https://example.social/@\($0)" })
 }
 

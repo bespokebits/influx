@@ -1,5 +1,4 @@
 import Foundation
-import GRDB
 import Testing
 @testable import InfluxKit
 
@@ -42,10 +41,10 @@ private func markerKey(_ store: InfluxStore) async throws -> String? {
     try await store.lastReadMarker(viewID: SavedView.allID)?.mergeKey
 }
 
-private func marker(on id: String, at date: Date, tag: String = "1") throws -> FetchedSyncRecord {
-    let payload = LastReadMarkerPayload(viewID: SavedView.allID, mergeKey: "post:\(id)", sortDate: date, updatedAt: lateFetch)
+private func markerOnX(at date: Date) throws -> FetchedSyncRecord {
+    let payload = LastReadMarkerPayload(viewID: SavedView.allID, mergeKey: "post:x", sortDate: date, updatedAt: lateFetch)
     return FetchedSyncRecord(record: SyncRecord(type: .lastReadMarker, key: SavedView.allID, payload: try SyncCoding.encode(payload, for: .lastReadMarker)),
-                             systemFields: Data(tag.utf8))
+                             systemFields: Data("1".utf8))
 }
 
 private func position(of id: String, at date: Date, placed: Date) throws -> FetchedSyncRecord {
@@ -75,7 +74,7 @@ private func caughtUp(_ items: [Item]) async throws -> InfluxStore {
     /// its marker went there.
     @Test func aMarkerOnARowThatSitsEarlierHereDoesNotTakeTheReaderBack() async throws {
         let phone = try await caughtUp(days + early)
-        _ = try await phone.mergeSyncRecords([marker(on: "x", at: start + 3 * day + 0.001)])
+        _ = try await phone.mergeSyncRecords([markerOnX(at: start + 3 * day + 0.001)])
         #expect(try await unread(phone) == [])
         #expect(try await markerKey(phone) == "post:thu")
         // The sender is ahead in its own order, so only it speaks.
@@ -87,7 +86,7 @@ private func caughtUp(_ items: [Item]) async throws -> InfluxStore {
     @Test func theMarkerCountsOnceItsRowsPositionIsAgreed() async throws {
         let phone = try await caughtUp(days + [post("x", at: start + 600, fetched: lateFetch + 60)])
         let held = start + 3 * day + 0.001
-        _ = try await phone.mergeSyncRecords([marker(on: "x", at: held)])
+        _ = try await phone.mergeSyncRecords([markerOnX(at: held)])
         #expect(try await markerKey(phone) == "post:thu")
         _ = try await phone.mergeSyncRecords([position(of: "x", at: held, placed: lateFetch)])
         #expect(try await phone.rows().last?.mergeKey == "post:x")

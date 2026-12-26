@@ -92,6 +92,12 @@ private struct Pair {
         try await mac.fetch(minutes)
         try await phone.fetch(minutes)
     }
+
+    func scroll(_ device: SimDevice, to row: Int, after seconds: Double) async throws {
+        clock.advance(by: seconds)
+        device.scroll(to: row)
+        try await device.pause()
+    }
 }
 
 @Suite struct PlacesThroughInfluxSync {
@@ -129,9 +135,7 @@ private struct Pair {
         let pair = try Pair(sharedICloud: false)
         try await pair.open(0..<20)
 
-        pair.clock.advance(by: 5)
-        pair.mac.scroll(to: 8)
-        try await pair.mac.pause()
+        try await pair.scroll(pair.mac, to: 8, after: 5)
         try await pair.mac.syncPlaces()
         // Influx Sync confirming it is enough for it to be the shared place.
         let base = try await pair.mac.store.writer.read { db in try ReadingPlaceBase.fetchOne(db, key: SimDevice.viewID) }
@@ -141,9 +145,7 @@ private struct Pair {
         #expect(try await pair.phone.storedPlace()?.mergeKey == "post:008")
 
         // And back, from the phone.
-        pair.clock.advance(by: 5)
-        pair.phone.scroll(to: 3)
-        try await pair.phone.pause()
+        try await pair.scroll(pair.phone, to: 3, after: 5)
         try await pair.phone.syncPlaces()
         try await pair.mac.syncPlaces()
         #expect(pair.mac.screen.topKey == "post:003")
@@ -152,9 +154,7 @@ private struct Pair {
         #expect(try await !pair.phone.hasUnsentPlaces())
 
         // Reading down moves the marker, and it crosses too.
-        pair.clock.advance(by: 5)
-        pair.mac.scroll(to: 12)
-        try await pair.mac.pause()
+        try await pair.scroll(pair.mac, to: 12, after: 5)
         try await pair.mac.syncPlaces()
         try await pair.phone.syncPlaces()
         let marker = try await pair.mac.store.lastReadMarker(viewID: SimDevice.viewID)
@@ -170,17 +170,13 @@ private struct Pair {
         try await pair.open(0..<20)
         try await pair.mac.syncPlaces()
 
-        pair.clock.advance(by: 5)
-        pair.mac.scroll(to: 8)
-        try await pair.mac.pause()
+        try await pair.scroll(pair.mac, to: 8, after: 5)
         var waiting = pair.mac.store.observePendingSyncServiceChanges().makeAsyncIterator()
         let first = try #require(try await waiting.next())
         #expect(first > 0)
 
         // The same place moves again before anything was sent.
-        pair.clock.advance(by: 5)
-        pair.mac.scroll(to: 9)
-        try await pair.mac.pause()
+        try await pair.scroll(pair.mac, to: 9, after: 5)
         let second = try #require(try await waiting.next())
         #expect(second > first)
 
@@ -197,9 +193,7 @@ private struct Pair {
     @Test func movesMadeApartCountOnceWhicheverCarrierLandsFirst() async throws {
         let pair = try Pair()
         try await pair.open(0..<30)
-        pair.clock.advance(by: 5)
-        pair.mac.scroll(to: 8)
-        try await pair.mac.pause()
+        try await pair.scroll(pair.mac, to: 8, after: 5)
         try await pair.mac.sync()
         // iCloud first, then Influx Sync: the same one change.
         try await pair.phone.syncICloud()
@@ -209,12 +203,8 @@ private struct Pair {
         #expect(first?.move == 1)
         #expect(try await !pair.phone.hasUnsent())
 
-        pair.clock.advance(by: 5)
-        pair.mac.scroll(to: 12)
-        try await pair.mac.pause()
-        pair.clock.advance(by: 1)
-        pair.phone.scroll(to: 15)
-        try await pair.phone.pause()
+        try await pair.scroll(pair.mac, to: 12, after: 5)
+        try await pair.scroll(pair.phone, to: 15, after: 1)
         try await pair.mac.syncICloud()
         try await pair.mac.syncPlaces()
 
@@ -241,9 +231,7 @@ private struct Pair {
     @Test func theServerHoldsNothingItCanRead() async throws {
         let pair = try Pair(sharedICloud: false)
         try await pair.open(0..<20)
-        pair.clock.advance(by: 5)
-        pair.mac.scroll(to: 8)
-        try await pair.mac.pause()
+        try await pair.scroll(pair.mac, to: 8, after: 5)
         try await pair.mac.syncPlaces()
         try await pair.phone.syncPlaces()
 
@@ -261,9 +249,7 @@ private struct Pair {
         let pair = try Pair()
         try await pair.open(0..<20)
 
-        pair.clock.advance(by: 5)
-        pair.mac.scroll(to: 8)
-        try await pair.mac.pause()
+        try await pair.scroll(pair.mac, to: 8, after: 5)
         try await pair.mac.sync()
         // The phone hears it from Influx Sync first, then iCloud brings
         // the same place: one move, and nothing to send back on either.
@@ -286,19 +272,13 @@ private struct Pair {
     @Test func movesMadeApartSettleOnOnePlace() async throws {
         let pair = try Pair(sharedICloud: false)
         try await pair.open(0..<30)
-        pair.clock.advance(by: 5)
-        pair.mac.scroll(to: 8)
-        try await pair.mac.pause()
+        try await pair.scroll(pair.mac, to: 8, after: 5)
         try await pair.mac.syncPlaces()
         try await pair.phone.syncPlaces()
 
         // Each moves before hearing of the other's move.
-        pair.clock.advance(by: 5)
-        pair.mac.scroll(to: 12)
-        try await pair.mac.pause()
-        pair.clock.advance(by: 1)
-        pair.phone.scroll(to: 15)
-        try await pair.phone.pause()
+        try await pair.scroll(pair.mac, to: 12, after: 5)
+        try await pair.scroll(pair.phone, to: 15, after: 1)
         try await pair.mac.syncPlaces()
         try await pair.phone.syncPlaces()
         try await pair.mac.syncPlaces()
@@ -313,9 +293,7 @@ private struct Pair {
     @Test func aPlaceSealedWithAnotherKeyIsLeftToICloud() async throws {
         let pair = try Pair(phoneKey: .test(9))
         try await pair.open(0..<20)
-        pair.clock.advance(by: 5)
-        pair.mac.scroll(to: 8)
-        try await pair.mac.pause()
+        try await pair.scroll(pair.mac, to: 8, after: 5)
         try await pair.mac.syncPlaces()
 
         // The phone can't open the mac's place: it keeps its own, says so,

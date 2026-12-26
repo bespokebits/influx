@@ -81,7 +81,7 @@ private func message(_ event: String, payload: String) throws -> String {
         var newer: [String] = []
         var instanceStatus = 200
         var streaming: String? = "wss://streaming.example.social"
-        var homeRequests: [URLRequest] = []
+        var homeRequests = 0
         /// When set, the whole home timeline by ID, oldest first, paged as
         /// Mastodon does: `min_id` gets the 40 straight after it. `status`
         /// makes each status's JSON, and a page after `failsFrom` requests
@@ -102,9 +102,9 @@ private func message(_ event: String, payload: String) throws -> String {
                 case "/api/v2/instance":
                     return instanceStatus == 200 ? .init(body: instanceInfo(streaming: streaming)) : .init(status: instanceStatus)
                 case "/api/v1/timelines/home":
-                    homeRequests.append(request)
+                    homeRequests += 1
                     let query = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
-                    if homeRequests.count > failsFrom { return .init(status: 500) }
+                    if homeRequests > failsFrom { return .init(status: 500) }
                     if !timeline.isEmpty { return .init(text: "[" + page(query).joined(separator: ",") + "]") }
                     let page = query.contains { $0.name == "min_id" } ? newer : firstPage
                     return .init(text: "[" + page.joined(separator: ",") + "]")
@@ -224,7 +224,7 @@ private func message(_ event: String, payload: String) throws -> String {
         _ = try await Refresher(store: rig.store).refresh(home, with: rig.connector, now: fetchedAt)
         #expect(try await rig.store.rows().count == 10)
         rig.server.lock.withLock {
-            rig.server.homeRequests = []
+            rig.server.homeRequests = 0
             rig.server.timeline = Array(1001...(1010 + missed))
         }
         return (rig, 1010 + missed)
@@ -252,7 +252,7 @@ private func message(_ event: String, payload: String) throws -> String {
         try await until { rig.log.all == ["gap", "live"] }
         #expect(try await rig.store.rows().count == 130)
         // Three full pages and the empty one that ends them.
-        #expect(rig.server.lock.withLock { rig.server.homeRequests.count } == 4)
+        #expect(rig.server.lock.withLock { rig.server.homeRequests } == 4)
 
         let next = last + 1
         rig.server.lock.withLock { rig.server.timeline.append(next) }
@@ -294,7 +294,7 @@ private func message(_ event: String, payload: String) throws -> String {
         let refresher = Refresher(store: rig.store)
         let first = try await refresher.refresh(home, with: rig.connector, now: fetchedAt, catchUpLimit: .zero)
         #expect(first == .partly(newItems: 40))
-        #expect(rig.server.lock.withLock { rig.server.homeRequests.count } == 1)
+        #expect(rig.server.lock.withLock { rig.server.homeRequests } == 1)
         var schedule = RefreshSchedule(jitter: { 1 })
         schedule.finish(home.id, first, at: fetchedAt)
         #expect(schedule.isDue(home.id, interval: RefreshCadence.slow, at: fetchedAt))
@@ -324,7 +324,7 @@ private func message(_ event: String, payload: String) throws -> String {
     @Test func aShortOrRepeatedPageEndsTheCatchUp() async throws {
         let (rig, _) = try await away(missing: 5)
         #expect(try await Refresher(store: rig.store).refresh(home, with: rig.connector, now: fetchedAt) == .fetched(newItems: 5))
-        #expect(rig.server.lock.withLock { rig.server.homeRequests.count } == 1)
+        #expect(rig.server.lock.withLock { rig.server.homeRequests } == 1)
 
         let other = try await away(missing: 0).rig
         let page = (0..<40).map { Self.status(1011 + $0, from: other.server.status(1010)) }
@@ -333,7 +333,7 @@ private func message(_ event: String, payload: String) throws -> String {
             other.server.newer = page.reversed()
         }
         #expect(try await Refresher(store: other.store).refresh(home, with: other.connector, now: fetchedAt) == .fetched(newItems: 40))
-        #expect(other.server.lock.withLock { other.server.homeRequests.count } == 2)
+        #expect(other.server.lock.withLock { other.server.homeRequests } == 2)
     }
 
     @Test func postsLeftToThePollKeepTheCursorBehindThem() async throws {

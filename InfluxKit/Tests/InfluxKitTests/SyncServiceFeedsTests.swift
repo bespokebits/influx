@@ -186,9 +186,9 @@ private enum Rig {
     }
 
     static func feeds(_ store: InfluxStore, server: FakeSyncServer, sessions: FakeSyncSessions = FakeSyncSessions(),
-                      pageLimit: Int = 200, freshFor: TimeInterval = 30) -> SyncServiceFeeds {
+                      pageLimit: Int = 200) -> SyncServiceFeeds {
         let client = SyncServiceClient(server: FakeSyncServer.origin, sessions: sessions, http: server.http)
-        return SyncServiceFeeds(store: store, client: client, pageLimit: pageLimit, freshFor: freshFor, now: { t0 + 3_600 })
+        return SyncServiceFeeds(store: store, client: client, pageLimit: pageLimit, now: { t0 + 3_600 })
     }
 }
 
@@ -1156,8 +1156,8 @@ extension InfluxStore {
 @Suite struct ServedFeedChoice {
     let t0 = Rig.t0
 
-    static func source(_ address: String, id: String? = nil) -> Source {
-        Source(id: id ?? "rss:" + address, kind: .rss, title: address, url: address, colorIndex: 0)
+    static func source(_ address: String) -> Source {
+        Source(id: "rss:" + address, kind: .rss, title: address, url: address, colorIndex: 0)
     }
 
     /// The same article as `Rig.served`, with its own ID or one only its
@@ -1202,7 +1202,6 @@ extension InfluxStore {
     final class HeldFirstPut: HTTPClient, @unchecked Sendable {
         private let lock = NSLock()
         private var held: CheckedContinuation<Void, Never>?
-        private var holding = false
         private var heldOnce = false
         private var _applied: [[String]] = []
         private var _sent = 0
@@ -1557,7 +1556,7 @@ extension InfluxStore {
     @Test func aListAWeekOldGoesAgain() async throws {
         let store = try await Rig.store([Rig.feed])
         let server = FakeSyncServer()
-        let clock = MovingClock(t0)
+        let clock = TestClock(t0)
         let client = SyncServiceClient(server: FakeSyncServer.origin, sessions: FakeSyncSessions(), http: server.http)
         let feeds = SyncServiceFeeds(store: store, client: client, now: { clock.now })
         try await feeds.read()
@@ -1572,15 +1571,6 @@ extension InfluxStore {
 
 // MARK: - The subscription
 
-/// A clock a test moves.
-private final class MovingClock: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _now: Date
-    init(_ now: Date) { _now = now }
-    var now: Date { lock.withLock { _now } }
-    func advance(_ seconds: TimeInterval) { lock.withLock { _now += seconds } }
-}
-
 /// While the server refuses for want of a subscription, the device fetches
 /// the reader's feeds itself, shows no problem on them, and asks the
 /// server again an hour later.
@@ -1591,7 +1581,7 @@ private final class MovingClock: @unchecked Sendable {
         let store = try await Rig.store()
         try await store.setSyncServiceFeeds(on: true)
         let server = FakeSyncServer()
-        let clock = MovingClock(t0)
+        let clock = TestClock(t0)
         let client = SyncServiceClient(server: FakeSyncServer.origin, sessions: FakeSyncSessions(), http: server.http)
         let subscription = SyncServiceSubscription(client: client, now: { clock.now })
         let feeds = SyncServiceFeeds(store: store, client: client, freshFor: 0, subscription: subscription, now: { clock.now })

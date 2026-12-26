@@ -13,26 +13,6 @@ private let endpoint = URL(string: "https://diagnostics.example.com/diagnostics/
 private let token = "dg_" + String(repeating: "A", count: 43)
 private let t0 = Date(timeIntervalSince1970: 1_793_000_000)
 
-/// An App Attest service that makes `key-1` and "signs" by naming the key.
-private final class FakeAppAttest: AppAttestService, @unchecked Sendable {
-    let isSupported = true
-    private let lock = NSLock()
-    private var assertions = 0
-
-    func generateKey() async throws -> String { "key-1" }
-
-    func attestKey(_ keyID: String, clientDataHash: Data) async throws -> Data {
-        Data("attestation:\(keyID)".utf8)
-    }
-
-    func generateAssertion(_ keyID: String, clientDataHash: Data) async throws -> Data {
-        lock.withLock {
-            assertions += 1
-            return Data("assertion:\(keyID):\(assertions)".utf8)
-        }
-    }
-}
-
 /// The Worker's challenge, register and upload routes. Uploads are answered
 /// by `answer`, which sees each upload's lines; 200 by default.
 private final class FakeWorker: @unchecked Sendable {
@@ -145,7 +125,7 @@ private final class Keychain: @unchecked Sendable {
 private func uploader(_ store: InfluxStore, _ worker: FakeWorker, file: URL, token: String? = token,
                       keychain: Keychain? = nil) -> DiagnosticsUploader {
     let attestation = CallerAttestation(
-        service: FakeAppAttest(), keys: InMemoryCredentialStore(), http: worker.http, crypto: .fake(), platform: .ios, appID: "com.example.reader"
+        service: ReportingAppAttest(), keys: InMemoryCredentialStore(), http: worker.http, crypto: .fake(), platform: .ios, appID: "com.example.reader"
     )
     let device = DiagnosticsUploader.Device(platform: .ios, build: "42", os: "iPhone OS 27.2 (24C101)", device: "iPhone16,2")!
     return DiagnosticsUploader(store: store, attestation: attestation, token: { keychain.map { $0.stored } ?? token }, device: device, file: file,
@@ -154,7 +134,7 @@ private func uploader(_ store: InfluxStore, _ worker: FakeWorker, file: URL, tok
 
 private func claimer(_ worker: FakeWorker) -> DiagnosticsClaim {
     let attestation = CallerAttestation(
-        service: FakeAppAttest(), keys: InMemoryCredentialStore(), http: worker.http, crypto: .fake(), platform: .ios, appID: "com.example.reader"
+        service: ReportingAppAttest(), keys: InMemoryCredentialStore(), http: worker.http, crypto: .fake(), platform: .ios, appID: "com.example.reader"
     )
     return DiagnosticsClaim(attestation: attestation, endpoint: URL(string: "https://diagnostics.example.com/diagnostics/claim")!)
 }

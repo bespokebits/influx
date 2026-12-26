@@ -10,9 +10,12 @@ import Testing
 /// Influx reads it with, and every request Influx builds is exactly the one
 /// the server recorded. A change on either side fails here before it can
 /// break a live connection.
-private enum Contract {
+enum SammyContract {
     /// The typed origin the server generated the files for.
     static let origin = "https://example.com"
+    static let subject = "AbCdEfGhIjKlMnOpQrStUv"
+    static let accountID = "\(subject)@example.com"
+
     /// The fixed proof key and state the recorded requests were made with
     /// (the verifier is RFC 7636's appendix B example).
     static let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"
@@ -32,6 +35,19 @@ private enum Contract {
         try JSONSerialization.data(withJSONObject: try #require(object(name)["body"]))
     }
 
+    /// The approved callback from the contract, carrying the state of the
+    /// sign-in `authorizeURL` began.
+    static func approved(for authorizeURL: URL) throws -> URL {
+        let state = URLComponents(url: authorizeURL, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "state" }?.value
+        let address = try #require(object("callback-approved.json")["url"] as? String)
+        var callback = try #require(URLComponents(string: address))
+        callback.queryItems = callback.queryItems?.map { $0.name == "state" ? URLQueryItem(name: "state", value: state) : $0 }
+        return try #require(callback.url)
+    }
+}
+
+private typealias Contract = SammyContract
+private extension SammyContract {
     static func strings(_ value: Any?) throws -> [String: String] {
         try #require(value as? [String: String])
     }
@@ -67,12 +83,6 @@ private enum Contract {
         let address = try #require(object("callback-approved.json")["url"] as? String)
         let callback = try #require(URL(string: address))
         return try await sammy.complete(pending, callback: callback)
-    }
-
-    static func form(_ body: Data?) -> [String: String] {
-        var components = URLComponents()
-        components.percentEncodedQuery = String(decoding: body ?? Data(), as: UTF8.self)
-        return Dictionary((components.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { $1 })
     }
 }
 
@@ -162,7 +172,7 @@ private enum Contract {
             next: .init(headers: Contract.pageHeaders, body: try Contract.data("feed-page-2.json")),
             "https://example.com/media/feed-images/AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCde": .init(body: MediaFixtures.jpeg(width: 352, height: 528)),
         ])
-        let (connector, source) = try await contractConnector(http)
+        let (connector, source) = try contractConnector(http)
         let now = Date(timeIntervalSince1970: 1_793_000_000)
         let request = FetchRequest(direction: .newer, cursor: nil, notBefore: .distantPast, now: now)
         let first = try await connector.fetch(request, from: source)
@@ -190,7 +200,7 @@ private enum Contract {
             request.value(forHTTPHeaderField: "If-None-Match") == requestHeaders["If-None-Match"]
                 ? .init(status: status, headers: responseHeaders) : .init(status: 500)
         }
-        let (connector, source) = try await contractConnector(http)
+        let (connector, source) = try contractConnector(http)
         let cursor = SammyFeedConnector.Validators(etag: etag, accept: SammyNegotiation.either, format: .article).cursor
         let page = try await connector.fetch(FetchRequest(direction: .newer, cursor: cursor, notBefore: .distantPast, now: Date()), from: source)
         #expect(status == 304)
@@ -269,7 +279,7 @@ private enum Contract {
         #expect(sent.url?.absoluteString == recorded["endpoint"] as? String)
         #expect(sent.value(forHTTPHeaderField: "Content-Type") == recorded["contentType"] as? String)
         #expect(String(decoding: sent.httpBody ?? Data(), as: UTF8.self) == recorded["body"] as? String)
-        #expect(Contract.form(sent.httpBody) == (try Contract.strings(recorded["form"])))
+        #expect(form(sent) == (try Contract.strings(recorded["form"])))
         // The approved callback signed the account in, named by its subject.
         #expect(session.accountID == "AbCdEfGhIjKlMnOpQrStUv@example.com")
         #expect(session.accessToken == "sao_contract-example-access-token")
@@ -289,7 +299,7 @@ private enum Contract {
         #expect(sent.url?.absoluteString == recorded["endpoint"] as? String)
         #expect(sent.value(forHTTPHeaderField: "Content-Type") == recorded["contentType"] as? String)
         #expect(String(decoding: sent.httpBody ?? Data(), as: UTF8.self) == recorded["body"] as? String)
-        #expect(Contract.form(sent.httpBody) == (try Contract.strings(recorded["form"])))
+        #expect(form(sent) == (try Contract.strings(recorded["form"])))
     }
 
     @Test func theCallbacksAreAcceptedAndDeniedAsRecorded() async throws {
@@ -315,16 +325,10 @@ private enum Contract {
     }
 
     /// A connector for the contract account, signed in from the files.
-    private func contractConnector(_ http: FakeHTTPClient) async throws -> (SammyFeedConnector, Source) {
-        let session = SammySession(
-            issuer: try #require(URL(string: Contract.origin)), revocationEndpoint: URL(string: "\(Contract.origin)/oauth/revoke"),
-            accessToken: "sao_contract-example-access-token", subject: "AbCdEfGhIjKlMnOpQrStUv"
-        )
-        let credentials = InMemoryCredentialStore()
-        try credentials.save(session, for: session.accountID)
-        let account = SammyAccount(session: session, http: http, credentials: credentials)
+    private func contractConnector(_ http: FakeHTTPClient) throws -> (SammyFeedConnector, Source) {
+        let session = RichFixtures.session()
         let list = try SammyFeedList.decode(Contract.data("feed-list-oauth.json"))
         let source = try #require(SammyFeedConnector.sources(of: list, accountID: session.accountID, issuer: session.issuer, colorIndex: 0).first)
-        return (SammyFeedConnector(account: account, http: http, resolver: .testing(http)), source)
+        return (try RichFixtures.connector(http), source)
     }
 }

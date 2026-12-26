@@ -35,12 +35,6 @@ private func query(_ request: URLRequest) -> [String: String] {
     return Dictionary(items.map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { $1 })
 }
 
-private func form(_ request: URLRequest) -> [String: String] {
-    var components = URLComponents()
-    components.percentEncodedQuery = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
-    return Dictionary((components.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { $1 })
-}
-
 @Suite struct MastodonMapping {
     @Test func htmlBecomesPlainText() throws {
         let item = try #require(try homeItems().first)

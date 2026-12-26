@@ -1,7 +1,6 @@
 #!/usr/bin/env node
-// Starts and follows Influx's TestFlight builds: the Xcode Cloud workflow
-// "TestFlight (manual)", which archives iOS and macOS and hands both to the
-// internal testers. Builds reach the test devices only this way (AGENTS.md).
+// Manages TestFlight builds and testing groups. See scripts/ship.sh for
+// archives on the build machine. The Xcode Cloud commands use "TestFlight (manual)".
 //
 //   scripts/testflight.mjs start [branch] [--dry-run] [--anyway]   default branch: main
 //   scripts/testflight.mjs status                       the last runs and builds

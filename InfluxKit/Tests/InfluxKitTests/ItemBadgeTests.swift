@@ -8,11 +8,6 @@ private let source = Source(
 )
 private let fetchedAt = Date(timeIntervalSince1970: 1_793_000_000)
 
-private func contract(_ name: String) throws -> Data {
-    let url = try #require(Bundle.module.url(forResource: name, withExtension: nil, subdirectory: "Fixtures/SammyContract"))
-    return try Data(contentsOf: url)
-}
-
 /// One feed item with `sammy` as its `_sammy` object, mapped.
 private func mapped(sammy: Any?) throws -> Item? {
     var item: [String: Any] = ["id": "urn:uuid:1", "title": "Example Film", "content_text": "🟢 Metascore 74"]
@@ -28,11 +23,11 @@ private func score(_ value: Any, max: Any = 100, band: Any) -> [String: Any] {
 
 @Suite struct ItemBadgeTests {
     @Test func theContractPagesMapToTheirBadges() throws {
-        let first = try JSONFeed.decode(contract("feed-page-1.json"))
+        let first = try JSONFeed.decode(SammyContract.data("feed-page-1.json"))
         let badges = first.items.compactMap { JSONFeedMapper.item(from: $0, feed: first, source: source, fetchedAt: fetchedAt)?.badge }
         #expect(badges == [Item.Badge(text: "65", tone: .favorable), Item.Badge(text: "31", tone: .unfavorable)])
         // The second page's post has no `_sammy`: kept, with no badge.
-        let second = try JSONFeed.decode(contract("feed-page-2.json"))
+        let second = try JSONFeed.decode(SammyContract.data("feed-page-2.json"))
         let items = second.items.compactMap { JSONFeedMapper.item(from: $0, feed: second, source: source, fetchedAt: fetchedAt) }
         #expect(items.count == second.items.count && !items.isEmpty)
         #expect(items.allSatisfy { $0.badge == nil })

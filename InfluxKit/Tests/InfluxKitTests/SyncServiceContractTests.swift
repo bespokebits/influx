@@ -24,12 +24,14 @@ private enum SyncContract {
 
     /// Decodes `name` as `T`, checks it is `expected`, and checks that
     /// encoding it gives the file's JSON back.
-    static func roundTrip<T: Codable & Equatable>(_ name: String, as expected: T) throws {
+    @discardableResult
+    static func roundTrip<T: Codable & Equatable>(_ name: String, as expected: T) throws -> T {
         let decoded = try decode(T.self, name)
         #expect(decoded == expected)
         let encoded = try SyncServiceCoding.encoder().encode(decoded)
         #expect(try canonical(encoded) == canonical(data(name)), "\(name) does not encode back to itself")
         #expect(try SyncServiceCoding.decoder().decode(T.self, from: encoded) == expected)
+        return decoded
     }
 
     static func date(_ text: String) throws -> Date {
@@ -68,9 +70,10 @@ private enum SyncContract {
             Served(item: first, feed: SyncContract.feed, arrivedAt: try SyncContract.date("2026-11-30T21:15:00.000Z")),
             Served(item: second, feed: SyncContract.feed, arrivedAt: try SyncContract.date("2026-12-01T08:15:03.417Z")),
         ], next: "c2VxOjQy")
-        try SyncContract.roundTrip("article-page.json", as: page)
+        let decoded = try SyncContract.roundTrip("article-page.json", as: page)
         // The first fetch keeps an article at its own time.
-        #expect(page.articles[0].arrivedAt == page.articles[0].item.publishedAt)
+        let served = try #require(decoded.articles.first)
+        #expect(served.arrivedAt == served.item.publishedAt)
     }
 
     /// Version 3: a page names the reader's feeds the server handed back.

@@ -55,7 +55,7 @@ final class FakeSessionServer: @unchecked Sendable {
     var deleted: Int { lock.withLock { _deleted } }
     var live: Int { lock.withLock { sessions.count } }
     func answer(_ response: FakeHTTPClient.Response?) { lock.withLock { override = response } }
-    func goOffline(_ value: Bool = true) { lock.withLock { offline = value } }
+    func goOffline() { lock.withLock { offline = true } }
 
     var http: FakeHTTPClient {
         FakeHTTPClient { [self] request in try respond(request) }
@@ -118,8 +118,8 @@ private enum SignInRig {
         let signIn: SyncServiceSignIn
     }
 
-    static func make(apple: FakeAppleSignIn = FakeAppleSignIn(), credentials: InMemoryCredentialStore = InMemoryCredentialStore(),
-                     nonce: SyncServiceNonce? = nil) throws -> Parts {
+    static func make(apple: FakeAppleSignIn = FakeAppleSignIn(), nonce: SyncServiceNonce? = nil) throws -> Parts {
+        let credentials = InMemoryCredentialStore()
         let server = FakeSessionServer()
         let sessions = SyncServiceSessionStore(server: FakeSessionServer.origin, credentials: credentials)
         let client = SyncServiceClient(server: FakeSessionServer.origin, sessions: sessions, http: server.http, now: { t0 })

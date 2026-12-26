@@ -5,22 +5,6 @@ import FoundationNetworking
 import Testing
 @testable import InfluxKit
 
-/// A clock a test moves by hand.
-private final class TestClock: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: Date
-
-    init(_ date: Date) {
-        value = date
-    }
-
-    var now: Date { lock.withLock { value } }
-
-    func advance(_ seconds: TimeInterval) {
-        lock.withLock { value += seconds }
-    }
-}
-
 /// A Sammy server with a rich feed of media posts: the contract's media
 /// page, a grant for any attachment on request, and the grants' bytes.
 /// Each grant has a token of its own (`<media id>-<n>`) and lasts 15
@@ -183,8 +167,8 @@ private final class GatedHTTPClient: HTTPClient, @unchecked Sendable {
     }
 }
 
-/// Waits, a little at a time, until `condition` holds; fails after 5 seconds.
-private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
+/// Waits, a little at a time, until `condition` holds. Fails after 5 seconds.
+func waitForMedia(_ condition: () async -> Bool, sourceLocation: SourceLocation = #_sourceLocation) async {
     for _ in 0..<1000 {
         if await condition() { return }
         try? await Task.sleep(for: .milliseconds(5))
@@ -515,12 +499,12 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
         let pictures = (0..<6).map { id in
             Task { try await media.data(for: Self.reference("p\(id)"), upTo: 1024, timeout: .seconds(10), kind: .avatar) }
         }
-        await eventually {
+        await waitForMedia {
             await media.waitingForSlots.avatars == 6 - SammyMediaGrants.avatarStreams && http.sent.count == SammyMediaGrants.avatarStreams
         }
         // An attachment goes out while the pictures wait.
         let attachment = Task { try await media.data(for: Self.reference(Self.imageID), upTo: 1024, timeout: .seconds(10)) }
-        await eventually { http.sent.count == SammyMediaGrants.avatarStreams + 1 }
+        await waitForMedia { http.sent.count == SammyMediaGrants.avatarStreams + 1 }
         #expect(Self.grantID(http.sent.last!) == Self.imageID)
 
         http.open(100)
@@ -536,15 +520,15 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
         let first = (0..<SammyMediaGrants.streams).map { id in
             Task { try await media.data(for: Self.reference("a\(id)"), upTo: 1024, timeout: .seconds(10)) }
         }
-        await eventually { http.sent.count == SammyMediaGrants.streams }
+        await waitForMedia { http.sent.count == SammyMediaGrants.streams }
         let picture = Task { try await media.data(for: Self.reference("p0"), upTo: 1024, timeout: .seconds(10), kind: .avatar) }
-        await eventually { await media.waitingForSlots.avatars == 1 }
+        await waitForMedia { await media.waitingForSlots.avatars == 1 }
         let later = Task { try await media.data(for: Self.reference("a9"), upTo: 1024, timeout: .seconds(10)) }
-        await eventually { await media.waitingForSlots.attachments == 1 }
+        await waitForMedia { await media.waitingForSlots.attachments == 1 }
 
         // The first slot freed goes to the attachment that came later.
         http.open(1)
-        await eventually { http.sent.count == SammyMediaGrants.streams + 1 }
+        await waitForMedia { http.sent.count == SammyMediaGrants.streams + 1 }
         #expect(Self.grantID(http.sent.last!) == "a9")
 
         http.open(100)
@@ -621,16 +605,16 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
         let first = (0..<SammyMediaGrants.streams).map { id in
             Task { try await media.data(for: Self.reference("a\(id)"), upTo: 1024, timeout: .seconds(10)) }
         }
-        await eventually { http.sent.count == SammyMediaGrants.streams }
+        await waitForMedia { http.sent.count == SammyMediaGrants.streams }
         let picture = Task { try await media.data(for: Self.reference("p0"), upTo: 1024, timeout: .seconds(10), kind: .avatar) }
-        await eventually { await media.waitingForSlots.avatars == 1 }
+        await waitForMedia { await media.waitingForSlots.avatars == 1 }
         // Its row scrolled away.
         picture.cancel()
-        await eventually { await media.asksOut == SammyMediaGrants.streams }
+        await waitForMedia { await media.asksOut == SammyMediaGrants.streams }
 
         http.open(100)
         for task in first { #expect(try await task.value == MediaServer.body) }
-        await eventually { await media.waitingForSlots.avatars == 0 }
+        await waitForMedia { await media.waitingForSlots.avatars == 0 }
         _ = try? await picture.value
         #expect(!http.sent.contains { $0.url?.path.contains("/p0") == true })
         #expect(tally.counts.avatar == .init())
@@ -642,7 +626,7 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
         let tally = SammyMediaTally()
         let media = try Self.grants(http, clock: clock, tally: tally)
         let first = Task { try await media.data(for: Self.reference("p0"), upTo: 1024, timeout: .seconds(10), kind: .avatar) }
-        await eventually { http.sent.count == 1 }
+        await waitForMedia { http.sent.count == 1 }
         // Its row scrolled away while the grant was out; then it came back.
         first.cancel()
         _ = try? await first.value
@@ -665,10 +649,10 @@ private func eventually(_ condition: () async -> Bool, sourceLocation: SourceLoc
         let pictures = ["p0", "p1", "shared"].map { id in
             Task { try await media.data(for: Self.reference(id), upTo: 1024, timeout: .seconds(10), kind: .avatar) }
         }
-        await eventually { await media.waitingForSlots.avatars == 1 && http.sent.count == SammyMediaGrants.avatarStreams }
+        await waitForMedia { await media.waitingForSlots.avatars == 1 && http.sent.count == SammyMediaGrants.avatarStreams }
         // The attachment asks on its own, at once.
         let attachment = Task { try await media.data(for: Self.reference("shared"), upTo: 1024, timeout: .seconds(10)) }
-        await eventually { http.sent.count == SammyMediaGrants.avatarStreams + 1 }
+        await waitForMedia { http.sent.count == SammyMediaGrants.avatarStreams + 1 }
         #expect(Self.grantID(http.sent.last!) == "shared")
 
         http.open(100)

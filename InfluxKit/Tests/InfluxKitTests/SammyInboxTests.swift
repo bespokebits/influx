@@ -19,7 +19,7 @@ private func capture(key: String = "https://example.com/a") -> SammyCapture {
 
 /// A Sammy account that answers each capture with what `answer` says, and
 /// keeps every capture it was sent.
-private final class FakeInboxAccount: SammyInboxAccount, @unchecked Sendable {
+final class FakeInboxAccount: SammyInboxAccount, @unchecked Sendable {
     func refusedToken() async -> String? { nil }
     private let lock = NSLock()
     private var _sent: [SammyCapture] = []
@@ -50,14 +50,6 @@ private final class FakeInboxAccount: SammyInboxAccount, @unchecked Sendable {
     }
 }
 
-/// A clock tests move by hand.
-private final class Clock: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = t0
-    var now: Date { lock.withLock { value } }
-    func advance(_ seconds: TimeInterval) { lock.withLock { value = value.addingTimeInterval(seconds) } }
-}
-
 /// The accounts the outbox said were signed out.
 private final class SignedOut: @unchecked Sendable {
     private let lock = NSLock()
@@ -69,14 +61,14 @@ private final class SignedOut: @unchecked Sendable {
 private struct Outbox {
     let store: InfluxStore
     let account: FakeInboxAccount
-    let clock: Clock
+    let clock: TestClock
     let signedOut: SignedOut
     let outbox: SammyInboxOutbox
 
     init(answer: SammyCaptureResult = .accepted, mayAdd: Bool = true, hasSession: Bool = true, on: Bool = true) async throws {
         let store = try InfluxStore.inMemory()
         let account = FakeInboxAccount(answer: answer, mayAdd: mayAdd)
-        let clock = Clock()
+        let clock = TestClock(t0)
         let signedOut = SignedOut()
         outbox = SammyInboxOutbox(
             store: store,
@@ -640,30 +632,19 @@ private extension SammySession {
     }
 }
 
-private func form(_ request: URLRequest) -> [String: String] {
-    var components = URLComponents()
-    components.percentEncodedQuery = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
-    return Dictionary((components.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { $1 })
-}
-
 // MARK: Connecting again for inbox:add
 
 /// The contract server, answering the token request with `scope`, and the
 /// feed list as `subject`'s.
 private enum Upgrade {
-    static let origin = "https://example.com"
-    static let subject = "AbCdEfGhIjKlMnOpQrStUv"
-    static let accountID = "\(subject)@example.com"
-
-    static func data(_ name: String) throws -> Data {
-        let url = try #require(Bundle.module.url(forResource: name, withExtension: nil, subdirectory: "Fixtures/SammyContract"))
-        return try Data(contentsOf: url)
-    }
+    static let origin = SammyContract.origin
+    static let subject = SammyContract.subject
+    static let accountID = SammyContract.accountID
 
     /// `scope` nil answers the token request without one.
     static func server(scope: String?, subject: String = Upgrade.subject, replace: Int = 204) throws -> FakeHTTPClient {
-        let metadata = try data("oauth-authorization-server.json")
-        var list = try #require(try JSONSerialization.jsonObject(with: data("feed-list-oauth.json")) as? [String: Any])
+        let metadata = try SammyContract.data("oauth-authorization-server.json")
+        var list = try SammyContract.object("feed-list-oauth.json")
         list["account"] = ["id": subject, "server": origin]
         let listData = try JSONSerialization.data(withJSONObject: list)
         var answer = ["access_token": "sao_upgraded", "token_type": "Bearer"]
@@ -679,17 +660,6 @@ private enum Upgrade {
             default: return .init(status: 404)
             }
         }
-    }
-
-    static func approved(for authorizeURL: URL) throws -> URL {
-        let state = URLComponents(url: authorizeURL, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "state" }?.value
-        let object = try #require(try JSONSerialization.jsonObject(with: data("callback-approved.json")) as? [String: Any])
-        // One #require at a time: one nested in another's argument is a
-        // recursive macro expansion to the Linux toolchain.
-        let address = try #require(object["url"] as? String)
-        var callback = try #require(URLComponents(string: address))
-        callback.queryItems = callback.queryItems?.map { $0.name == "state" ? URLQueryItem(name: "state", value: state) : $0 }
-        return try #require(callback.url)
     }
 
     static let old = SammySession(
@@ -721,7 +691,7 @@ private enum Upgrade {
         /// approved.
         func connectAgain() async throws -> URL {
             let page = try await flow.begin(server: origin, scope: SammyOAuth.inboxScopes)
-            _ = try await flow.complete(callbackURL: approved(for: page))
+            _ = try await flow.complete(callbackURL: SammyContract.approved(for: page))
             return page
         }
 
@@ -732,12 +702,12 @@ private enum Upgrade {
 
 @Suite struct SammyUpgradeTests {
     @Test func theContractOffersInboxAdd() throws {
-        let metadata = try #require(try JSONSerialization.jsonObject(with: Upgrade.data("oauth-authorization-server.json")) as? [String: Any])
+        let metadata = try SammyContract.object("oauth-authorization-server.json")
         #expect((metadata["scopes_supported"] as? [String])?.contains(SammyOAuth.inboxScope) == true)
-        let clients = try #require((try JSONSerialization.jsonObject(with: Upgrade.data("client-registration.json")) as? [String: Any])?["clients"] as? [[String: Any]])
+        let clients = try #require(SammyContract.object("client-registration.json")["clients"] as? [[String: Any]])
         let influx = try #require(clients.first { $0["clientId"] as? String == SammyOAuth.clientID || $0["client_id"] as? String == SammyOAuth.clientID })
         #expect((influx["scopes"] as? [String])?.contains(SammyOAuth.inboxScope) == true)
-        let manifest = try #require(try JSONSerialization.jsonObject(with: Upgrade.data("manifest.json")) as? [String: Any])
+        let manifest = try SammyContract.object("manifest.json")
         #expect(manifest["contractVersion"] as? Int == 5)
     }
 
@@ -781,7 +751,7 @@ private enum Upgrade {
         let setup = try await Upgrade.Setup(scope: SammyOAuth.inboxScope)
         let page = try await setup.flow.begin(server: Upgrade.origin, scope: SammyOAuth.inboxScopes)
         await #expect(throws: SammySignInError.missingScope(SammyOAuth.scope)) {
-            _ = try await setup.flow.complete(callbackURL: Upgrade.approved(for: page))
+            _ = try await setup.flow.complete(callbackURL: SammyContract.approved(for: page))
         }
         #expect(setup.revoked == ["sao_upgraded"])
         #expect(try setup.stored == Upgrade.old)
@@ -810,7 +780,7 @@ private enum Upgrade {
         // A first connection that asked for feeds alone still has feeds alone.
         let first = try await Upgrade.Setup(scope: nil)
         let page = try await first.flow.begin(server: Upgrade.origin)
-        _ = try await first.flow.complete(callbackURL: Upgrade.approved(for: page))
+        _ = try await first.flow.complete(callbackURL: SammyContract.approved(for: page))
         let feedsOnly = try await first.flow.saveSignInAgain(expecting: Upgrade.accountID)
         #expect(feedsOnly.scope == SammyOAuth.scope)
     }
@@ -829,7 +799,7 @@ private enum Upgrade {
     @Test func aServerWithoutInboxAddIsSaidSo() async throws {
         let http = FakeHTTPClient { request in
             guard request.url?.path == "/.well-known/oauth-authorization-server" else { return .init(status: 404) }
-            var metadata = try JSONSerialization.jsonObject(with: Upgrade.data("oauth-authorization-server.json")) as! [String: Any]
+            var metadata = try SammyContract.object("oauth-authorization-server.json")
             metadata["scopes_supported"] = ["feeds:read"]
             return .init(body: try JSONSerialization.data(withJSONObject: metadata))
         }
@@ -890,7 +860,7 @@ private enum Upgrade {
         // Signed in again (the server grants the same token here): the
         // credential no longer names the old token, so it is revoked.
         let page = try await setup.flow.begin(server: Upgrade.origin)
-        _ = try await setup.flow.complete(callbackURL: Upgrade.approved(for: page))
+        _ = try await setup.flow.complete(callbackURL: SammyContract.approved(for: page))
         try await setup.flow.saveSignInAgain(expecting: Upgrade.accountID)
         #expect(try setup.stored?.replacesToken == nil)
         #expect(setup.revoked == ["sao_feeds-only"])

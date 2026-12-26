@@ -106,7 +106,6 @@ async function expectError(response: Response, status: number, code: string) {
 async function input(
   options: Parameters<typeof makeAttestation>[1] & {
     appId?: string;
-    environment?: "production" | "development";
     platform?: "ios" | "mac";
     minBundleVersion?: string;
   },
@@ -117,7 +116,7 @@ async function input(
     keyId: made.keyId,
     challenge: options.challenge,
     appId: options.appId ?? `${TEAM}.${options.bundle ?? RELEASE}`,
-    environment: options.environment ?? (options.bundle === DEBUG ? "development" : "production"),
+    environment: options.bundle === DEBUG ? "development" : "production",
     platform: options.platform ?? "ios",
     // As deployed, unless a test clears it.
     minBundleVersion: "minBundleVersion" in options ? options.minBundleVersion : "0.1.0",

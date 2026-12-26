@@ -4,7 +4,7 @@ import Testing
 
 private let t0 = Date(timeIntervalSince1970: 1_793_000_000)
 
-private func row(_ key: String, at minutes: Double) -> TimelineRow {
+func timelineRow(_ key: String, at minutes: Double) -> TimelineRow {
     TimelineRow(
         id: 1, kind: .post, mergeKey: key, sourceID: "s", sourceTitle: "Source", colorIndex: 0,
         authorName: "Ana Ruiz", authorHandle: "@ana", title: nil, body: "Text", url: nil,
@@ -16,7 +16,7 @@ private func row(_ key: String, at minutes: Double) -> TimelineRow {
 /// Which row the timeline holds still when its rows change.
 @Suite struct HeldRows {
     /// Eight rows a minute apart, with "c", "d" and "e" on the screen.
-    let rows = ["a", "b", "c", "d", "e", "f", "g", "h"].enumerated().map { row($1, at: Double($0)) }
+    let rows = ["a", "b", "c", "d", "e", "f", "g", "h"].enumerated().map { timelineRow($1, at: Double($0)) }
     let visible = 2..<5
 
     /// The row to hold once the rows named in `moved` have gone to `minute`
@@ -24,7 +24,7 @@ private func row(_ key: String, at minutes: Double) -> TimelineRow {
     private func held(moved: Set<String> = [], to minute: Double = -30, gone: Set<String> = []) -> String? {
         var now: [String: TimelineRow] = [:]
         for shown in rows where !gone.contains(shown.mergeKey) {
-            now[shown.mergeKey] = moved.contains(shown.mergeKey) ? row(shown.mergeKey, at: minute) : shown
+            now[shown.mergeKey] = moved.contains(shown.mergeKey) ? timelineRow(shown.mergeKey, at: minute) : shown
         }
         return HeldRow.choose(in: rows, visible: visible) { now[$0] }.map { rows[$0].mergeKey }
     }
@@ -120,13 +120,13 @@ private func row(_ key: String, at minutes: Double) -> TimelineRow {
 /// off it (influx-dev #324).
 @Suite struct MovesOffScreen {
     /// Eight rows a minute apart, with "c", "d" and "e" on the screen.
-    let rows = ["a", "b", "c", "d", "e", "f", "g", "h"].enumerated().map { row($1, at: Double($0)) }
+    let rows = ["a", "b", "c", "d", "e", "f", "g", "h"].enumerated().map { timelineRow($1, at: Double($0)) }
     var onScreen: [TimelineRow] { Array(rows[2..<5]) }
 
     /// The store's rows once the rows in `moved` have gone to the minutes
     /// given, in timeline order.
     private func store(moving moved: [String: Double]) -> [TimelineRow] {
-        rows.map { shown in moved[shown.mergeKey].map { row(shown.mergeKey, at: $0) } ?? shown }
+        rows.map { shown in moved[shown.mergeKey].map { timelineRow(shown.mergeKey, at: $0) } ?? shown }
             .sorted { ReadingPosition.comesBefore($0, $1) }
     }
 
@@ -159,7 +159,7 @@ private func row(_ key: String, at minutes: Double) -> TimelineRow {
 
     @Test func aKeptRowGoesAmongRowsThatArrivedMeanwhile() {
         var moved = store(moving: ["d": -30])
-        moved.append(row("d2", at: 3.5))
+        moved.append(timelineRow("d2", at: 3.5))
         moved.sort { ReadingPosition.comesBefore($0, $1) }
         let kept = HeldRow.keepingMovesOffScreen(moved, onScreen: onScreen)
         #expect(kept.rows.map(\.mergeKey) == ["a", "b", "c", "d", "d2", "e", "f", "g", "h"])
@@ -188,7 +188,7 @@ private func row(_ key: String, at minutes: Double) -> TimelineRow {
     @Test func aServedRowThatWouldSplitTheScreenWaitsUntilItWouldNot() {
         // Influx Sync stored an article a minute late, where the server
         // first stored it: between c and d, both on the screen.
-        var served = row("served", at: 2.5)
+        var served = timelineRow("served", at: 2.5)
         served.servedAt = served.sortDate
         var changed = rows + [served]
         changed.sort { ReadingPosition.comesBefore($0, $1) }

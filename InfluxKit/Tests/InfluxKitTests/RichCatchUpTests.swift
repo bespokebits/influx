@@ -70,25 +70,6 @@ private func richConnector(_ routes: [String: Data]) throws -> SammyFeedConnecto
     return try RichFixtures.connector(http)
 }
 
-private func status(_ id: String, uri: String, at date: String, url: String? = nil) -> [String: Any] {
-    var status: [String: Any] = [
-        "id": id, "uri": uri, "created_at": date, "content": "<p>Status \(id)</p>", "spoiler_text": "",
-        "account": ["id": "109", "username": "ada", "acct": "ada@posts.example.com", "display_name": "Ada"],
-        "mentions": [] as [Any], "media_attachments": [] as [Any], "favourited": false, "reblogged": false, "bookmarked": false,
-    ]
-    if let url { status["url"] = url }
-    return status
-}
-
-private func mastodonConnector(_ statuses: [[String: Any]]) -> MastodonConnector {
-    let timeline = try! JSONSerialization.data(withJSONObject: statuses)
-    let http = FakeHTTPClient { request in
-        guard request.url?.path == "/api/v1/timelines/home" else { return .init(status: 404) }
-        return .init(body: timeline)
-    }
-    return MastodonConnector(accountID: mastodonAccount, instance: URL(string: "https://example.social")!, accessToken: "t", http: http, resolver: .testing(http))
-}
-
 private func refresh(_ store: InfluxStore, _ source: Source, _ connector: any Connector, at time: Date) async throws -> Int {
     guard case .fetched(let new) = try await Refresher(store: store).refresh(source, with: connector, now: time) else {
         Issue.record("refresh of \(source.id) failed")
@@ -128,9 +109,11 @@ private var oldPosts: [[String: Any]] {
 private func caughtUpStore() async throws -> InfluxStore {
     let store = try InfluxStore.inMemory()
     try await store.save(sources: [mastodon, rich], at: now)
-    let statuses = [status("900", uri: "https://posts.example.com/authors/ada/posts/900", at: "2026-11-02T08:00:00.000Z"),
-                    status("1001", uri: nativeKey, at: "2026-11-02T09:30:00.000Z", url: "https://posts.example.com/@ada/1001"),
-                    status("901", uri: "https://posts.example.com/authors/ada/posts/901", at: "2026-11-02T11:00:00.000Z")]
+    let statuses = [
+        richMastodonStatus("900", uri: "https://posts.example.com/authors/ada/posts/900", url: nil, at: "2026-11-02T08:00:00.000Z", text: "Status 900"),
+        richMastodonStatus("1001", uri: nativeKey, url: "https://posts.example.com/@ada/1001", at: "2026-11-02T09:30:00.000Z", text: "Status 1001"),
+        richMastodonStatus("901", uri: "https://posts.example.com/authors/ada/posts/901", url: nil, at: "2026-11-02T11:00:00.000Z", text: "Status 901"),
+    ]
     #expect(try await refresh(store, mastodon, mastodonConnector(statuses), at: now) == 3)
     // No since link yet: the source's cursor is one from before since reads.
     #expect(try await refresh(store, rich, try richConnector([topURL: try page(storedPosts)]), at: now) == 3)
@@ -234,10 +217,6 @@ private func caughtUpStore() async throws -> InfluxStore {
         return request
     }
 
-    private static func validators(_ page: FetchedPage) throws -> Validators {
-        try #require(page.newer.flatMap(Validators.init(cursor:)))
-    }
-
     /// The window: a top page offering a since link, and a page below it.
     private static func window() throws -> [String: (status: Int, body: Data?)] {
         [topURL: (200, try page([post(10, at: date("2026-11-04T23:00:00Z")), post(3, at: start)], next: secondURL, since: sinceURL)),
@@ -251,7 +230,7 @@ private func caughtUpStore() async throws -> InfluxStore {
         let page = try await Self.connector(try Self.window()).fetch(Self.request(before), from: rich)
         #expect(page.items.count == 3)
         #expect(page.catchUpFrom == Self.start)
-        #expect(try Self.validators(page).catchUpFrom == nil)
+        #expect(try RichFixtures.validators(page).catchUpFrom == nil)
         // With nothing stored, every post it brings is new.
         let empty = try await Self.connector(try Self.window()).fetch(Self.request(before, newestStored: nil), from: rich)
         #expect(empty.catchUpFrom == .distantPast)
@@ -263,7 +242,7 @@ private func caughtUpStore() async throws -> InfluxStore {
         let page = try await Self.connector(routes).fetch(Self.request(Self.sinceLink), from: rich)
         #expect(page.items.count == 3)
         #expect(page.catchUpFrom == Self.start)
-        #expect(try Self.validators(page).since == nil)
+        #expect(try RichFixtures.validators(page).since == nil)
     }
 
     /// A server error below the limit keeps the link, and the top read that
@@ -291,7 +270,7 @@ private func caughtUpStore() async throws -> InfluxStore {
         let connector = try Self.connector(routes)
         let before = Validators(etag: nil, accept: SammyNegotiation.rich, format: .rich)
         let first = try await connector.fetch(Self.request(before), from: rich)
-        let cut = try Self.validators(first)
+        let cut = try RichFixtures.validators(first)
         #expect(cut.resume == url(SammyFeedConnector.maxCatchUpPages) && cut.readsAll == true)
         #expect(first.catchUpFrom == Self.start && cut.catchUpFrom == Self.start)
 
@@ -300,7 +279,7 @@ private func caughtUpStore() async throws -> InfluxStore {
         let rest = try await connector.fetch(request, from: rich)
         #expect(rest.items.count == 2)
         #expect(rest.catchUpFrom == Self.start)
-        let done = try Self.validators(rest)
+        let done = try RichFixtures.validators(rest)
         #expect(done.resume == nil && done.catchUpFrom == nil)
     }
 
@@ -347,10 +326,13 @@ private struct Build9Connector: Connector {
     /// repost that joined its Mastodon copy, and the flood) and an ordinary
     /// since read after it that brought one late post.
     private static func flooded() async throws -> InfluxStore {
-        try await onceFlooded.copy()
+        let store = try InfluxStore.inMemory()
+        try await onceFlooded.value.writer.backup(to: store.writer)
+        return store
     }
 
-    private static let onceFlooded = StoreCopies {
+    // Fill once. Each migration runs against its own copy.
+    private static let onceFlooded = Task<InfluxStore, any Error> {
         let store = try await caughtUpStore()
         let alias = try #require(LegacyPostIdentity.alias(of: nativeKey))
         let lateRepost = post(50, at: date("2026-11-02T09:30:00Z"), aliases: [alias], repostedBy: "Example Reposter")

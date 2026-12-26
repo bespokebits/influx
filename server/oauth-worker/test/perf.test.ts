@@ -454,8 +454,7 @@ test("a report from Influx Preview is kept as Preview's, by its attested key and
   await expectError(await worker.fetch(await reportRequest(env, influx, 1, { report: { ...REPORT, app: "preview" } }), env), 400, "invalid_report");
   await expectError(await worker.fetch(await reportRequest(env, preview, 2, { report: { ...REPORT, app: "influx" } }), env), 400, "invalid_report");
   // Influx's own report, of the same build number, is summarized apart from Preview's.
-  const another = { ...REPORT, id: crypto.randomUUID().toUpperCase() };
-  assert.equal((await worker.fetch(await reportRequest(env, influx, 1, { report: another }), env)).status, 204);
+  assert.equal((await worker.fetch(await reportRequest(env, influx, 1, { report: another() }), env)).status, 204);
   const { summaries } = (await (await read(env)).json()) as { summaries: { app?: string; build: string; reports: number }[] };
   assert.deepEqual(
     summaries.map((s) => [s.app, s.build, s.reports]),

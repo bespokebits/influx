@@ -64,8 +64,8 @@ private func richConnector(_ feeds: [String: [[String: Any]]]) throws -> SammyFe
 }
 
 /// A Mastodon status as the API sends it.
-private func status(_ id: String, uri: String = nativeKey, url: String? = "https://posts.example.com/@ada/1001",
-                    at date: String = "2026-11-02T09:30:00.000Z", text: String = "Short native copy") -> [String: Any] {
+func richMastodonStatus(_ id: String, uri: String = nativeKey, url: String? = "https://posts.example.com/@ada/1001",
+                        at date: String = "2026-11-02T09:30:00.000Z", text: String = "Short native copy") -> [String: Any] {
     var status: [String: Any] = [
         "id": id, "uri": uri, "created_at": date, "content": "<p>\(text)</p>", "spoiler_text": "",
         "account": ["id": "109", "username": "ada", "acct": "ada@posts.example.com", "display_name": "Ada"],
@@ -76,7 +76,7 @@ private func status(_ id: String, uri: String = nativeKey, url: String? = "https
 }
 
 /// A Mastodon server whose home timeline is `statuses`.
-private func mastodonConnector(_ statuses: [[String: Any]]) -> MastodonConnector {
+func mastodonConnector(_ statuses: [[String: Any]]) -> MastodonConnector {
     let timeline = try! JSONSerialization.data(withJSONObject: statuses)
     let http = FakeHTTPClient { request in
         guard request.url?.path == "/api/v1/timelines/home" else { return .init(status: 404) }
@@ -93,8 +93,8 @@ private func makeStore() async throws -> InfluxStore {
 }
 
 /// The posts around the joined one, so there is an unread boundary.
-private var before: [String: Any] { status("900", uri: "https://posts.example.com/authors/ada/posts/900", url: nil, at: "2026-11-02T08:00:00.000Z", text: "Earlier") }
-private var after: [String: Any] { status("901", uri: "https://posts.example.com/authors/ada/posts/901", url: nil, at: "2026-11-02T11:00:00.000Z", text: "Later") }
+private var before: [String: Any] { richMastodonStatus("900", uri: "https://posts.example.com/authors/ada/posts/900", url: nil, at: "2026-11-02T08:00:00.000Z", text: "Earlier") }
+private var after: [String: Any] { richMastodonStatus("901", uri: "https://posts.example.com/authors/ada/posts/901", url: nil, at: "2026-11-02T11:00:00.000Z", text: "Later") }
 
 /// The bytes a hex string spells, or nil when it doesn't.
 private func hexBytes(_ hex: String) -> [UInt8]? {
@@ -190,7 +190,7 @@ private func keys(_ store: InfluxStore) async throws -> [String: (mergeKey: Stri
 @Suite struct RichPostsJoinTheirOtherCopies {
     @Test func aRichPostArrivingAfterItsNativeCopyJoinsItsRowAndKeepsThePlace() async throws {
         let store = try await makeStore()
-        #expect(try await refresh(store, mastodon, mastodonConnector([before, status("1001"), after])) == 3)
+        #expect(try await refresh(store, mastodon, mastodonConnector([before, richMastodonStatus("1001"), after])) == 3)
         let rows = try await store.rows()
         let native = try #require(rows.first { $0.mergeKey == nativeKey })
         #expect(try await store.moveLastReadMarker(viewID: SavedView.allID, to: (native.sortDate, native.mergeKey), at: now))
@@ -223,7 +223,7 @@ private func keys(_ store: InfluxStore) async throws -> [String: (mergeKey: Stri
         #expect(try await store.moveLastReadMarker(viewID: SavedView.allID, to: (post.sortDate, post.mergeKey), at: now))
         _ = try await store.moveReadingPlace(viewID: SavedView.allID, to: (post.sortDate, post.mergeKey), at: now)
 
-        #expect(try await refresh(store, mastodon, mastodonConnector([before, status("1001"), after]), at: 60) == 2)
+        #expect(try await refresh(store, mastodon, mastodonConnector([before, richMastodonStatus("1001"), after]), at: 60) == 2)
         let joined = try await store.rows()
         #expect(joined.count == 3)
         let row = try #require(joined.first { $0.mergeKey == richKey })
@@ -238,7 +238,7 @@ private func keys(_ store: InfluxStore) async throws -> [String: (mergeKey: Stri
     }
 
     @Test func aJoinedRowShowsThePictureOfWhicheverCopyHasOneTheRichCopysFirst() async throws {
-        var native = status("1001")
+        var native = richMastodonStatus("1001")
         var account = try #require(native["account"] as? [String: Any])
         account["avatar"] = "https://posts.example.com/avatars/ada.png"
         account["avatar_static"] = "https://posts.example.com/avatars/ada.png"
@@ -267,7 +267,7 @@ private func keys(_ store: InfluxStore) async throws -> [String: (mergeKey: Stri
         for nativeFirst in [true, false] {
             let store = try await makeStore()
             let page = try await richConnector([RichFixtures.richFeedID: [try fixtureRichItem()]]).fetch(RichFixtures.request(rich), from: rich)
-            let native = try await mastodonConnector([status("1001", at: nativeFirst ? "2026-11-02T09:29:00.000Z" : "2026-11-02T09:31:00.000Z")])
+            let native = try await mastodonConnector([richMastodonStatus("1001", at: nativeFirst ? "2026-11-02T09:29:00.000Z" : "2026-11-02T09:31:00.000Z")])
                 .fetch(FetchRequest(direction: .newer, cursor: nil, notBefore: now.addingTimeInterval(-InfluxStore.postRetention), now: now), from: mastodon)
             try await store.insert(page.items + native.items, identities: page.identities)
             let rows = try await store.rows()
@@ -278,31 +278,28 @@ private func keys(_ store: InfluxStore) async throws -> [String: (mergeKey: Stri
     }
 
     @Test func theRowSurvivesARefetchAndAReopen() async throws {
-        let base = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
-            ?? FileManager.default.temporaryDirectory
-        let folder = base.appendingPathComponent("RichPostIdentity-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: folder) }
-        let path = folder.appendingPathComponent("influx.sqlite").path
+        let folder = try StoreFolder()
+        defer { folder.remove() }
+        let path = folder.storePath
         let before: [TimelineRow]
         do {
             let store = try InfluxStore(path: path)
             try await store.save(sources: [mastodon, rich], at: now)
             _ = try await refresh(store, rich, try richConnector([RichFixtures.richFeedID: [try fixtureRichItem()]]))
-            _ = try await refresh(store, mastodon, mastodonConnector([status("1001")]))
+            _ = try await refresh(store, mastodon, mastodonConnector([richMastodonStatus("1001")]))
             before = try await store.rows()
             #expect(before.count == 1)
         }
         let reopened = try InfluxStore(path: path)
         #expect(try await reopened.rows() == before)
         #expect(try await refresh(reopened, rich, try richConnector([RichFixtures.richFeedID: [try fixtureRichItem()]]), at: 60) == 0)
-        #expect(try await refresh(reopened, mastodon, mastodonConnector([status("1001")]), at: 60) == 0)
+        #expect(try await refresh(reopened, mastodon, mastodonConnector([richMastodonStatus("1001")]), at: 60) == 0)
         #expect(try await reopened.rows() == before)
     }
 
     @Test func anotherFeedsCopyOfTheRichPostJoinsTheSameRow() async throws {
         let store = try await makeStore()
-        _ = try await refresh(store, mastodon, mastodonConnector([status("1001")]))
+        _ = try await refresh(store, mastodon, mastodonConnector([richMastodonStatus("1001")]))
         _ = try await refresh(store, rich, try richConnector([RichFixtures.richFeedID: [try fixtureRichItem()]]))
         // The same post in another feed: another row ID, the same canonical
         // ID, and an alias set that differs from the stored one, which
@@ -321,7 +318,7 @@ private func keys(_ store: InfluxStore) async throws -> [String: (mergeKey: Stri
         // A later native copy, from another account, joins it too.
         let second = MastodonMapper.homeSource(accountID: "@other@example.social", colorIndex: 5)
         try await store.save(sources: [second], at: now)
-        let items = try await mastodonConnector([status("77")]).fetch(FetchRequest(direction: .newer, cursor: nil, notBefore: .distantPast, now: now), from: second)
+        let items = try await mastodonConnector([richMastodonStatus("77")]).fetch(FetchRequest(direction: .newer, cursor: nil, notBefore: .distantPast, now: now), from: second)
         try await store.insert(items.items.map { var item = $0; item.sourceID = second.id; return item })
         #expect(try await store.rows().count == 1)
     }
@@ -370,8 +367,8 @@ private func keys(_ store: InfluxStore) async throws -> [String: (mergeKey: Stri
         let article = Item(sourceID: rss.id, remoteID: nativeKey, kind: .article, mergeKey: nativeKey, authorName: "Example", authorHandle: "example.com",
                            title: "An article", body: "", url: nativeKey, publishedAt: now, fetchedAt: now)
         _ = try await refresh(store, mastodon, mastodonConnector([
-            status("1", uri: "https://Posts.example.com/authors/ada/posts/1001"),
-            status("2", uri: "https://posts.example.com/authors/ada/posts/1001/"),
+            richMastodonStatus("1", uri: "https://Posts.example.com/authors/ada/posts/1001"),
+            richMastodonStatus("2", uri: "https://posts.example.com/authors/ada/posts/1001/"),
         ]))
         let lookalike = Item(sourceID: bluesky.id, remoteID: "b1", kind: .post, mergeKey: nativeKey, authorName: "Ada", authorHandle: "@ada",
                              body: "Lookalike", url: "https://bsky.app/profile/ada/post/1", publishedAt: now, fetchedAt: now)
@@ -402,8 +399,8 @@ private func keys(_ store: InfluxStore) async throws -> [String: (mergeKey: Stri
         _ = try await refresh(store, rich, try richConnector([RichFixtures.richFeedID: [richPost(aliases: Self.both)]]))
         // Both arrive after it, in one page: the earlier joins.
         _ = try await refresh(store, mastodon, mastodonConnector([
-            status("1"),
-            status("2", uri: Self.second, url: "https://posts.example.com/@bo/2002", at: "2026-11-02T09:45:00.000Z", text: "Another post"),
+            richMastodonStatus("1"),
+            richMastodonStatus("2", uri: Self.second, url: "https://posts.example.com/@bo/2002", at: "2026-11-02T09:45:00.000Z", text: "Another post"),
         ]), at: 60)
         var rows = try await store.rows()
         #expect(rows.count == 2)
@@ -412,8 +409,8 @@ private func keys(_ store: InfluxStore) async throws -> [String: (mergeKey: Stri
         #expect(rows.first { $0.mergeKey == Self.second }?.body == "Another post")
         // A later copy of each goes to its own post's row.
         _ = try await refresh(store, mastodon, mastodonConnector([
-            status("3"),
-            status("4", uri: Self.second, url: "https://posts.example.com/@bo/2002", at: "2026-11-02T09:45:00.000Z", text: "Another post"),
+            richMastodonStatus("3"),
+            richMastodonStatus("4", uri: Self.second, url: "https://posts.example.com/@bo/2002", at: "2026-11-02T09:45:00.000Z", text: "Another post"),
         ]), at: 120)
         rows = try await store.rows()
         #expect(rows.count == 2)
@@ -425,9 +422,9 @@ private func keys(_ store: InfluxStore) async throws -> [String: (mergeKey: Stri
         let store = try await makeStore()
         _ = try await refresh(store, rich, try richConnector([RichFixtures.richFeedID: [richPost(aliases: Self.both)]]))
         _ = try await refresh(store, mastodon, mastodonConnector([
-            status("2", uri: Self.second, url: "https://posts.example.com/@bo/2002", text: "Another post"),
+            richMastodonStatus("2", uri: Self.second, url: "https://posts.example.com/@bo/2002", text: "Another post"),
         ]), at: 60)
-        _ = try await refresh(store, mastodon, mastodonConnector([status("1")]), at: 120)
+        _ = try await refresh(store, mastodon, mastodonConnector([richMastodonStatus("1")]), at: 120)
         #expect(try await store.rows().count == 2)
         #expect(try await keys(store)["2"]?.mergeKey == richKey)
         #expect(try await keys(store)["1"]?.mergeKey == nativeKey)
@@ -436,8 +433,8 @@ private func keys(_ store: InfluxStore) async throws -> [String: (mergeKey: Stri
     @Test func aRichPostArrivingAfterTwoPostsOfAServiceJoinsTheEarlierAndLeavesTheOther() async throws {
         let store = try await makeStore()
         _ = try await refresh(store, mastodon, mastodonConnector([
-            status("1"),
-            status("2", uri: Self.second, url: "https://posts.example.com/@bo/2002", at: "2026-11-02T09:45:00.000Z", text: "Another post"),
+            richMastodonStatus("1"),
+            richMastodonStatus("2", uri: Self.second, url: "https://posts.example.com/@bo/2002", at: "2026-11-02T09:45:00.000Z", text: "Another post"),
         ]))
         _ = try await refresh(store, rich, try richConnector([RichFixtures.richFeedID: [richPost(aliases: Self.both)]]), at: 60)
         #expect(try await store.rows().count == 2)
@@ -445,7 +442,7 @@ private func keys(_ store: InfluxStore) async throws -> [String: (mergeKey: Stri
         // With the first post's copies gone, the other still does not join
         // by a new copy: its own row is where its post is.
         _ = try await refresh(store, mastodon, mastodonConnector([
-            status("5", uri: Self.second, url: "https://posts.example.com/@bo/2002", at: "2026-11-02T09:45:00.000Z", text: "Another post"),
+            richMastodonStatus("5", uri: Self.second, url: "https://posts.example.com/@bo/2002", at: "2026-11-02T09:45:00.000Z", text: "Another post"),
         ]), at: 120)
         #expect(try await keys(store)["5"]?.mergeKey == Self.second)
         #expect(try await store.rows().count == 2)
@@ -463,8 +460,8 @@ private func keys(_ store: InfluxStore) async throws -> [String: (mergeKey: Stri
                              body: "Short native copy", url: "https://bsky.app/profile/did:plc:ada/post/3lada1", publishedAt: now, fetchedAt: now)
         try await store.insert([onBluesky])
         _ = try await refresh(store, mastodon, mastodonConnector([
-            status("1"),
-            status("2", uri: "https://bsky.brid.gy/convert/ap/\(record)", url: "https://bsky.app/profile/did:plc:ada/post/3lada1"),
+            richMastodonStatus("1"),
+            richMastodonStatus("2", uri: "https://bsky.brid.gy/convert/ap/\(record)", url: "https://bsky.app/profile/did:plc:ada/post/3lada1"),
         ]), at: 60)
         #expect(try await store.rows().count == 1)
         let stored = try await keys(store)
@@ -478,12 +475,12 @@ private func keys(_ store: InfluxStore) async throws -> [String: (mergeKey: Stri
         let article = Item(sourceID: rss.id, remoteID: "a1", kind: .article, mergeKey: nativeKey, authorName: "Example", authorHandle: "example.com",
                            title: "An article", body: "", url: nativeKey, publishedAt: now.addingTimeInterval(-600), fetchedAt: now)
         try await store.insert([article])
-        _ = try await refresh(store, mastodon, mastodonConnector([status("1")]))
+        _ = try await refresh(store, mastodon, mastodonConnector([richMastodonStatus("1")]))
         #expect(try await keys(store)["1"]?.mergeKey == "post-of:\(nativeKey)")
         #expect(try await keys(store)["1"]?.postKey == nativeKey)
         // The rich copy finds the post by its own ID, and so does a boost.
         _ = try await refresh(store, rich, try richConnector([RichFixtures.richFeedID: [try fixtureRichItem()]]), at: 60)
-        _ = try await refresh(store, mastodon, mastodonConnector([status("2")]), at: 120)
+        _ = try await refresh(store, mastodon, mastodonConnector([richMastodonStatus("2")]), at: 120)
         let rows = try await store.rows()
         #expect(rows.count == 2)
         #expect(rows.first { $0.sourceID == rich.id }?.mergeKey == "post-of:\(nativeKey)")
@@ -496,7 +493,7 @@ private func keys(_ store: InfluxStore) async throws -> [String: (mergeKey: Stri
         let shared = try #require((legacy["sharedDisplayUrl"] as? [String: Any])?["posts"] as? [[String: String]])
         let store = try await makeStore()
         _ = try await refresh(store, mastodon, mastodonConnector(shared.enumerated().map { index, post in
-            status("\(index + 1)", uri: post["key"]!, url: post["displayUrl"])
+            richMastodonStatus("\(index + 1)", uri: post["key"]!, url: post["displayUrl"])
         }))
         #expect(try await store.rows().count == 2)
         _ = try await refresh(store, rich, try richConnector([RichFixtures.richFeedID: [richPost(aliases: [shared[0]["alias"]!])]]))
@@ -532,7 +529,7 @@ private func keys(_ store: InfluxStore) async throws -> [String: (mergeKey: Stri
 
     @Test func aliasesCountOnlyFromAConnectedRichFeed() async throws {
         let store = try await makeStore()
-        _ = try await refresh(store, mastodon, mastodonConnector([status("1001")]))
+        _ = try await refresh(store, mastodon, mastodonConnector([richMastodonStatus("1001")]))
         // Another server's feed, and an RSS item, offering the alias.
         let elsewhere = Source(id: SammyFeedConnector.sourceID(accountID: "s1@other.example.com", feedID: "f1"), kind: .sammyFeed,
                                accountID: "s1@other.example.com", title: "Elsewhere", colorIndex: 6, itemKind: .post)
@@ -568,7 +565,7 @@ private func keys(_ store: InfluxStore) async throws -> [String: (mergeKey: Stri
     private static let record = "at://did:plc:ada/app.bsky.feed.post/3lada1"
     private static let web = "https://bsky.app/profile/did:plc:ada/post/3lada1"
     private var named: [String: Any] { richPost(aliases: [LegacyPostIdentity.alias(of: Self.record)!]) }
-    private var bridged: [String: Any] { status("1", uri: "https://bsky.brid.gy/convert/ap/\(Self.record)", url: Self.web) }
+    private var bridged: [String: Any] { richMastodonStatus("1", uri: "https://bsky.brid.gy/convert/ap/\(Self.record)", url: Self.web) }
     private var onBluesky: Item {
         Item(sourceID: bluesky.id, remoteID: Self.record, kind: .post, mergeKey: Self.record, authorName: "Ada", authorHandle: "@ada",
              body: "Short native copy", url: Self.web, publishedAt: now, fetchedAt: now.addingTimeInterval(120))
@@ -599,7 +596,7 @@ private func keys(_ store: InfluxStore) async throws -> [String: (mergeKey: Stri
     @Test(arguments: [true, false])
     func aRichPostNamingABridgedCopyOfTheSameBatchJoinsItsRow(richFirst: Bool) async throws {
         let store = try await makeStore()
-        _ = try await refresh(store, mastodon, mastodonConnector([status("1001")]))
+        _ = try await refresh(store, mastodon, mastodonConnector([richMastodonStatus("1001")]))
         var copy = onBluesky
         copy.url = "https://posts.example.com/@ada/1001"
         let page = try await richConnector([RichFixtures.richFeedID: [named]]).fetch(RichFixtures.request(rich), from: rich)
@@ -614,7 +611,7 @@ private func keys(_ store: InfluxStore) async throws -> [String: (mergeKey: Stri
     @Test func aBridgedCopyKeepsItsRowWhenTheRichPostHasAnother() async throws {
         let store = try await makeStore()
         _ = try await refresh(store, otherRich, try richConnector([otherRichFeedID: [named]]))
-        _ = try await refresh(store, mastodon, mastodonConnector([status("1001")]), at: 60)
+        _ = try await refresh(store, mastodon, mastodonConnector([richMastodonStatus("1001")]), at: 60)
         var copy = onBluesky
         copy.url = "https://posts.example.com/@ada/1001"
         let page = try await richConnector([RichFixtures.richFeedID: [named]]).fetch(RichFixtures.request(rich), from: rich)
@@ -631,7 +628,7 @@ private func keys(_ store: InfluxStore) async throws -> [String: (mergeKey: Stri
         for removing in [rich, mastodon] {
             let store = try await makeStore()
             let richConnector = try richConnector([RichFixtures.richFeedID: [try fixtureRichItem()]])
-            let nativeConnector = mastodonConnector([status("1001")])
+            let nativeConnector = mastodonConnector([richMastodonStatus("1001")])
             if nativeFirst {
                 _ = try await refresh(store, mastodon, nativeConnector)
                 _ = try await refresh(store, rich, richConnector)
@@ -689,7 +686,7 @@ private struct Pair {
         try await pair.mac.save(sources: [mastodon, rich], at: now)
         try await pair.settle()
         let richConnector = try richConnector([RichFixtures.richFeedID: [try fixtureRichItem()]])
-        let nativeConnector = mastodonConnector([before, status("1001"), after])
+        let nativeConnector = mastodonConnector([before, richMastodonStatus("1001"), after])
         for store in [pair.mac, pair.phone] {
             _ = try await refresh(store, mastodon, nativeConnector)
             _ = try await refresh(store, rich, richConnector, at: 60)
@@ -737,7 +734,7 @@ private struct Pair {
         // As a build from before kept them would have stored it.
         try await store.writer.write { db in try db.execute(sql: "DELETE FROM itemIdentity") }
         #expect(try await refresh(store, rich, connector, at: 60) == 0)
-        _ = try await refresh(store, mastodon, mastodonConnector([status("1001")]), at: 120)
+        _ = try await refresh(store, mastodon, mastodonConnector([richMastodonStatus("1001")]), at: 120)
         #expect(try await store.rows().map(\.mergeKey) == [richKey])
     }
 }
@@ -765,9 +762,9 @@ private struct Pair {
     /// The boost the home timeline carries: a status of the bridged
     /// booster's wrapping the bridged original.
     private static func boost() -> [String: Any] {
-        var original = status("1001", uri: originalURI, url: "https://bridge.example.net/@ada/1001", at: original, text: "The original post, reposted.")
+        var original = richMastodonStatus("1001", uri: originalURI, url: "https://bridge.example.net/@ada/1001", at: original, text: "The original post, reposted.")
         original["account"] = ["id": "209", "username": "ada", "acct": "ada@bridge.example.net", "display_name": "Ada"]
-        var boost = status("2001", uri: "https://bridge.example.net/users/booster/statuses/2001/activity", url: nil, at: reposted, text: "")
+        var boost = richMastodonStatus("2001", uri: "https://bridge.example.net/users/booster/statuses/2001/activity", url: nil, at: reposted, text: "")
         boost["account"] = ["id": "210", "username": "booster", "acct": "booster@bridge.example.net", "display_name": "Booster"]
         boost["reblog"] = original
         return boost
@@ -822,7 +819,7 @@ private struct Pair {
     /// the rich copy that names it.
     private func joinedStore(bookmarkedOnMastodon: Bool) async throws -> InfluxStore {
         let store = try await makeStore()
-        var native = status("1001")
+        var native = richMastodonStatus("1001")
         native["bookmarked"] = bookmarkedOnMastodon
         _ = try await refresh(store, mastodon, mastodonConnector([native]))
         _ = try await refresh(store, rich, try richConnector([RichFixtures.richFeedID: [try fixtureRichItem()]]), at: 60)

@@ -11,11 +11,11 @@ enum Scaling {
     /// proportion; one that looks like more gets every run. The time is this
     /// thread's own on the processor, which leaves out the waits while other
     /// programs have it: the longer run would meet more of them.
-    static func ratio<Input>(_ small: Input, _ large: Input, runs: Int = 10, _ work: (Input) -> Void) -> Double {
+    static func ratio<Input>(_ small: Input, _ large: Input, _ work: (Input) -> Void) -> Double {
         // Once unmeasured, so neither size pays for what a first call sets up.
         work(small)
         var fastest = (small: Double.infinity, large: Double.infinity)
-        for run in 1...runs {
+        for run in 1...10 {
             fastest.small = min(fastest.small, processorSeconds { work(small) })
             fastest.large = min(fastest.large, processorSeconds { work(large) })
             if run >= 2, fastest.large < fastest.small * 6 { break }

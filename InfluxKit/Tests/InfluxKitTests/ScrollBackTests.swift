@@ -1,17 +1,5 @@
-import Foundation
 import Testing
 @testable import InfluxKit
-
-private let t0 = Date(timeIntervalSince1970: 1_793_000_000)
-
-private func row(_ key: String, at minutes: Double) -> TimelineRow {
-    TimelineRow(
-        id: 1, kind: .post, mergeKey: key, sourceID: "s", sourceTitle: "Source", colorIndex: 0,
-        authorName: "Ana Ruiz", authorHandle: "@ana", title: nil, body: "Text", url: nil,
-        publishedAt: t0, sortDate: t0.addingTimeInterval(minutes * 60), boostedBy: [], replyToHandle: nil,
-        linkCard: nil, media: [], quote: nil, isRead: false, viewer: nil, links: []
-    )
-}
 
 /// Rows of one height each, as a timeline lays them out.
 private struct Layout {
@@ -57,7 +45,7 @@ private extension ScrollBack {
 }
 
 private func rows(_ count: Int) -> [TimelineRow] {
-    (0..<count).map { row("r\($0)", at: Double($0)) }
+    (0..<count).map { timelineRow("r\($0)", at: Double($0)) }
 }
 
 @Suite struct ScrollBackMarks {
@@ -96,7 +84,7 @@ private func rows(_ count: Int) -> [TimelineRow] {
         var back = ScrollBack()
         back.reach(2_350, in: layout)
         // Three older rows arrive above: the mark's row is three rows lower.
-        layout.replace([row("old0", at: -3), row("old1", at: -2), row("old2", at: -1)] + rows(50))
+        layout.replace([timelineRow("old0", at: -3), timelineRow("old1", at: -2), timelineRow("old2", at: -1)] + rows(50))
         #expect(back.top(in: layout) == 2_650)
         #expect(back.row(in: layout) == 26)
     }
@@ -117,7 +105,7 @@ private func rows(_ count: Int) -> [TimelineRow] {
         // row that now follows where it was stands in, at its top.
         var moved = rows(50)
         moved.remove(at: 23)
-        layout.replace([row("r23", at: 23 - 30)] + moved)
+        layout.replace([timelineRow("r23", at: 23 - 30)] + moved)
         let standIn = try #require(layout.rows.firstIndex { $0.mergeKey == "r24" })
         #expect(back.top(in: layout) == layout.offset(standIn))
         // The button names the row it goes to, not the one that moved.

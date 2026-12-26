@@ -26,18 +26,6 @@ private func capture() -> SammyCapture {
     SammyCapture(key: key, kind: .post, title: "A post", from: "@ada on Mastodon", url: "https://example.social/@ada/1", bookmarkedAt: t0)
 }
 
-private final class Accepting: SammyInboxAccount, @unchecked Sendable {
-    private let lock = NSLock()
-    private var _sent: [SammyCapture] = []
-    var sent: [SammyCapture] { lock.withLock { _sent } }
-    func refusedToken() async -> String? { nil }
-    func mayAddToInbox() async -> Bool { true }
-    func sendCapture(_ capture: SammyCapture, now: Date) async -> SammyCaptureResult {
-        lock.withLock { _sent.append(capture) }
-        return .accepted
-    }
-}
-
 @Suite struct SammyInboxOrigin {
     private func store() async throws -> InfluxStore {
         let store = try InfluxStore.inMemory()
@@ -58,7 +46,7 @@ private final class Accepting: SammyInboxAccount, @unchecked Sendable {
     @Test func aBookmarkFromAThreadIsSentDespiteAnotherAccountsCopy() async throws {
         let store = try await store()
         try await store.setSammyInbox(sammyID, on: true, at: t0)
-        let account = Accepting()
+        let account = FakeInboxAccount()
         let outbox = SammyInboxOutbox(store: store, account: { _ in account }, now: { t0 })
         let outcome = await outbox.bookmarked(.success(capture()), origin: first.id)
         #expect(outcome == .sent)
@@ -70,7 +58,7 @@ private final class Accepting: SammyInboxAccount, @unchecked Sendable {
         try await store.save(sources: [first, second], at: t0)
         try await store.insert([post(in: first, bookmarked: false)])
         try await store.setSammyInbox(sammyID, on: true, at: t0)
-        let account = Accepting()
+        let account = FakeInboxAccount()
         let outbox = SammyInboxOutbox(store: store, account: { _ in account }, now: { t0 })
         let outcome = await outbox.bookmarked(.success(capture()), origin: first.id)
         #expect(outcome == .off)
@@ -112,7 +100,7 @@ private final class Accepting: SammyInboxAccount, @unchecked Sendable {
         _ = try await store.queueCapture(capture(), for: [sammyID], origin: firstList.id, at: t0)
         // Remove the list source before retry; the resolved account scope still matches `first`.
         try await store.save(sources: [], removing: [firstList.id], at: t0)
-        let account = Accepting()
+        let account = FakeInboxAccount()
         let outbox = SammyInboxOutbox(store: store, account: { _ in account }, now: { t0 })
         await outbox.run()
         #expect(account.sent.isEmpty)
@@ -123,7 +111,7 @@ private final class Accepting: SammyInboxAccount, @unchecked Sendable {
         let store = try await store()
         try await store.setSammyInbox(sammyID, on: true, at: t0)
         _ = try await store.queueCapture(capture(), for: [sammyID], origin: first.id, at: t0)
-        let account = Accepting()
+        let account = FakeInboxAccount()
         let outbox = SammyInboxOutbox(store: store, account: { _ in account }, now: { t0 })
         // Second account unbookmarks locally: must not cancel first account's waiting capture.
         await outbox.unbookmarked(key: key, origin: second.id)
@@ -142,7 +130,7 @@ private final class Accepting: SammyInboxAccount, @unchecked Sendable {
         _ = try await store.queueCapture(capture(), for: [sammyID], origin: second.id, at: t0)
         // First account unbookmarks elsewhere; second account's bookmark keeps it alive.
         try await store.insert([post(in: first, bookmarked: false)])
-        let account = Accepting()
+        let account = FakeInboxAccount()
         let outbox = SammyInboxOutbox(store: store, account: { _ in account }, now: { t0 })
         await outbox.run()
         #expect(account.sent.map(\.key) == [key])

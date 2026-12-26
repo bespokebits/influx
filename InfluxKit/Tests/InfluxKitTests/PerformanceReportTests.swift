@@ -18,30 +18,6 @@ private let report = PerformanceReport(
     launch: [.init(startMs: 200, endMs: 210, count: 3)], resume: nil
 )
 
-/// An App Attest service that makes `key-1` and "signs" by naming the key.
-private final class FakeAppAttest: AppAttestService, @unchecked Sendable {
-    let isSupported: Bool
-    private let lock = NSLock()
-    private var assertions = 0
-
-    init(isSupported: Bool = true) {
-        self.isSupported = isSupported
-    }
-
-    func generateKey() async throws -> String { "key-1" }
-
-    func attestKey(_ keyID: String, clientDataHash: Data) async throws -> Data {
-        Data("attestation:\(keyID)".utf8)
-    }
-
-    func generateAssertion(_ keyID: String, clientDataHash: Data) async throws -> Data {
-        lock.withLock {
-            assertions += 1
-            return Data("assertion:\(keyID):\(assertions)".utf8)
-        }
-    }
-}
-
 /// The Worker's challenge, register and report routes, answering reports
 /// from a script and then with 204.
 private final class FakeWorker: @unchecked Sendable {
@@ -82,7 +58,7 @@ private func temporaryFile() -> URL {
     return base.appending(path: "perf-\(UUID().uuidString)/PerformanceReports.json")
 }
 
-private func reporter(_ worker: FakeWorker, file: URL, attest: FakeAppAttest = FakeAppAttest()) -> PerformanceReporter {
+private func reporter(_ worker: FakeWorker, file: URL, attest: ReportingAppAttest = ReportingAppAttest()) -> PerformanceReporter {
     let attestation = CallerAttestation(
         service: attest, keys: InMemoryCredentialStore(), http: worker.http, crypto: .fake(), platform: .ios, appID: "com.example.reader"
     )
@@ -345,7 +321,7 @@ private func fileReports(_ file: URL) throws -> [PerformanceReport] {
     @Test func anInstallThatCannotAttestSendsNothing() async throws {
         let worker = FakeWorker()
         let file = temporaryFile()
-        await reporter(worker, file: file, attest: FakeAppAttest(isSupported: false)).deliver([report])
+        await reporter(worker, file: file, attest: ReportingAppAttest(isSupported: false)).deliver([report])
         #expect(worker.http.requests.isEmpty)
         #expect(try fileReports(file) == [report])
     }

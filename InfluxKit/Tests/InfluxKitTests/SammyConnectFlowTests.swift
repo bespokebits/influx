@@ -7,27 +7,11 @@ import Testing
 
 /// The contract files a connection is checked against: what the server
 /// sends, and the revocation it expects.
-private enum Files {
-    static let origin = "https://example.com"
-    static let subject = "AbCdEfGhIjKlMnOpQrStUv"
-    static let accountID = "\(subject)@example.com"
-
-    static func data(_ name: String) throws -> Data {
-        let url = try #require(Bundle.module.url(forResource: name, withExtension: nil, subdirectory: "Fixtures/SammyContract"))
-        return try Data(contentsOf: url)
-    }
-
-    static func object(_ name: String) throws -> [String: Any] {
-        try #require(try JSONSerialization.jsonObject(with: data(name)) as? [String: Any])
-    }
-
-    static func body(_ name: String) throws -> Data {
-        try JSONSerialization.data(withJSONObject: try #require(object(name)["body"]))
-    }
-
+private typealias Files = SammyContract
+private extension SammyContract {
     /// The feed list for the contract account with no feeds in it.
     static func emptyList() throws -> Data {
-        var list = try #require(try JSONSerialization.jsonObject(with: data("feed-list-oauth.json")) as? [String: Any])
+        var list = try object("feed-list-oauth.json")
         list["feeds"] = []
         return try JSONSerialization.data(withJSONObject: list)
     }
@@ -50,21 +34,11 @@ private enum Files {
         }
     }
 
-    /// The approved callback from the contract, carrying the state of the
-    /// sign-in `authorizeURL` began.
-    static func approved(for authorizeURL: URL) throws -> URL {
-        let state = URLComponents(url: authorizeURL, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "state" }?.value
-        let address = try #require(object("callback-approved.json")["url"] as? String)
-        var callback = try #require(URLComponents(string: address))
-        callback.queryItems = callback.queryItems?.map { $0.name == "state" ? URLQueryItem(name: "state", value: state) : $0 }
-        return try #require(callback.url)
-    }
-
     /// Every revocation `http` was sent is exactly the recorded one.
-    static func expectRecordedRevokes(_ http: FakeHTTPClient, count: Int = 1, sourceLocation: SourceLocation = #_sourceLocation) throws {
+    static func expectRecordedRevokes(_ http: FakeHTTPClient, sourceLocation: SourceLocation = #_sourceLocation) throws {
         let recorded = try object("revoke-request.json")
         let revokes = http.requests.filter { $0.url?.path == "/oauth/revoke" }
-        #expect(revokes.count == count, sourceLocation: sourceLocation)
+        #expect(revokes.count == 1, sourceLocation: sourceLocation)
         for sent in revokes {
             #expect(sent.httpMethod == recorded["method"] as? String, sourceLocation: sourceLocation)
             #expect(sent.url?.absoluteString == recorded["endpoint"] as? String, sourceLocation: sourceLocation)
@@ -304,7 +278,7 @@ private struct Setup {
         #expect(try setup.stored != nil)
     }
 
-    @Test func connectingAgainTicksTheFeedsAlreadyHereAndRevokesTheOldToken() async throws {
+    @Test func connectingAgainTicksExistingFeedsAndKeepsTheReissuedToken() async throws {
         let setup = try Setup()
         let old = SammySession(
             issuer: try #require(URL(string: Files.origin)), revocationEndpoint: URL(string: "\(Files.origin)/oauth/revoke"),

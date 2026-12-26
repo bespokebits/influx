@@ -24,10 +24,8 @@ import Testing
 ///     SAMMY_LIVE_ORIGIN=… SAMMY_LIVE_TOKEN_FILE=path/to/token swift test --filter SammyLiveTests
 @Suite(.enabled(if: LiveServer.configured, "set SAMMY_LIVE_ORIGIN and SAMMY_LIVE_TOKEN or SAMMY_LIVE_TOKEN_FILE to run"))
 struct SammyLiveTests {
-    static let environment = LiveServer.environment
-
     @Test func theRealClientReadsALiveServer() async throws {
-        let typed = try #require(Self.environment["SAMMY_LIVE_ORIGIN"])
+        let typed = try #require(LiveServer.environment["SAMMY_LIVE_ORIGIN"])
         let token = try LiveServer.token()
         let origin = try #require(ServerAddress.origin(from: typed))
         let http = URLSession(configuration: .ephemeral)

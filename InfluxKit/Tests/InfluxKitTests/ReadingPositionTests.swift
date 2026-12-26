@@ -4,21 +4,16 @@ import Testing
 
 private let t0 = Date(timeIntervalSince1970: 1_793_000_000)
 
-private func row(_ key: String, at minutes: Double) -> TimelineRow {
-    TimelineRow(
-        id: 1, kind: .post, mergeKey: key, sourceID: "s", sourceTitle: "Source", colorIndex: 0,
-        authorName: "Ana Ruiz", authorHandle: "@ana", title: nil, body: "Text", url: nil,
-        publishedAt: t0, sortDate: t0.addingTimeInterval(minutes * 60), boostedBy: [], replyToHandle: nil,
-        linkCard: nil, media: [], quote: nil, isRead: false, viewer: nil, links: []
-    )
-}
-
 private func marker(_ key: String, at minutes: Double) -> LastReadMarker {
     LastReadMarker(viewID: ReadingPosition.allViewID, sortDate: t0.addingTimeInterval(minutes * 60), mergeKey: key, updatedAt: t0)
 }
 
+private func place(_ key: String, at minutes: Double) -> ReadingPlace {
+    ReadingPlace(viewID: ReadingPosition.allViewID, mergeKey: key, sortDate: t0.addingTimeInterval(minutes * 60), updatedAt: t0)
+}
+
 @Suite struct ReadingPositions {
-    let rows = [row("a", at: 0), row("b", at: 1), row("c", at: 2), row("d", at: 3)]
+    let rows = [timelineRow("a", at: 0), timelineRow("b", at: 1), timelineRow("c", at: 2), timelineRow("d", at: 3)]
 
     @Test func aPrunedMarkerRowStillFindsItsPlace() {
         #expect(ReadingPosition.firstRow(after: marker("gone", at: 1.5), in: rows) == 2)
@@ -27,7 +22,7 @@ private func marker(_ key: String, at minutes: Double) -> LastReadMarker {
 
     @Test func rowsWithTheSameDateOrderByKeyBytes() {
         // "é" is C3 A9 in UTF-8, so it sorts after "z" in the store.
-        let tied = [row("z", at: 0), row("é", at: 0)]
+        let tied = [timelineRow("z", at: 0), timelineRow("é", at: 0)]
         #expect(ReadingPosition.firstRow(after: marker("z", at: 0), in: tied) == 1)
         #expect(ReadingPosition.firstRow(after: marker("é", at: 0), in: tied) == nil)
     }
@@ -45,11 +40,7 @@ private func marker(_ key: String, at minutes: Double) -> LastReadMarker {
 
 /// How a device's rows stand for a place set on another device.
 @Suite struct PlacesOnAnotherDevicesRows {
-    let rows = [row("a", at: 0), row("b", at: 1), row("d", at: 3)]
-
-    private func place(_ key: String, at minutes: Double) -> ReadingPlace {
-        ReadingPlace(viewID: ReadingPosition.allViewID, mergeKey: key, sortDate: t0.addingTimeInterval(minutes * 60), updatedAt: t0)
-    }
+    let rows = [timelineRow("a", at: 0), timelineRow("b", at: 1), timelineRow("d", at: 3)]
 
     @Test func aPlaceBeyondTheLastRowHasNotBeenReached() throws {
         let found = try #require(ReadingPosition.find(place("e", at: 4), in: rows))
@@ -59,7 +50,7 @@ private func marker(_ key: String, at minutes: Double) -> LastReadMarker {
     }
 
     @Test func aMissingPostAmongEqualDatesUsesTheSameKeyOrderAsTheStore() throws {
-        let tied = [row("a", at: 1), row("c", at: 1), row("é", at: 1)]
+        let tied = [timelineRow("a", at: 1), timelineRow("c", at: 1), timelineRow("é", at: 1)]
         let within = try #require(ReadingPosition.find(place("b", at: 1), in: tied))
         #expect(within.index == 1)
         #expect(within.standing == .standIn)
@@ -186,11 +177,7 @@ private func marker(_ key: String, at minutes: Double) -> LastReadMarker {
     /// "late" was put below the reader's line at minute 30, and has since
     /// gone back to its own time, minute 0.5, where another device stored it
     /// first.
-    let rows = [row("a", at: 0), row("late", at: 0.5), row("b", at: 10), row("c", at: 31), row("d", at: 40), row("e", at: 50)]
-
-    private func place(_ key: String, at minutes: Double) -> ReadingPlace {
-        ReadingPlace(viewID: ReadingPosition.allViewID, mergeKey: key, sortDate: t0.addingTimeInterval(minutes * 60), updatedAt: t0)
-    }
+    let rows = [timelineRow("a", at: 0), timelineRow("late", at: 0.5), timelineRow("b", at: 10), timelineRow("c", at: 31), timelineRow("d", at: 40), timelineRow("e", at: 50)]
 
     @Test func theRowNowWhereThePlaceWasStandsForIt() throws {
         let found = try #require(ReadingPosition.find(place("late", at: 30), in: rows))
@@ -226,7 +213,7 @@ private func marker(_ key: String, at minutes: Double) -> LastReadMarker {
         #expect(tracker.unresolved == nil)
         #expect(!tracker.waitsForPosts)
         // Rows arriving later leave the screen where it is.
-        screen.replace(rows + [row("f", at: 60)])
+        screen.replace(rows + [timelineRow("f", at: 60)])
         tracker.rowsChanged(on: screen)
         #expect(screen.topKey == "c")
     }

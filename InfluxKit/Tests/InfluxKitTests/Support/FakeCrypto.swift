@@ -52,3 +52,27 @@ func decodeJWT<Header: Decodable, Claims: Decodable>(_ jwt: String, _ types: (He
         bytes(parts[2])
     )
 }
+
+/// An App Attest service that makes `key-1` and "signs" by naming the key.
+final class ReportingAppAttest: AppAttestService, @unchecked Sendable {
+    let isSupported: Bool
+    private let lock = NSLock()
+    private var assertions = 0
+
+    init(isSupported: Bool = true) {
+        self.isSupported = isSupported
+    }
+
+    func generateKey() async throws -> String { "key-1" }
+
+    func attestKey(_ keyID: String, clientDataHash: Data) async throws -> Data {
+        Data("attestation:\(keyID)".utf8)
+    }
+
+    func generateAssertion(_ keyID: String, clientDataHash: Data) async throws -> Data {
+        lock.withLock {
+            assertions += 1
+            return Data("assertion:\(keyID):\(assertions)".utf8)
+        }
+    }
+}

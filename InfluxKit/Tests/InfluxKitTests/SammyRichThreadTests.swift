@@ -82,17 +82,6 @@ private final class ThreadServer: @unchecked Sendable {
     }
 }
 
-/// A value a fake server's answer reads, changed between refreshes.
-private final class Box<Value: Sendable>: @unchecked Sendable {
-    private let lock = NSLock()
-    private var stored: Value
-    init(_ value: Value) { stored = value }
-    var value: Value {
-        get { lock.withLock { stored } }
-        set { lock.withLock { stored = newValue } }
-    }
-}
-
 @Suite struct SammyRichThreadTests {
     private static let token = "Bearer sao_contract-example-access-token"
     private static let account = RichFixtures.accountID, feed = RichFixtures.richFeedID
@@ -113,12 +102,12 @@ private final class Box<Value: Sendable>: @unchecked Sendable {
                                   now: { RichFixtures.now }, directSources: false)
     }
 
-    /// A store holding the attribution page, refreshed as the app does.
     private static func stored(_ server: ThreadServer) throws -> (FakeHTTPClient, SammyFeedConnector) {
         let http = FakeHTTPClient(try server.handler())
         return (http, try connector(http))
     }
 
+    /// A store holding the attribution page, refreshed as the app does.
     private static func refreshed(_ connector: SammyFeedConnector) async throws -> (InfluxStore, Source) {
         let store = try InfluxStore.inMemory()
         let source = RichFixtures.source(.post)
@@ -478,18 +467,16 @@ private final class Box<Value: Sendable>: @unchecked Sendable {
         }
         let server = try ThreadServer()
         let pageHeaders = try RichFixtures.headers("page")
-        let dated = server.page
-        let sends = Box(undated)
         let base = try server.handler()
         let http = FakeHTTPClient { request in
-            if request.url?.path == ThreadServer.feedPath { return .init(headers: pageHeaders, body: sends.value) }
+            if request.url?.path == ThreadServer.feedPath { return .init(headers: pageHeaders, body: undated) }
             return try base(request)
         }
         let connector = try Self.connector(http)
         let (store, source) = try await Self.refreshed(connector)
         let (before, _) = try await Self.row(try await store.rows(), Self.repostID, in: store)
         #expect(before.boostedAt == nil && before.hasUndatedBoost)
-        sends.value = dated
+        http.respond(base)
         _ = try await Refresher(store: store).refresh(source, with: connector, now: RichFixtures.now.addingTimeInterval(600))
         let (after, item) = try await Self.row(try await store.rows(), Self.repostID, in: store)
         #expect(item.sortDate == FeedDate.iso8601("2026-11-03T07:45:00Z"))

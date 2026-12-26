@@ -16,14 +16,15 @@ private let source = Source(
     title: "Picks", url: feedURL, colorIndex: 0
 )
 
-private func makeSession(access: String = "sao_access-1", revocation: Bool = true) -> SammySession {
+private func makeSession(access: String = "sao_access-1") -> SammySession {
     SammySession(
-        issuer: issuer, revocationEndpoint: revocation ? URL(string: "https://sammy.example/oauth/revoke")! : nil,
+        issuer: issuer, revocationEndpoint: URL(string: "https://sammy.example/oauth/revoke")!,
         accessToken: access, subject: "sub42"
     )
 }
 
-private func makeAccount(_ http: any HTTPClient, session: SammySession = makeSession(), credentials: any CredentialStore = InMemoryCredentialStore()) throws -> SammyAccount {
+private func makeAccount(_ http: any HTTPClient, credentials: any CredentialStore = InMemoryCredentialStore()) throws -> SammyAccount {
+    let session = makeSession()
     try credentials.save(session, for: session.accountID)
     return SammyAccount(session: session, http: http, credentials: credentials)
 }
@@ -34,12 +35,6 @@ private func makeConnector(_ account: SammyAccount, _ http: FakeHTTPClient) -> S
 
 private func json(_ object: Any) -> Data {
     try! JSONSerialization.data(withJSONObject: object)
-}
-
-private func form(_ request: URLRequest) -> [String: String] {
-    var components = URLComponents()
-    components.percentEncodedQuery = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
-    return Dictionary((components.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { $1 })
 }
 
 private func query(_ url: URL) -> [String: String] {
@@ -143,9 +138,9 @@ private func signIn(_ http: any HTTPClient, credentials: any CredentialStore = I
 }
 
 /// The callback a server sends for `pending`, approved.
-private func approved(_ pending: PendingSammySignIn, code: String = "code-1") -> URL {
+private func approved(_ pending: PendingSammySignIn) -> URL {
     let state = query(pending.authorizationURL)["state"] ?? ""
-    return URL(string: "dev.bespokebits.influx:/oauth/sammy?code=\(code)&state=\(state)&iss=https%3A%2F%2Fsammy.example")!
+    return URL(string: "dev.bespokebits.influx:/oauth/sammy?code=code-1&state=\(state)&iss=https%3A%2F%2Fsammy.example")!
 }
 
 /// Stops at once in a cancelled task, as URLSession does, and holds the
@@ -897,8 +892,8 @@ private struct ElsewhereClient: HTTPClient {
         #expect(try JSONFeed.decode(json(["version": "https://jsonfeed.org/version/1"])).items.isEmpty)
     }
 
-    private func mapped(_ fields: [String: Any], feedTitle: String = "Movies: first scores") -> Item? {
-        let feed = try! JSONFeed.decode(json(["version": "https://jsonfeed.org/version/1.1", "title": feedTitle, "items": [fields]]))
+    private func mapped(_ fields: [String: Any]) -> Item? {
+        let feed = try! JSONFeed.decode(json(["version": "https://jsonfeed.org/version/1.1", "title": "Movies: first scores", "items": [fields]]))
         return feed.items.first.flatMap { JSONFeedMapper.item(from: $0, feed: feed, source: source, fetchedAt: now) }
     }
 

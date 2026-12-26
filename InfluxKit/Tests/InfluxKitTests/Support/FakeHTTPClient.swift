@@ -4,6 +4,12 @@ import FoundationNetworking
 #endif
 @testable import InfluxKit
 
+func form(_ request: URLRequest) -> [String: String] {
+    var components = URLComponents()
+    components.percentEncodedQuery = String(decoding: request.httpBody ?? Data(), as: UTF8.self)
+    return Dictionary((components.queryItems ?? []).map { ($0.name, $0.value ?? "") }, uniquingKeysWith: { $1 })
+}
+
 /// Answers requests with canned responses, for connector tests, and keeps
 /// every request it was sent.
 final class FakeHTTPClient: HTTPClient, @unchecked Sendable {

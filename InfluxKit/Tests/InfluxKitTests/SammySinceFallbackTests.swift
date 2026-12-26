@@ -12,22 +12,6 @@ import Testing
 /// offers links it can't serve never costs a whole-window read a refresh.
 @Suite struct SammySinceFallbackTests {
     private typealias Files = RichFixtures
-    private typealias Validators = SammyFeedConnector.Validators
-
-    private static func since(_ name: String) throws -> (request: String, page: [String: Any]) {
-        let cases = try Files.object("rich-feed-since.json")
-        let entry = try #require(cases[name] as? [String: Any])
-        return (try #require(entry["request"] as? String), try #require(entry["page"] as? [String: Any]))
-    }
-
-    private static func json(_ object: [String: Any]) throws -> Data {
-        try JSONSerialization.data(withJSONObject: object)
-    }
-
-    private static func validators(_ page: FetchedPage) throws -> Validators {
-        try #require(page.newer.flatMap(Validators.init(cursor:)))
-    }
-
     /// The feed: a top page that offers the since link and has a next page,
     /// that next page, and the since link answered by `since` (its status,
     /// and its headers when it is a page).
@@ -39,12 +23,12 @@ import Testing
 
         init() throws {
             headers = try Files.headers("page")
-            let first = try SammySinceFallbackTests.since("first"), late = try SammySinceFallbackTests.since("late")
+            let first = try Files.since("first"), late = try Files.since("late")
             var top = first.page
             top["nextUrl"] = Files.secondPageURL
-            self.top = try SammySinceFallbackTests.json(top)
+            self.top = try Files.json(top)
             second = try Files.data("rich-feed-page-2.json")
-            self.late = try SammySinceFallbackTests.json(late.page)
+            self.late = try Files.json(late.page)
             sinceURL = late.request
             http = FakeHTTPClient { _ in .init(status: 404) }
             serveSince(status: 200)
@@ -74,7 +58,7 @@ import Testing
     /// A first fetch, which takes the since link, and the posts it stored.
     private static func start(_ feed: Feed, _ connector: SammyFeedConnector, _ source: Source) async throws -> (FetchedPage, Set<String>) {
         let read = try await connector.fetch(Files.request(source), from: source)
-        #expect(try validators(read).since == feed.sinceURL)
+        #expect(try Files.validators(read).since == feed.sinceURL)
         return (read, Set(read.items.map(\.remoteID)))
     }
 
@@ -94,7 +78,7 @@ import Testing
         #expect(feed.sent(after: sent) == [feed.sinceURL, Files.richFeedURL, Files.secondPageURL])
         #expect(feed.http.requests.last?.value(forHTTPHeaderField: "If-None-Match") == nil)
         #expect(fallback.items.contains { !stored.contains($0.remoteID) })
-        let next = try Self.validators(fallback)
+        let next = try Files.validators(fallback)
         #expect(next.since == nil && next.resume == nil && next.readsAll == nil)
         #expect(next.sinceDrops == 1 && next.sinceHeldUntil == Files.now.addingTimeInterval(3600))
     }
@@ -118,8 +102,8 @@ import Testing
         let held = try await connector.fetch(Files.request(source, cursor: dropped.newer, stored: all, now: Files.now.addingTimeInterval(1800)), from: source)
         #expect(feed.sent(after: sent) == [Files.richFeedURL])
         #expect(feed.http.requests.last?.value(forHTTPHeaderField: "If-None-Match") != nil)
-        #expect(try Self.validators(held).since == nil)
-        #expect(try Self.validators(held).sinceHeldUntil == Files.now.addingTimeInterval(3600))
+        #expect(try Files.validators(held).since == nil)
+        #expect(try Files.validators(held).sinceHeldUntil == Files.now.addingTimeInterval(3600))
 
         // The hold is over: the link is taken, with one whole-window read.
         // The top page is read whole, since a quiet feed would otherwise
@@ -129,15 +113,15 @@ import Testing
         let taken = try await connector.fetch(Files.request(source, cursor: held.newer, stored: all, now: later), from: source)
         #expect(feed.sent(after: sent) == [Files.richFeedURL, Files.secondPageURL])
         #expect(feed.http.requests[sent].value(forHTTPHeaderField: "If-None-Match") == nil)
-        let back = try Self.validators(taken)
+        let back = try Files.validators(taken)
         #expect(back.since == feed.sinceURL && back.sinceHeldUntil == nil && back.sinceDrops == 1)
 
         // Still not served: dropped again, and held off for two hours.
         sent = feed.http.requests.count
         let again = try await connector.fetch(Files.request(source, cursor: taken.newer, stored: all, now: later), from: source)
         #expect(feed.sent(after: sent) == [feed.sinceURL, Files.richFeedURL, Files.secondPageURL])
-        #expect(try Self.validators(again).sinceDrops == 2)
-        #expect(try Self.validators(again).sinceHeldUntil == later.addingTimeInterval(2 * 3600))
+        #expect(try Files.validators(again).sinceDrops == 2)
+        #expect(try Files.validators(again).sinceHeldUntil == later.addingTimeInterval(2 * 3600))
 
         // Served again after the hold: one since read that works clears it.
         feed.serveSince(status: 200)
@@ -146,7 +130,7 @@ import Testing
         sent = feed.http.requests.count
         let working = try await connector.fetch(Files.request(source, cursor: retaken.newer, stored: all, now: latest), from: source)
         #expect(feed.sent(after: sent) == [feed.sinceURL])
-        let cleared = try Self.validators(working)
+        let cleared = try Files.validators(working)
         #expect(cleared.sinceDrops == nil && cleared.sinceFailures == nil && cleared.sinceHeldUntil == nil)
         #expect(cleared.since != nil)
     }
@@ -166,16 +150,16 @@ import Testing
             let sent = feed.http.requests.count
             let page = try await connector.fetch(Files.request(source, cursor: cursor, stored: stored), from: source)
             #expect(feed.sent(after: sent) == [feed.sinceURL, Files.richFeedURL])
-            let next = try Self.validators(page)
+            let next = try Files.validators(page)
             #expect(next.since == feed.sinceURL && next.sinceFailures == count)
-            #expect(next.etag == (try Self.validators(read)).etag && next.sinceHeldUntil == nil)
+            #expect(next.etag == (try Files.validators(read)).etag && next.sinceHeldUntil == nil)
             cursor = page.newer
         }
         let sent = feed.http.requests.count
         let dropped = try await connector.fetch(Files.request(source, cursor: cursor, stored: stored), from: source)
         #expect(feed.sent(after: sent) == [feed.sinceURL, Files.richFeedURL, Files.secondPageURL])
         #expect(dropped.items.contains { !stored.contains($0.remoteID) })
-        let next = try Self.validators(dropped)
+        let next = try Files.validators(dropped)
         #expect(next.since == nil && next.sinceFailures == nil && next.sinceDrops == 1)
     }
 
@@ -189,9 +173,9 @@ import Testing
         let (read, stored) = try await Self.start(feed, connector, source)
         feed.serveSince(status: 500)
         let failed = try await connector.fetch(Files.request(source, cursor: read.newer, stored: stored), from: source)
-        #expect(try Self.validators(failed).sinceFailures == 1)
+        #expect(try Files.validators(failed).sinceFailures == 1)
         if unchanged {
-            let tag = try #require(Self.validators(read).etag)
+            let tag = try #require(Files.validators(read).etag)
             feed.serveSince(status: 304, sinceHeaders: ["ETag": tag])
         } else {
             feed.serveSince(status: 200)
@@ -199,7 +183,7 @@ import Testing
         let sent = feed.http.requests.count
         let worked = try await connector.fetch(Files.request(source, cursor: failed.newer, stored: stored), from: source)
         #expect(feed.sent(after: sent) == [feed.sinceURL])
-        #expect(try Self.validators(worked).sinceFailures == nil)
+        #expect(try Files.validators(worked).sinceFailures == nil)
     }
 
     /// When the top page fails too, the server is what's failing, not the

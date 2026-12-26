@@ -18,9 +18,8 @@ private enum Server {
     /// whatever validator comes; with `articlesForPosts`, the rich feed is
     /// wrongly answered as an article feed.
     static func handler(ignoringValidators: Bool = false, articlesForPosts: Bool = false) throws -> @Sendable (URLRequest) throws -> FakeHTTPClient.Response {
-        let metadata = try RichFixtures.data("oauth-authorization-server.json", in: "Fixtures/SammyContract")
-        let granted = try RichFixtures.object("token-response.json", in: "Fixtures/SammyContract")
-        let token = try JSONSerialization.data(withJSONObject: try #require(granted["body"]))
+        let metadata = try SammyContract.data("oauth-authorization-server.json")
+        let token = try SammyContract.body("token-response.json")
         let list = try RichFixtures.data("rich-feed-list-oauth.json")
         let first = try RichFixtures.data("rich-feed-page-1.json"), second = try RichFixtures.data("rich-feed-page-2.json")
         let listHeaders = try RichFixtures.headers("list"), pageHeaders = try RichFixtures.headers("page")
@@ -65,33 +64,16 @@ private enum Server {
             ]],
         ])
     }
-
-    /// The contract's approved callback, carrying the state of the sign-in
-    /// `authorizeURL` began.
-    static func approved(for authorizeURL: URL) throws -> URL {
-        let state = URLComponents(url: authorizeURL, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "state" }?.value
-        let callback = try RichFixtures.object("callback-approved.json", in: "Fixtures/SammyContract")
-        let address = try #require(callback["url"] as? String)
-        var components = try #require(URLComponents(string: address))
-        components.queryItems = components.queryItems?.map { $0.name == "state" ? URLQueryItem(name: "state", value: state) : $0 }
-        return try #require(components.url)
-    }
-}
-
-extension RichFixtures {
-    static func object(_ name: String, in folder: String) throws -> [String: Any] {
-        try #require(try JSONSerialization.jsonObject(with: data(name, in: folder)) as? [String: Any])
-    }
 }
 
 /// A folder of its own for a store file, under `TMPDIR`.
-private struct StoreFolder {
+struct StoreFolder {
     let url: URL
 
     init() throws {
         let base = ProcessInfo.processInfo.environment["TMPDIR"].map { URL(fileURLWithPath: $0, isDirectory: true) }
             ?? FileManager.default.temporaryDirectory
-        url = base.appendingPathComponent("SammyRichFeedTests-\(UUID().uuidString)", isDirectory: true)
+        url = base.appendingPathComponent("StoreTests-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     }
 
@@ -115,7 +97,7 @@ private struct Connected {
         let signIn = SammySignIn(http: http, crypto: .fake(), credentials: credentials, now: { RichFixtures.now })
         let flow = SammyConnectFlow(connector: signIn, credentials: credentials, sources: store)
         let page = try await flow.begin(server: Server.origin)
-        let offer = try await flow.complete(callbackURL: Server.approved(for: page))
+        let offer = try await flow.complete(callbackURL: SammyContract.approved(for: page))
         let session = try await flow.save(selected: Set(offer.feeds.map(\.id)))
         let account = try #require(try signIn.account(session.accountID))
         connector = SammyFeedConnector(account: account, http: http, resolver: .testing(http))
