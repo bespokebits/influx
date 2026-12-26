@@ -62,7 +62,18 @@ public struct TimelineFilter: Sendable {
     }
 
     private func hides(_ row: TimelineRow, budgets: inout Budgets) -> Bool {
-        let texts = [row.title, row.body, row.linkCard?.title, row.quote?.body].compactMap { $0 }.filter { !$0.isEmpty }
+        hides([row.title, row.body, row.linkCard?.title, row.quote?.body], budgets: &budgets)
+    }
+
+    /// A single pass over a view's text, with its own expression budgets.
+    /// The Desk reads several views together, without building display rows.
+    func matcher() -> ([String?]) -> Bool {
+        var budgets = Budgets(count: expressions.count)
+        return { hides($0, budgets: &budgets) }
+    }
+
+    private func hides(_ fields: [String?], budgets: inout Budgets) -> Bool {
+        let texts = fields.compactMap { $0 }.filter { !$0.isEmpty }
         if !keywords.isEmpty {
             let folded = texts.map(Self.fold)
             if keywords.contains(where: { keyword in folded.contains { Self.contains(word: keyword, in: $0) } }) {

@@ -25,12 +25,21 @@ public actor MediaResolver {
     private let client: any HTTPClient
     private let addresses: AddressLookup
     private let timeout: Duration
-    // Lookups by URL, kept while in flight too, so posts sharing a link
-    // that arrive together share one request.
-    private var sizes: [String: Task<Size?, Never>] = [:]
-    private var cards: [String: Task<Item.LinkCard?, Never>] = [:]
-    private var plainCards: [String: Task<Item.LinkCard?, Never>] = [:]
-    private var icons: [String: Task<String?, Never>] = [:]
+    // A page that declares no icon is a useful answer. A page we couldn't
+    // reach isn't, and a card missing its picture can still show its title.
+    private struct Metadata<Value: Sendable>: Sendable {
+        var value: Value?
+        var retry = false
+    }
+
+    private final class Cache<Value: Sendable> {
+        var tasks: [String: Task<Metadata<Value>, Never>] = [:]
+    }
+
+    private let sizes = Cache<Size>()
+    private let cards = Cache<Item.LinkCard>()
+    private let plainCards = Cache<Item.LinkCard>()
+    private let icons = Cache<String>()
 
     private struct Fetched: Sendable {
         var data: Data
@@ -77,52 +86,39 @@ public actor MediaResolver {
     /// page's `<title>`. Nil for a page that can't be fetched or has no
     /// title.
     public func card(for url: String) async -> Item.LinkCard? {
-        if let lookup = cards[url] {
-            return await lookup.value
-        }
-        let lookup = Task { await self.fetchCard(url) }
-        remember(&cards, url, lookup)
-        return await lookup.value
+        await cached(url, in: cards) { await self.fetchCard(url) }.value
     }
 
     /// The card for `url` for a view that shows no card's picture, such as
     /// a thread: the page is read, and no size is looked up.
     func cardWithoutPicture(for url: String) async -> Item.LinkCard? {
-        if let lookup = cards[url] ?? plainCards[url] {
-            return await lookup.value
-        }
-        let lookup = Task { await self.fetchCard(url, sizingPicture: false) }
-        remember(&plainCards, url, lookup)
-        return await lookup.value
+        if let lookup = cards.tasks[url] { return await lookup.value.value }
+        return await cached(url, in: plainCards) { await self.fetchCard(url, sizingPicture: false) }.value
     }
 
     /// The icon the page at `url` declares for its site (`SiteIcon`), or
     /// nil for a page that can't be fetched or declares none worth showing.
     /// Remembered, so each site's page is read once.
     func siteIcon(for url: String) async -> String? {
-        if let lookup = icons[url] {
-            return await lookup.value
-        }
-        let timeout = timeout
-        let lookup = Task {
-            await withDeadline(timeout) { () async -> String? in
-                guard let target = URL(string: url),
-                      let fetched = await self.get(target, limit: Self.pageLimit, headers: ["Accept": "text/html"]) else { return nil }
-                return SiteIcon.parse(String(decoding: fetched.data, as: UTF8.self), at: fetched.url)
+        await cached(url, in: icons) {
+            switch await self.html(url) {
+            case .unanswered: return Metadata(retry: true)
+            case .refused: return Metadata()
+            case .fetched(let page):
+                return Metadata(value: SiteIcon.parse(String(decoding: page.data, as: UTF8.self), at: page.url))
             }
-        }
-        remember(&icons, url, lookup)
-        return await lookup.value
+        }.value
     }
 
     func imageSize(at url: String) async -> Size? {
-        if let lookup = sizes[url] {
-            return await lookup.value
-        }
+        await sizeLookup(url).value
+    }
+
+    private func sizeLookup(_ url: String) async -> Metadata<Size> {
         let timeout = timeout
-        let lookup = Task { await withDeadline(timeout) { await self.fetchSize(url) } }
-        remember(&sizes, url, lookup)
-        return await lookup.value
+        return await cached(url, in: sizes) {
+            await withDeadline(timeout) { await self.fetchSize(url) } ?? Metadata(retry: true)
+        }
     }
 
     /// The first `limit` bytes of `url`, held to the same rules as every
@@ -210,50 +206,63 @@ public actor MediaResolver {
         } ?? .unanswered
     }
 
-    private func fetchSize(_ url: String) async -> Size? {
-        guard let target = URL(string: url),
-              let first = await prefix(of: target, length: ImageSize.firstPrefixLength) else { return nil }
-        if let parsed = ImageSize.parse(first) { return Size(width: parsed.width, height: parsed.height) }
-        // Only a JPEG can say its size later, after a long profile or
-        // thumbnail, and only when there was more of it to read.
-        guard first.count == ImageSize.firstPrefixLength, first.starts(with: [0xFF, 0xD8]),
-              let more = await prefix(of: target, length: ImageSize.prefixLength),
-              let parsed = ImageSize.parse(more) else { return nil }
-        return Size(width: parsed.width, height: parsed.height)
+    private func fetchSize(_ url: String) async -> Metadata<Size> {
+        guard let target = URL(string: url) else { return Metadata() }
+        for length in [ImageSize.firstPrefixLength, ImageSize.prefixLength] {
+            switch await lookup(target, limit: length, headers: ["Range": "bytes=0-\(length - 1)"]) {
+            case .unanswered: return Metadata(retry: true)
+            case .refused: return Metadata()
+            case .fetched(let prefix):
+                if let parsed = ImageSize.parse(prefix.data) {
+                    return Metadata(value: Size(width: parsed.width, height: parsed.height))
+                }
+                // Only a JPEG with more bytes can say its size later.
+                guard prefix.data.count == length, prefix.data.starts(with: [0xFF, 0xD8]) else { return Metadata() }
+            }
+        }
+        return Metadata()
     }
 
-    /// The first `length` bytes at `url`, or fewer when it has fewer.
-    private func prefix(of url: URL, length: Int) async -> Data? {
-        await get(url, limit: length, headers: ["Range": "bytes=0-\(length - 1)"])?.data
+    private func html(_ url: String) async -> Lookup {
+        guard let target = URL(string: url) else { return .refused }
+        return await withDeadline(timeout) {
+            await self.lookup(target, limit: Self.pageLimit, headers: ["Accept": "text/html"])
+        } ?? .unanswered
     }
 
-    private func fetchCard(_ url: String, sizingPicture: Bool = true) async -> Item.LinkCard? {
+    private func fetchCard(_ url: String, sizingPicture: Bool = true) async -> Metadata<Item.LinkCard> {
         // The page and its image share one budget. Stop waiting for the
         // size without cancelling a lookup another caller may be using.
         let timeout = timeout
         let deadline = ContinuousClock.now.advanced(by: timeout)
-        guard let target = URL(string: url),
-              let fetched = await withDeadline(timeout, {
-                  await self.get(target, limit: Self.pageLimit, headers: ["Accept": "text/html"])
-              }) else { return nil }
+        let fetched: Fetched
+        switch await html(url) {
+        case .unanswered: return Metadata(retry: true)
+        case .refused: return Metadata()
+        case .fetched(let answer): fetched = answer
+        }
         let pageURL = fetched.url
         let html = String(decoding: fetched.data, as: UTF8.self)
-        guard let page = OpenGraph.parse(html, at: pageURL) else { return nil }
+        guard let page = OpenGraph.parse(html, at: pageURL) else { return Metadata() }
 
         var image: Item.Media?
+        var retry = false
         if let imageURL = page.imageURL {
             if let width = page.imageWidth, let height = page.imageHeight {
                 image = Item.Media(kind: .image, url: imageURL, width: width, height: height, altText: page.imageAlt)
-            } else if sizingPicture, ContinuousClock.now < deadline,
-                      let size = await withDeadline(ContinuousClock.now.duration(to: deadline), {
-                          await self.imageSize(at: imageURL)
-                      }) {
-                image = Item.Media(kind: .image, url: imageURL, width: size.width, height: size.height, altText: page.imageAlt)
+            } else if sizingPicture {
+                let remaining = ContinuousClock.now.duration(to: deadline)
+                let answer = remaining > .zero ? await withDeadline(remaining) { await self.sizeLookup(imageURL) } : nil
+                retry = answer?.retry ?? true
+                if let size = answer?.value {
+                    image = Item.Media(kind: .image, url: imageURL, width: size.width, height: size.height, altText: page.imageAlt)
+                }
             }
         }
         let host = pageURL.host.map { $0.hasPrefix("www.") ? String($0.dropFirst(4)) : $0 } ?? url
-        return Item.LinkCard(url: page.url ?? pageURL.absoluteString, site: page.siteName ?? host, title: page.title,
-                             summary: page.description, image: image)
+        let card = Item.LinkCard(url: page.url ?? pageURL.absoluteString, site: page.siteName ?? host, title: page.title,
+                                 summary: page.description, image: image)
+        return Metadata(value: card, retry: retry)
     }
 
     /// The start of a successful response to `url` and the address it came
@@ -356,11 +365,18 @@ public actor MediaResolver {
         case unresolved
     }
 
-    private func remember<Value>(_ cache: inout [String: Value], _ key: String, _ value: Value) {
-        if cache.count >= Self.cacheLimit {
-            cache.removeAll(keepingCapacity: true)
-        }
-        cache[key] = value
+    /// Share the work even while it is in flight. A lookup that got no
+    /// answer may be tried by the next post that needs it. Don't remove
+    /// a newer lookup that replaced this one after the cache filled.
+    private func cached<Value: Sendable>(_ url: String, in cache: Cache<Value>,
+                                         read: @escaping @Sendable () async -> Metadata<Value>) async -> Metadata<Value> {
+        if let task = cache.tasks[url] { return await task.value }
+        if cache.tasks.count >= Self.cacheLimit { cache.tasks.removeAll(keepingCapacity: true) }
+        let task = Task { await read() }
+        cache.tasks[url] = task
+        let result = await task.value
+        if result.retry, cache.tasks[url] == task { cache.tasks[url] = nil }
+        return result
     }
 }
 

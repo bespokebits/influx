@@ -64,6 +64,57 @@ import Testing
 }
 
 @Suite struct Resolving {
+    @Test func aLaterPostCanResolvePicturesAndCardsAfterAnOutage() async {
+        let http = FakeHTTPClient { _ in throw ConnectorError.offline }
+        let resolver = MediaResolver.testing(http)
+        let media = [UnsizedMedia(kind: .image, url: "https://site.example/photo.png")]
+        let card = "https://site.example/post"
+        let thread = "https://site.example/thread"
+        let site = "https://site.example/"
+        #expect(await resolver.sized(media).isEmpty)
+        #expect(await resolver.card(for: card) == nil)
+        #expect(await resolver.cardWithoutPicture(for: thread) == nil)
+        #expect(await resolver.siteIcon(for: site) == nil)
+
+        http.respond { request in
+            switch request.url?.path {
+            case "/photo.png": .init(body: MediaFixtures.png(width: 800, height: 600))
+            case "/": .init(text: #"<link rel="apple-touch-icon" href="/icon.png">"#)
+            default: .init(text: "<title>Back online</title>")
+            }
+        }
+        #expect(await resolver.sized(media).first?.width == 800)
+        #expect(await resolver.card(for: card)?.title == "Back online")
+        #expect(await resolver.cardWithoutPicture(for: thread)?.title == "Back online")
+        #expect(await resolver.siteIcon(for: site) == "https://site.example/icon.png")
+    }
+
+    @Test func aSiteThatAnsweredWithoutAnIconIsStillReadOnce() async {
+        let http = FakeHTTPClient { _ in .init(text: "<title>No icon declared</title>") }
+        let resolver = MediaResolver.testing(http)
+        for _ in 0..<3 { #expect(await resolver.siteIcon(for: "https://site.example/") == nil) }
+        #expect(http.requests.count == 1)
+    }
+
+    @Test func aCardKeepsItsTitleButCanRecoverItsPictureAfterAnOutage() async {
+        let html = #"<title>Page</title><meta property="og:image" content="/photo.png">"#
+        let http = FakeHTTPClient { request in
+            guard request.url?.path != "/photo.png" else { throw ConnectorError.offline }
+            return .init(text: html)
+        }
+        let resolver = MediaResolver.testing(http)
+        let page = "https://site.example/post"
+        let first = await resolver.card(for: page)
+        #expect(first?.title == "Page")
+        #expect(first?.image == nil)
+        http.respond { request in
+            request.url?.path == "/photo.png" ? .init(body: MediaFixtures.png(width: 800, height: 600)) : .init(text: html)
+        }
+        #expect(await resolver.card(for: page)?.image?.width == 800)
+        #expect(await resolver.card(for: page)?.image?.height == 600)
+        #expect(http.requests.filter { $0.url?.path == "/photo.png" }.count == 2)
+    }
+
     @Test func cardsGetSizedImagesAndAreCached() async throws {
         let http = FakeHTTPClient(routes: [
             "https://www.site.example/a": .init(text: #"<head><meta property="og:title" content="A"><meta property="og:image" content="https://cdn.example/a.webp"></head>"#),
@@ -198,6 +249,27 @@ import Testing
         """
         let items = try await items(xml)
         #expect(items[0].media.map(\.kind) == [.image])
+    }
+
+    @Test func unusableMediaDoesNotHideAnArticlesPictureOrVideo() async throws {
+        let xml = """
+        <rss xmlns:media="http://search.yahoo.com/mrss/"><channel>
+        <item><title>Picture</title>
+        <media:content medium="image" url="http://site.example/old.jpg" width="900" height="600"/>
+        <media:content medium="image" url="/logo.svg" width="900" height="600"/>
+        <description><![CDATA[<img src="/lead.jpg" width="800" height="500">]]></description>
+        </item>
+        <item><title>Movie</title>
+        <media:content medium="video" url="http://site.example/old.mp4" width="900" height="600"/>
+        <media:content medium="video" url="/movie.mp4" width="800" height="500">
+        <media:thumbnail url="http://site.example/old.jpg"/></media:content>
+        <media:thumbnail url="/still.jpg"/>
+        </item></channel></rss>
+        """
+        let articles = try await items(xml)
+        #expect(articles[0].media == [Item.Media(kind: .image, url: "https://site.example/lead.jpg", width: 800, height: 500)!])
+        #expect(articles[1].media == [Item.Media(kind: .video, url: "https://site.example/movie.mp4",
+                                                 previewURL: "https://site.example/still.jpg", width: 800, height: 500)!])
     }
 
     @Test func undeclaredMediaRSSIsReadAndBeatsASmallEnclosure() async throws {

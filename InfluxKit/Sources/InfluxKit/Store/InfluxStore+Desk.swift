@@ -115,53 +115,69 @@ extension InfluxStore {
         let filters = try ContentFilter.filter(Column("isEnabled") == true).fetchAll(db)
         var counts: [String: Int] = [:]
         var targets: [String: [(view: String, marker: LastReadMarker)]] = [:]
+        var matchers: [String: ([String?]) -> Bool] = [:]
         var start: Date?
 
-        func include(_ viewID: String, sources: [String], after marker: LastReadMarker?) throws {
+        func include(_ viewID: String, sources: [String], after marker: LastReadMarker?) {
             counts[viewID] = 0
-            guard let marker else { return }
-            if filters.contains(where: { $0.applies(in: viewID) }) {
-                // A filter tests the particular copy this view displays.
-                let ahead = try rows(inView: viewID, from: marker.sortDate.addingTimeInterval(-1), db)
-                counts[viewID] = ReadingPosition.firstRow(after: marker, in: ahead).map { ahead.count - $0 } ?? 0
-                return
+            guard let marker, !sources.isEmpty else { return }
+            let applicable = filters.filter { $0.applies(in: viewID) }
+            if !applicable.isEmpty {
+                matchers[viewID] = TimelineFilter(applicable).matcher()
             }
             for source in sources { targets[source, default: []].append((viewID, marker)) }
             start = min(start ?? marker.sortDate, marker.sortDate)
         }
 
-        try include(SavedView.allID, sources: sources.map(\.id), after: allMarker)
-        for view in saved { try include(view.id, sources: view.sourceIDs, after: markers[view.id]) }
+        include(SavedView.allID, sources: sources.map(\.id), after: allMarker)
+        for view in saved { include(view.id, sources: view.sourceIDs, after: markers[view.id]) }
         for source in sources {
             let id = SavedView.sourceViewID(source.id)
-            try include(id, sources: [source.id], after: markers[id] ?? allMarker)
+            include(id, sources: [source.id], after: markers[id] ?? allMarker)
         }
         for (service, members) in Dictionary(grouping: sources, by: { SourceService($0.kind) }) {
             let id = SavedView.serviceViewID(service)
-            try include(id, sources: members.map(\.id), after: markers[id] ?? allMarker)
+            include(id, sources: members.map(\.id), after: markers[id] ?? allMarker)
         }
 
-        // Every copy shares one position. Walk positions in index order,
-        // counting each once per matching view without loading post bodies.
-        // The extra second covers date rounding at the marker.
-        if let start, !targets.isEmpty {
-            let rows = try Row.fetchCursor(db, sql: """
-                SELECT p.rowid AS positionID, p.sortDate, p.mergeKey, i.sourceID
-                FROM timelinePosition p CROSS JOIN item i ON i.mergeKey = p.mergeKey
-                WHERE p.sortDate >= ? AND i.onlyInBookmarks = 0
-                ORDER BY p.sortDate, p.mergeKey
-                """, arguments: [start.addingTimeInterval(-1)])
+        // Walk the positions once. With filters, visit the copies of each
+        // position in display order, taking the first in each view even
+        // when its text hides it. Without filters no text or ranking is needed.
+        if let start {
+            let text: SQL = matchers.isEmpty ? "" : """
+                , substr(item.title, 1, \(TimelineRow.titleLimit + 1)) AS title,
+                  substr(item.body, 1, \(TimelineRow.bodyLimit + 1)) AS body,
+                  json_extract(item.linkCard, '$.title') AS cardTitle,
+                  json_extract(item.quote, '$.body') AS quoteBody
+                """
+            let source: SQL = matchers.isEmpty ? "" : "JOIN source ON source.id = item.sourceID"
+            let order: SQL = matchers.isEmpty ? "" : ", \(copyOrder)"
+            let rows = try Row.fetchCursor(db, SQLRequest<Row>(literal: """
+                SELECT p.rowid AS positionID, p.sortDate, p.mergeKey, item.sourceID \(text)
+                FROM timelinePosition p CROSS JOIN item ON item.mergeKey = p.mergeKey
+                \(source)
+                WHERE p.sortDate >= \(start.addingTimeInterval(-1)) AND item.onlyInBookmarks = 0
+                ORDER BY p.sortDate, p.mergeKey \(order)
+                """))
             var last: [String: Int64] = [:]
             while let row = try rows.next() {
                 guard let views = targets[row["sourceID"]] else { continue }
                 let position: Int64 = row["positionID"]
                 let date: Date = row["sortDate"]
                 let key: String = row["mergeKey"]
+                var fields: [String?]?
                 for (view, marker) in views where last[view] != position {
-                    if date > marker.sortDate || (date == marker.sortDate && marker.mergeKey.utf8.lexicographicallyPrecedes(key.utf8)) {
-                        counts[view, default: 0] += 1
-                        last[view] = position
+                    last[view] = position
+                    guard date > marker.sortDate || (date == marker.sortDate && marker.mergeKey.utf8.lexicographicallyPrecedes(key.utf8)) else { continue }
+                    if let hides = matchers[view] {
+                        if fields == nil {
+                            let title: String? = row["title"]
+                            fields = [title.map { TimelineRow.line($0, limit: TimelineRow.titleLimit) },
+                                      TimelineRow.bounded(row["body"], []).0, row["cardTitle"], row["quoteBody"]]
+                        }
+                        if let fields, hides(fields) { continue }
                     }
+                    counts[view, default: 0] += 1
                 }
             }
         }

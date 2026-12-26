@@ -51,7 +51,7 @@ enum JSONFeedParser {
         feed.icon = [url(root["icon"]), url(root["favicon"])]
             .lazy
             .compactMap { $0 }
-            .first { ArticleMapper.showableIcon($0, against: baseURL) != nil }
+            .first { ArticleMapper.showablePicture($0, against: baseURL) != nil }
         // Items without their own authors have the feed's.
         let feedAuthor = author(of: root)
 

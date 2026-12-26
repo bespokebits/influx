@@ -97,6 +97,37 @@ private func store() async throws -> InfluxStore {
 
 /// The sidebar's counts.
 @Suite struct DeskCounts {
+    @Test func filteredCountsReadThePostsOnceAcrossSourcesAndViews() async throws {
+        let store = try await store()
+        let view = SavedView(name: "Both", sourceIDs: [rss.id, mastodon.id], sortIndex: 0)
+        try await store.save(view: view)
+        // The original wins in All and Both, but the copy is hidden in RSS.
+        var copy = item("c", in: rss, at: 30)
+        copy.body = "Spoiler"
+        var card = item("f", in: rss, at: 60)
+        card.linkCard = Item.LinkCard(url: "https://example.com", site: "example.com", title: "Spoiler")
+        var quote = item("g", in: mastodon, at: 70)
+        quote.quote = Item.Quote(mergeKey: "other", url: nil, authorName: "A", authorHandle: "@a", body: "Spoiler")
+        try await store.insert([copy, card, quote])
+        try await store.save(filter: ContentFilter(pattern: "Spoiler", match: .keyword))
+        try await store.save(filter: ContentFilter(pattern: "Article", match: .regex, viewID: view.id))
+        for id in [SavedView.allID, view.id] {
+            try await store.moveLastReadMarker(viewID: id, to: (t0 + 10, "item:a"))
+        }
+        try await store.writer.read { db in
+            var reads = 0
+            db.trace { event in
+                if case let .statement(query) = event, query.sql.contains("timelinePosition") { reads += 1 }
+            }
+            defer { db.trace(nil) }
+            let tally = try InfluxStore.deskTally(db)
+            #expect(tally.views == [SavedView.allID: 4, view.id: 2])
+            #expect(tally.services == [.rss: 2, .mastodon: 2])
+            #expect(tally.sources == [rss.id: 1, otherRSS.id: 1, mastodon.id: 2])
+            #expect(reads == 1)
+        }
+    }
+
     @Test func unfilteredCountsNeedNoDisplayPayloads() async throws {
         let store = try await store()
         let view = SavedView(name: "Both", sourceIDs: [rss.id, mastodon.id], sortIndex: 0)

@@ -1016,10 +1016,13 @@ public final class InfluxStore: Sendable {
             // A synced marker or position whose row never turned up within
             // the longest retention window never will.
             let longAgo = now.addingTimeInterval(-Self.articleRetention)
+            // Look up the bookmarked URLs once for the whole cleanup. A
+            // bookmarked article can have no URL, which must not keep
+            // every expired page through SQL's NULL comparison.
             try db.execute(literal: """
-                DELETE FROM readerArticle WHERE fetchedAt < \(longAgo) AND NOT EXISTS (
-                    SELECT 1 FROM item JOIN articleBookmark USING (mergeKey)
-                    WHERE item.url = readerArticle.url AND articleBookmark.isBookmarked AND item.kind = \(Item.Kind.article.rawValue)
+                DELETE FROM readerArticle WHERE fetchedAt < \(longAgo) AND url NOT IN (
+                    SELECT item.url FROM articleBookmark CROSS JOIN item USING (mergeKey)
+                    WHERE articleBookmark.isBookmarked AND item.kind = \(Item.Kind.article.rawValue) AND item.url IS NOT NULL
                 )
                 """)
             try PendingLastReadMarker.filter(Column("updatedAt") < longAgo).deleteAll(db)
@@ -1210,6 +1213,12 @@ public final class InfluxStore: Sendable {
         (source.kind IN \(blueskyKinds) AND item.url IS NOT NULL AND item.url NOT LIKE 'https://bsky.app/%')
         """
 
+    /// First in a merge group is the copy the view shows. The Desk
+    /// applies its filters to that same copy in each view.
+    static let copyOrder: SQL = """
+        \(isRichPost) DESC, \(isBridgedCopy), COALESCE(item.id = p.itemID, 0) DESC, item.sortDate, item.sourceID, remoteID
+        """
+
     /// One row per merge key, at the position fixed when the group was first
     /// stored, ordered by that position's date and then merge key. The row
     /// is shown from a rich feed's post over any other copy of it
@@ -1251,7 +1260,7 @@ public final class InfluxStore: Sendable {
             WITH ranked AS (
                 SELECT item.id, row_number() OVER (
                     PARTITION BY item.mergeKey
-                    ORDER BY \(isRichPost) DESC, \(isBridgedCopy), COALESCE(item.id = p.itemID, 0) DESC, item.sortDate, item.sourceID, remoteID
+                    ORDER BY \(copyOrder)
                 ) AS rank
                 FROM item
                 JOIN timelinePosition p ON p.mergeKey = item.mergeKey

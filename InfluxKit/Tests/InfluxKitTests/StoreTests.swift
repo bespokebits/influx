@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import Synchronization
 import Testing
 @testable import InfluxKit
 
@@ -323,6 +324,39 @@ private func store(with sources: [Source] = [rss, mastodon, bluesky]) async thro
 }
 
 @Suite struct Retention {
+    @Test func expiringReaderPagesLooksUpBookmarkedURLsOnce() async throws {
+        let store = try await store()
+        let old = t0.addingTimeInterval(-InfluxStore.articleRetention - 60)
+        var noURL = article("no-url", at: 0)
+        noURL.url = nil
+        let kept = article("saved", at: 0)
+        try await store.insert([noURL, kept])
+        for item in [noURL, kept] {
+            try await store.setArticle(mergeKey: item.mergeKey, bookmarked: true, at: t0)
+        }
+        let statement = Mutex("")
+        try await store.writer.write { db in
+            try db.execute(sql: """
+                INSERT INTO readerArticle(url, fetchedAt) VALUES
+                    ('https://example.com/saved', ?), ('https://example.com/expired', ?), ('https://example.com/new', ?)
+                """, arguments: [old, old, t0])
+            db.trace { event in
+                if case let .statement(query) = event, query.sql.contains("DELETE FROM readerArticle") {
+                    statement.withLock { $0 = query.sql }
+                }
+            }
+        }
+        try await store.prune(now: t0)
+        try await store.writer.write { db in
+            db.trace(nil)
+            let urls = try String.fetchAll(db, sql: "SELECT url FROM readerArticle ORDER BY url")
+            #expect(urls == ["https://example.com/new", "https://example.com/saved"])
+            let sql = statement.withLock { $0 }
+            let plan = try Row.fetchAll(db, sql: "EXPLAIN QUERY PLAN " + sql, arguments: [old, Item.Kind.article.rawValue])
+            #expect(!plan.contains { ($0["detail"] as String).contains("CORRELATED") })
+        }
+    }
+
     @Test func prunesPostsAfterSevenDaysAndArticlesAfterThirty() async throws {
         let store = try await store()
         let day: TimeInterval = 24 * 60 * 60

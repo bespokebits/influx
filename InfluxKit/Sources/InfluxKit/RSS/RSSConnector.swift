@@ -324,18 +324,18 @@ enum ArticleMapper {
         feedIcon(feed, feedURL: feedURL) ?? siteIcon
     }
 
-    /// The feed's own icon, when the app can show it (`showableIcon`).
+    /// The feed's own icon, when the app can show it (`showablePicture`).
     static func feedIcon(_ feed: ParsedFeed, feedURL: URL?) -> String? {
-        feed.icon.flatMap { showableIcon($0, against: feedURL) }?.absoluteString
+        feed.icon.flatMap { showablePicture($0, against: feedURL) }?.absoluteString
     }
 
-    /// `string` as an icon address the app can show: pictures are loaded
-    /// over https only and SVG isn't drawn, so either would only ever be a
-    /// monogram (as for `SiteIcon`).
-    static func showableIcon(_ string: String, against base: URL?) -> URL? {
-        guard let icon = resolve(string, against: base), icon.scheme == "https",
-              !icon.path.lowercased().hasSuffix(".svg") else { return nil }
-        return icon
+    /// A picture, preview or icon the app can show. A stated size lets
+    /// pictures skip the network probe, so reject plain HTTP and SVG here
+    /// before an unusable picture can hide one the app could load.
+    static func showablePicture(_ string: String, against base: URL?) -> URL? {
+        guard let url = resolve(string, against: base), url.scheme == "https",
+              !url.path.lowercased().hasSuffix(".svg") else { return nil }
+        return url
     }
 
     /// The page whose head declares the site's icon: the feed's link, else
@@ -431,9 +431,10 @@ enum ArticleMapper {
     /// even when nothing sizes it, as a 16:9 tile.
     static func media(for entry: ParsedFeed.Entry, feedURL: URL?, resolver: MediaResolver) async -> [Item.Media] {
         for candidate in entry.videos {
-            guard let url = resolve(candidate.url, against: feedURL)?.absoluteString else { continue }
+            guard let movie = resolve(candidate.url, against: feedURL), movie.scheme == "https" else { continue }
+            let url = movie.absoluteString
             let stills = [candidate.thumbnail].compactMap { $0 } + entry.images.map(\.url)
-            let preview = stills.lazy.compactMap { resolve($0, against: feedURL)?.absoluteString }.first
+            let preview = stills.lazy.compactMap { showablePicture($0, against: feedURL)?.absoluteString }.first
             if let width = candidate.width, let height = candidate.height,
                let video = Item.Media(kind: .video, url: url, previewURL: preview, width: width, height: height) {
                 return [video]
@@ -461,7 +462,7 @@ enum ArticleMapper {
         var tried = Set<String>()
         var best: Item.Media?
         for candidate in candidates {
-            guard let url = resolve(candidate.url, against: feedURL)?.absoluteString, tried.insert(url).inserted else { continue }
+            guard let url = showablePicture(candidate.url, against: feedURL)?.absoluteString, tried.insert(url).inserted else { continue }
             if tried.count > imagesTried { break }
             let media = await resolver.sized([UnsizedMedia(kind: .image, url: url, width: candidate.width, height: candidate.height)])
             guard let image = media.first, image.width >= smallestImage, image.height >= smallestImage else { continue }
