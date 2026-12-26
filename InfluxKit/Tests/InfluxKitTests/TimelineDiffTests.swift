@@ -33,6 +33,14 @@ private func row(_ key: String, body: String = "Text", boostedBy: [String] = [])
         #expect(diff.changed == [0])
     }
 
+    @Test func sortDateChangesAreReportedEvenWhenTheRowKeepsItsIndex() {
+        let rows = [timelineRow("a", at: 1), timelineRow("b", at: 2), timelineRow("c", at: 3)]
+        let moved = timelineRow("b", at: 2.5)
+        #expect(TimelineDiff(from: rows, to: [rows[0], moved, rows[2]]).changed == [1])
+        let earlier = timelineRow("c", at: 0)
+        #expect(TimelineDiff(from: rows, to: [earlier, rows[0], moved]).changed == [0, 2])
+    }
+
     @Test func goneRowsAreRemoved() {
         let diff = TimelineDiff(from: [row("a"), row("b"), row("c")], to: [row("a"), row("c")])
         #expect(diff.removed == ["b"])

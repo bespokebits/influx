@@ -211,6 +211,19 @@ func timelineRow(_ key: String, at minutes: Double) -> TimelineRow {
         #expect(HeldRow.keepingMovesOffScreen(changed, onScreen: onScreen) { shown[$0] }.rows == changed)
     }
 
+    @Test func movesAtBothEndsAndAdjacentServedRowsLeaveTheRestIntact() {
+        var changed = store(moving: ["c": -1, "e": 10])
+        for minute in [2.25, 2.5] {
+            var served = timelineRow("new-\(minute)", at: minute)
+            served.servedAt = served.sortDate
+            changed.append(served)
+        }
+        changed.sort(by: ReadingPosition.comesBefore)
+        let held = HeldRow.keepingMovesOffScreen(changed, onScreen: onScreen)
+        #expect(held.rows == rows)
+        #expect(held.kept == ["c", "e", "new-2.25", "new-2.5"])
+    }
+
     @Test func nothingOnTheScreenKeepsNothing() {
         let moved = store(moving: ["d": -30])
         #expect(HeldRow.keepingMovesOffScreen(moved, onScreen: []).rows == moved)

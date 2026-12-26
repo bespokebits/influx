@@ -66,22 +66,25 @@ public enum HeldRow {
         var kept: [TimelineRow] = []
         var withheld: [String] = []
         var others: [TimelineRow] = []
-        others.reserveCapacity(rows.count)
-        for row in rows {
+        // Most refreshes keep nothing. Copy runs of unchanged rows only
+        // when we actually need a different array on the main thread.
+        var start = 0
+        for index in rows.indices {
+            let row = rows[index]
             if row.servedAt != nil, shown[row.mergeKey] == nil, landsBetween(row, first, last), previous(row.mergeKey) == nil {
                 withheld.append(row.mergeKey)
-                continue
-            }
-            // An offscreen row can also move *into* the middle of the
-            // viewport, displacing the posts below it. Hold its old slot.
-            let was = shown[row.mergeKey] ?? (landsBetween(row, first, last) ? previous(row.mergeKey) : nil)
-            if let was, was.sortDate != row.sortDate {
-                kept.append(was)
             } else {
-                others.append(row)
+                // An offscreen row can also move into the viewport.
+                let was = shown[row.mergeKey] ?? (landsBetween(row, first, last) ? previous(row.mergeKey) : nil)
+                guard let was, was.sortDate != row.sortDate else { continue }
+                kept.append(was)
             }
+            if start == 0 { others.reserveCapacity(rows.count) }
+            others.append(contentsOf: rows[start..<index])
+            start = index + 1
         }
-        guard !kept.isEmpty || !withheld.isEmpty else { return (rows, []) }
+        guard start > 0 else { return (rows, []) }
+        others.append(contentsOf: rows[start...])
         for row in kept {
             // After every row that comes before it, so the rows stay in
             // timeline order.

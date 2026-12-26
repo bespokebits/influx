@@ -16,16 +16,18 @@ public enum FailingSources {
     /// that fetched fine since then can still be reached, since otherwise
     /// it is the device that is offline, not the source.
     public static func ids(in states: [SourceFetchState]) -> [String] {
-        states.compactMap { state -> (Date, String)? in
+        // During an outage every feed can be offline. Find the evidence
+        // of connectivity once, and only if an offline feed needs it.
+        lazy var successes = states.compactMap { other -> (String, Date)? in
+            guard other.problem != .offline, let date = other.lastSuccessAt else { return nil }
+            return (other.sourceID, date)
+        }
+        return states.compactMap { state -> (Date, String)? in
             guard let problem = state.problem, let since = state.problemSince, let tried = state.lastAttemptAt else { return nil }
             let raisedAt = since.addingTimeInterval(threshold)
             guard tried >= raisedAt else { return nil }
             if problem == .offline {
-                let deviceWasOnline = states.contains { other in
-                    other.sourceID != state.sourceID && other.problem != .offline
-                        && (other.lastSuccessAt.map { $0 >= raisedAt } ?? false)
-                }
-                guard deviceWasOnline else { return nil }
+                guard successes.contains(where: { $0.0 != state.sourceID && $0.1 >= raisedAt }) else { return nil }
             }
             return (since, state.sourceID)
         }

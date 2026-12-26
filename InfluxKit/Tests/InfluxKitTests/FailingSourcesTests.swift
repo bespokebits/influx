@@ -46,6 +46,15 @@ import Testing
         #expect(FailingSources.ids(in: states).isEmpty)
     }
 
+    @Test func eachOfflineFeedNeedsASuccessAfterItsOwnThreshold() {
+        let states = [
+            state("older", failing: .offline, since: t0, tried: t0 + 2 * day),
+            state("newer", failing: .offline, since: t0 + 60, tried: t0 + 2 * day),
+            state("other", succeeded: t0 + day),
+        ]
+        #expect(FailingSources.ids(in: states) == ["older"])
+    }
+
     @Test func anAnsweringServerNeedsNoOtherSource() {
         let states = [state("gone", failing: .notFound, since: t0, tried: t0 + day)]
         #expect(FailingSources.ids(in: states) == ["gone"])

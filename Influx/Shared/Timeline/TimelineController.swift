@@ -970,7 +970,7 @@ final class TimelineController {
         // The reader may have scrolled while rows were laid out. A row sync
         // moved that has come on screen since waits for the retry, which
         // keeps it where it is.
-        if didInitialScroll, movedRowCameOnScreen(rows) {
+        if didInitialScroll, movedRowCameOnScreen(diff) {
             heldBack = storeRows
             scheduleRetry()
             return
@@ -1715,10 +1715,10 @@ final class TimelineController {
     /// exactly the same rows, at the same heights, sit above it.
     private func movesRowsAboveViewport(_ diff: TimelineDiff, newGeometry: [String: RowGeometry]) -> Bool {
         guard let anchor = topVisibleRow() else { return false }
-        guard let newIndex = diff.rows.firstIndex(where: { $0.mergeKey == anchor.key }),
-              newIndex == anchor.index
+        guard diff.rows.indices.contains(anchor.index),
+              diff.rows[anchor.index].mergeKey == anchor.key
         else { return true }
-        for row in diff.rows[..<newIndex] {
+        for row in diff.rows[..<anchor.index] {
             guard let oldIndex = model.index(of: row.mergeKey), oldIndex < anchor.index else { return true }
             if let geometry = newGeometry[row.mergeKey], geometry.height != model.geometries[oldIndex].height {
                 return true
@@ -1740,13 +1740,14 @@ final class TimelineController {
         }
     }
 
-    /// Whether a row on screen now has a new place in `rows` that wasn't
-    /// kept when `rows` was worked out.
-    private func movedRowCameOnScreen(_ rows: [TimelineRow]) -> Bool {
+    /// A row may have scrolled into view during layout. Only an existing
+    /// row whose value changed can have moved to a different sort date.
+    private func movedRowCameOnScreen(_ diff: TimelineDiff) -> Bool {
         guard let surface else { return false }
         let visible = model.rows(in: surface.viewportTop, height: surface.viewportHeight)
         guard let first = visible.first, let last = visible.last else { return false }
-        return rows.contains { row in
+        return diff.changed.contains { changed in
+            let row = diff.rows[changed]
             guard let index = model.index(of: row.mergeKey), model.rows[index].sortDate != row.sortDate else { return false }
             return visible.contains(index) || HeldRow.landsBetween(row, model.rows[first], model.rows[last])
         }

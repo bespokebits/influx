@@ -68,7 +68,11 @@ struct SettingsScreen: View {
                     }
                     .flatSection()
                     Section {
-                        feedsHeader
+                        let rssSources = feeds.sources.filter { $0.kind == .rss }
+                        // All sources help distinguish one failed feed from an offline device.
+                        let states = feeds.states
+                        let failing = Set(FailingSources.ids(in: Array(states.values)))
+                        feedsHeader(count: rssSources.count)
                             .labelRow()
                         if rssSources.isEmpty {
                             Text("No feeds yet. Add one, or import an OPML file from another reader.")
@@ -77,7 +81,7 @@ struct SettingsScreen: View {
                                 .listRowSeparator(.hidden)
                         }
                         ForEach(rssSources) { source in
-                            SourceRow(source: source, state: feeds.states[source.id], isFailingLong: failing.contains(source.id))
+                            SourceRow(source: source, state: states[source.id], isFailingLong: failing.contains(source.id))
                                 .flatRow()
                                 // The Mac has no swipe to delete.
                                 .contextMenu {
@@ -231,9 +235,9 @@ struct SettingsScreen: View {
     }
 
     /// "Feeds" and its count, with importing and adding beside it.
-    private var feedsHeader: some View {
+    private func feedsHeader(count: Int) -> some View {
         HStack(alignment: .center, spacing: 16) {
-            SectionLabel(title: "Feeds", count: rssSources.count)
+            SectionLabel(title: "Feeds", count: count)
             Spacer()
             Button { isImporting = true } label: {
                 FlatAction(title: "Import OPML", symbol: nil)
@@ -267,10 +271,6 @@ struct SettingsScreen: View {
         }
         requests.pending = nil
     }
-
-    /// Account sources are listed under their account instead.
-    private var rssSources: [Source] { feeds.sources.filter { $0.kind == .rss } }
-    private var failing: Set<String> { Set(feeds.failing.map(\.id)) }
 
     /// Declared in Info.plist (UTImportedTypeDeclarations), so the picker
     /// knows .opml files as XML with a proper icon.
