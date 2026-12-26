@@ -8,6 +8,9 @@ struct ArticleDestination: Hashable {
     var title: String
     var source: String
     var avatar: String?
+    var feedPicture: String?
+    var feedTitle: String?
+    var feedColor = 0
     var author: String?
     var date: Date?
     var summary: String
@@ -39,6 +42,9 @@ struct ArticleDestination: Hashable {
         title = row.title ?? row.sourceTitle
         source = row.sourceTitle
         avatar = row.authorAvatar
+        feedPicture = row.feedPicture
+        feedTitle = row.feedTitle
+        feedColor = row.colorIndex
         author = row.authorName
         date = row.publishedAt
         summary = row.body
@@ -72,7 +78,9 @@ struct ArticlePage: View {
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 16) {
                 HStack(spacing: 10) {
-                    if let avatar = page.avatar,
+                    if let picture = page.feedPicture, !picture.hasPrefix("asset:") {
+                        FeedMark(picture: picture, color: page.feedColor, size: 40)
+                    } else if let avatar = page.avatar,
                        let media = Item.Media(kind: .image, url: avatar, width: 40, height: 40) {
                         RemoteImage(media: media, maxHeight: 40, pixels: 120)
                             .frame(width: 40, height: 40).clipShape(Circle())
@@ -83,7 +91,7 @@ struct ArticlePage: View {
                         if let author = shown?.byline ?? page.author { Text(author).font(.headline) }
                         // One small line: where it's from and when, in the reader's own time zone.
                         HStack {
-                            Text(page.url?.host() ?? page.source)
+                            Text(page.feedTitle ?? page.url?.host() ?? page.source)
                             if let date = page.date ?? shown?.published {
                                 Text(date.formatted(date: .abbreviated, time: .shortened))
                             }

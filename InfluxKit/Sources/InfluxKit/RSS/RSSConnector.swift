@@ -145,6 +145,7 @@ public struct RSSConnector: Connector {
         let validators = Validators(response: response).flatMap { validators in address.map(validators.came(from:)) == true ? validators : nil }
         var page = FetchedPage(items: entries.map(\.item), newer: validators?.cursor, older: nil,
                            articleIcon: ArticleMapper.declaredIcon(feed, siteIcon: siteIcon, feedURL: feedURL))
+        page.feedTitle = RSSSubscriptions.name(feed.title.map { HTMLText.plainText($0) })
         for entry in entries { page.feedArticles[entry.item.remoteID] = entry.article }
         return page
     }

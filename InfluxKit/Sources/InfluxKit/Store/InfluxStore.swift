@@ -89,10 +89,7 @@ public final class InfluxStore: Sendable {
     /// changed go to iCloud on the next sync.
     public func save(sources: [Source], at now: Date = Date()) async throws {
         try await writer.write { db in
-            for source in sources where try Source.fetchOne(db, key: source.id) != source {
-                try source.upsert(db)
-                try SyncLog.recordChange(db, .source, key: source.id, at: now)
-            }
+            for source in sources { try source.saveListing(db, at: now) }
         }
     }
 
@@ -102,17 +99,17 @@ public final class InfluxStore: Sendable {
     @discardableResult
     public func move(sourceID: String, to url: String) async throws -> Bool {
         try await writer.write { db in
-            try Self.move(sourceID: sourceID, to: url, db)
+            try Self.move(sourceID: sourceID, to: url, db, at: Date())
         }
     }
 
-    private static func move(sourceID: String, to url: String, _ db: Database) throws -> Bool {
+    private static func move(sourceID: String, to url: String, _ db: Database, at now: Date) throws -> Bool {
         try db.execute(sql: """
-            UPDATE source SET url = ?
+            UPDATE source SET url = ?, publisherURLAt = max(COALESCE(publisherURLAt, 0) + 1, ?)
             WHERE id = ? AND url IS NOT ? AND NOT EXISTS (SELECT 1 FROM source WHERE url = ? AND id != ?)
-            """, arguments: [url, sourceID, url, url, sourceID])
+            """, arguments: [url, Int64(now.timeIntervalSince1970 * 1000), sourceID, url, url, sourceID])
         guard db.changesCount > 0 else { return false }
-        try SyncLog.recordChange(db, .source, key: sourceID, at: Date())
+        try FeedStyle.queueSource(sourceID, db, at: SyncLog.unknownChangeTime)
         return true
     }
 
@@ -143,10 +140,9 @@ public final class InfluxStore: Sendable {
     /// Removes a source and every item it brought in, on every device.
     public func delete(sourceID: String, at now: Date = Date()) async throws {
         try await writer.write { db in
-            try Source.deleteOne(db, key: sourceID)
+            try Self.removeSource(sourceID, db, at: now)
             try Self.forgetRemovedBookmarkLists(db)
             try Self.deleteEmptyPositions(db, at: now)
-            try SyncLog.recordDeletion(db, .source, key: sourceID, at: now)
         }
     }
 
@@ -155,18 +151,17 @@ public final class InfluxStore: Sendable {
     /// none of it does.
     public func save(sources: [Source], removing: [String], at now: Date = Date()) async throws {
         try await writer.write { db in
-            for source in sources where try Source.fetchOne(db, key: source.id) != source {
-                try source.upsert(db)
-                try SyncLog.recordChange(db, .source, key: source.id, at: now)
-            }
+            for source in sources { try source.saveListing(db, at: now) }
             guard !removing.isEmpty else { return }
-            for id in removing {
-                try Source.deleteOne(db, key: id)
-                try SyncLog.recordDeletion(db, .source, key: id, at: now)
-            }
+            for id in removing { try Self.removeSource(id, db, at: now) }
             try Self.forgetRemovedBookmarkLists(db)
             try Self.deleteEmptyPositions(db, at: now)
         }
+    }
+
+    private static func removeSource(_ id: String, _ db: Database, at now: Date) throws {
+        try FeedStyle.recordRemoval(id, db, at: now, preservingNewerEdits: false)
+        try Source.deleteOne(db, key: id)
     }
 
     /// Drops what was noted of the bookmark lists of accounts with no source left.
@@ -176,7 +171,7 @@ public final class InfluxStore: Sendable {
 
     public func sources() async throws -> [Source] {
         try await writer.read { db in
-            try Source.order(Column("title")).fetchAll(db)
+            try Self.listedSources(db)
         }
     }
 
@@ -1139,19 +1134,32 @@ public final class InfluxStore: Sendable {
             if state.needsRecording(next, at: request.now) {
                 try next.upsert(db)
             }
-            if let icon = page.articleIcon {
-                // The feed's icon is every article's picture, and may be
-                // known better now than when older rows were stored.
-                try db.execute(literal: """
-                    UPDATE item SET authorAvatar = \(icon)
-                    WHERE sourceID = \(sourceID) AND kind = \(Item.Kind.article.rawValue) AND authorAvatar IS NOT \(icon)
-                    """)
-            }
+            try Self.updatePublisher(sourceID, title: page.feedTitle, icon: page.articleIcon, db, at: request.now)
             // Only a page that was accepted may move its source.
             if let movedTo = page.movedTo {
-                _ = try Self.move(sourceID: sourceID, to: movedTo, db)
+                _ = try Self.move(sourceID: sourceID, to: movedTo, db, at: request.now)
             }
             return inserted
+        }
+    }
+
+    static func updatePublisher(_ sourceID: String, title: String?, icon: String?, _ db: Database, at now: Date) throws {
+        if let title = title {
+            try db.execute(sql: """
+                UPDATE source SET title = ?, publisherTitleAt = max(COALESCE(publisherTitleAt, 0) + 1, ?)
+                WHERE id = ? AND kind = 'rss' AND title IS NOT ?
+                """, arguments: [title, Int64(now.timeIntervalSince1970 * 1000), sourceID, title])
+            // A publisher rename is not a new subscription. Preserve its
+            // clock so an unseen deletion still wins on the next sync.
+            if db.changesCount > 0 { try FeedStyle.queueSource(sourceID, db, at: SyncLog.unknownChangeTime) }
+        }
+        if let icon = icon {
+            // The feed's icon is every article's picture, and may be
+            // known better now than when older rows were stored.
+            try db.execute(literal: """
+                UPDATE item SET authorAvatar = \(icon)
+                WHERE sourceID = \(sourceID) AND kind = \(Item.Kind.article.rawValue) AND authorAvatar IS NOT \(icon)
+                """)
         }
     }
 
@@ -1268,7 +1276,10 @@ public final class InfluxStore: Sendable {
                 WHERE \(inScope) \(onlyKey) \(fromStart)
             )
             SELECT
-                i.id, i.kind, i.mergeKey, i.sourceID, s.title AS sourceTitle, s.colorIndex, s.kind AS sourceKind,
+                i.id, i.kind, i.mergeKey, i.sourceID, COALESCE(json_extract(s.style, '$.title.value'), s.title) AS sourceTitle,
+                COALESCE(json_extract(s.style, '$.color.value'), s.colorIndex) AS colorIndex, s.kind AS sourceKind,
+                CASE WHEN i.kind = 'article' THEN json_extract(s.style, '$.picture.value') END AS feedPicture,
+                CASE WHEN i.kind = 'article' THEN json_extract(s.style, '$.title.value') END AS feedTitle,
                 -- No more of a name or a title than a row can show, as for
                 -- the body below (TimelineRow.nameLimit, titleLimit).
                 substr(i.authorName, 1, \(TimelineRow.nameLimit + 1)) AS authorName, i.authorHandle,

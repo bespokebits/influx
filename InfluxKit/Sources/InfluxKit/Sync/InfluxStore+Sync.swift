@@ -509,6 +509,7 @@ enum SyncMerge {
         // its fields would decode: they may not mean what they did.
         let isNewer = SyncCoding.version(of: record.payload) > record.type.payloadVersion
         var markerSetAside = false
+        var resendStyle = false
         let outcome: Outcome
         if isNewer {
             outcome = .unreadable
@@ -517,7 +518,7 @@ enum SyncMerge {
         } else {
             switch record.type {
             case .source:
-                outcome = try mergeSource(record, local: state, db)
+                outcome = try mergeSource(record, local: state, db, resend: &resendStyle)
             case .lastReadMarker:
                 outcome = try mergeMarker(record, db, setAside: &markerSetAside)
             case .readingPlace:
@@ -529,7 +530,7 @@ enum SyncMerge {
             case .timelinePosition:
                 outcome = try mergePosition(record, local: state, db, at: now)
             case .setting:
-                outcome = try mergeSetting(record, local: state, db)
+                outcome = try mergeSetting(record, local: state, db, resend: &resendStyle)
             case .savedView:
                 outcome = try lastWriterWins(record, local: state, SavedViewPayload.self, key: \.view.id, modifiedAt: \.modifiedAt) {
                     try $0.view.upsert(db)
@@ -593,6 +594,10 @@ enum SyncMerge {
             try SyncServiceLog.queue(db, record.type, key: record.key, isDeleted: updated.isDeleted)
         case .unreadable, .keptWaiting:
             break
+        }
+        if resendStyle {
+            updated.pending = try SyncLog.nextVersion(db)
+            result.toSend.append(PendingSyncChange(name: record.name, type: record.type, isDeletion: false))
         }
         if case .unreadable = outcome {
             // Nothing is known here of a record this build can't read but
@@ -694,7 +699,7 @@ enum SyncMerge {
         if let local, local.modifiedAt > tombstone.deletedAt {
             return .keptLocal
         }
-        try removeLocal(record.type, key: record.key, db, at: now)
+        try removeLocal(record.type, key: record.key, db, at: tombstone.deletedAt)
         return .tookRemoteDeletion(modifiedAt: tombstone.deletedAt)
     }
 
@@ -703,6 +708,7 @@ enum SyncMerge {
     private static func removeLocal(_ type: SyncRecordType, key: String, _ db: Database, at now: Date) throws {
         switch type {
         case .source:
+            try FeedStyle.recordRemoval(key, db, at: now, preservingNewerEdits: true)
             try Source.deleteOne(db, key: key)
             try InfluxStore.deleteEmptyPositions(db, at: now)
         case .lastReadMarker:
@@ -728,15 +734,43 @@ enum SyncMerge {
     }
 
     /// Last writer wins, by the time each device changed the source.
-    private static func mergeSource(_ record: SyncRecord, local: SyncRecordState?, _ db: Database) throws -> Outcome {
+    private static func mergeSource(_ record: SyncRecord, local: SyncRecordState?, _ db: Database, resend: inout Bool) throws -> Outcome {
         guard let payload = SyncCoding.decode(SourcePayload.self, from: record.payload), payload.source.id == record.key else {
             return .unreadable
         }
-        if let local, local.modifiedAt > payload.modifiedAt {
-            return .keptLocal
+        let keep = local.map { $0.modifiedAt > payload.modifiedAt } ?? false
+        if keep, local?.isDeleted == true { return .keptLocal }
+        let current = try Source.fetchOne(db, key: record.key)
+        var source = keep ? current ?? payload.source : payload.source
+        let saved = try FeedStyle.stored(record.key, db)
+        let incoming = payload.source.style
+        source.style = incoming.map { $0.merging(saved ?? FeedStyle()) } ?? saved
+        // An old build can reimport a subscription without touching the
+        // opaque choices. Only a newer subscription supplies a new label.
+        // A same-date rewrite can just be relaying publisher metadata.
+        if !keep, source.kind == .rss, payload.hasFeedChoices != true, local?.modifiedAt != payload.modifiedAt {
+            source.style = try FeedStyle.legacy(payload.source.title, db, at: payload.modifiedAt, preserving: source.style)
         }
-        try payload.source.upsert(db)
-        return .tookRemote(modifiedAt: payload.modifiedAt)
+        // A style-only save can carry yesterday's address or name. Within
+        // the same subscription merge each publisher field independently.
+        if let current, source.kind == .rss, local?.modifiedAt == payload.modifiedAt {
+            if let moved = current.publisherURLAt, (moved, current.url ?? "") > (source.publisherURLAt ?? 0, source.url ?? "") {
+                source.url = current.url
+                source.publisherURLAt = moved
+            }
+            if let renamed = current.publisherTitleAt, (renamed, current.title) > (source.publisherTitleAt ?? 0, source.title) {
+                source.title = current.title
+                source.publisherTitleAt = renamed
+            }
+        }
+        if source != current { try source.upsert(db) }
+        if let style = source.style, style != saved {
+            try style.store(record.key, db, queueAt: payload.modifiedAt)
+        }
+        // Also repair a legacy rewrite. Keep the publisher's modification
+        // date so an appearance edit cannot win over a newer listing.
+        resend = !keep && source != payload.source
+        return keep ? .keptLocal : .tookRemote(modifiedAt: payload.modifiedAt)
     }
 
     /// The furthest marker wins, by this device's order of rows. Two
@@ -1006,9 +1040,25 @@ enum SyncMerge {
     }
 
     /// Last writer wins, as for sources.
-    private static func mergeSetting(_ record: SyncRecord, local: SyncRecordState?, _ db: Database) throws -> Outcome {
+    private static func mergeSetting(_ record: SyncRecord, local: SyncRecordState?, _ db: Database, resend: inout Bool) throws -> Outcome {
         guard let payload = SyncCoding.decode(SettingPayload.self, from: record.payload), payload.key == record.key else {
             return .unreadable
+        }
+        if payload.key.hasPrefix(FeedStyle.prefix) {
+            let id = String(payload.key.dropFirst(FeedStyle.prefix.count))
+            guard let value = payload.value, let incoming = try? JSONDecoder().decode(FeedStyle.self, from: value) else {
+                return .unreadable
+            }
+            let saved = try FeedStyle.stored(id, db)
+            let style = incoming.merging(saved ?? FeedStyle())
+            if style != saved { try style.store(id, db, queueAt: nil) }
+            if var source = try Source.fetchOne(db, key: id), source.style != style {
+                source.style = style
+                try source.update(db)
+                try FeedStyle.queueSource(id, db, at: payload.modifiedAt)
+            }
+            resend = style != incoming
+            return .tookRemote(modifiedAt: max(payload.modifiedAt, local?.modifiedAt ?? payload.modifiedAt))
         }
         if let local, local.modifiedAt > payload.modifiedAt {
             return .keptLocal

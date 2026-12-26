@@ -11,7 +11,7 @@ import InfluxKit
 enum RowText {
     /// The name, followed by the handle when it shares the name's line.
     static func headerName(_ row: TimelineRow, _ type: Typography, withHandle: Bool) -> NSMutableAttributedString {
-        let text = NSMutableAttributedString(string: row.authorName, attributes: attributes(type.meta, Broadsheet.ink, singleLine: true))
+        let text = NSMutableAttributedString(string: row.feedTitle ?? row.authorName, attributes: attributes(type.meta, Broadsheet.ink, singleLine: true))
         if withHandle, !row.authorHandle.isEmpty {
             text.append(NSAttributedString(string: "  \(row.authorHandle)", attributes: attributes(type.meta, Broadsheet.ink2, singleLine: true)))
         }
@@ -127,7 +127,7 @@ enum RowText {
 
     /// What VoiceOver reads for a row, since its text is only in a bitmap.
     static func accessibilityLabel(_ row: TimelineRow) -> String {
-        var parts = [row.authorName]
+        var parts = [row.feedTitle ?? row.authorName]
         if let context = contextLine(row) { parts.append(context) }
         if let badge = row.badge { parts.append(badge.spoken) }
         if let title = row.title { parts.append(title) }

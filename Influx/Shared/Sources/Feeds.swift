@@ -75,14 +75,22 @@ final class Feeds {
     func start() {
         guard watching == nil else { return }
         let store = store
+        Task { [weak self] in
+            do {
+                for try await sources in store.observeSources() {
+                    guard let self else { return }
+                    setSources(sources)
+                    hasLoadedSources = true
+                }
+            } catch {}
+        }
         watching = Task { [weak self] in
             do {
                 for try await states in store.observeFetchStates() {
                     // Stops watching once the app model is gone (a retry
                     // after the library failed to open makes a new one).
                     if self == nil { return }
-                    let read = try? await store.sources()
-                    self?.update(sources: read ?? self?.sources ?? [], states: states, loaded: read != nil)
+                    self?.states = Dictionary(uniqueKeysWithValues: states.map { ($0.sourceID, $0) })
                 }
             } catch {}
         }
@@ -207,10 +215,9 @@ final class Feeds {
         setSources((try? await store.sources()) ?? sources)
     }
 
-    private func update(sources: [Source], states: [SourceFetchState], loaded: Bool) {
-        setSources(sources)
-        if loaded { hasLoadedSources = true }
-        self.states = Dictionary(uniqueKeysWithValues: states.map { ($0.sourceID, $0) })
+    func edit(_ source: Source, choices: FeedChoices) async throws {
+        try await store.editFeed(source, choices: choices)
+        await reloadSources()
     }
 }
 

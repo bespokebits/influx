@@ -155,6 +155,8 @@ public struct UnknownSyncRecord: Sendable, Hashable {
 struct SourcePayload: Codable, Hashable {
     var source: Source
     var modifiedAt: Date
+    /// Absent on old records, where an RSS title could be an OPML label.
+    var hasFeedChoices: Bool? = true
 }
 
 struct LastReadMarkerPayload: Codable, Hashable {

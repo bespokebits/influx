@@ -368,6 +368,6 @@ extension Refresher {
     func recordServed(_ page: ArticlePage, after cursor: String?, key: String, server: String, now: Date) async throws -> Int? {
         let notBefore = now.addingTimeInterval(-InfluxStore.articleRetention)
         let kept = page.articles.filter { Self.keeps($0.item.kind, from: $0.item.retainedFrom, notBefore: notBefore, now: now) }
-        return try await store.recordServed(kept, next: page.next, after: cursor, key: key, server: server, now: now)
+        return try await store.recordServed(kept, publishers: page.publishers ?? [:], next: page.next, after: cursor, key: key, server: server, now: now)
     }
 }

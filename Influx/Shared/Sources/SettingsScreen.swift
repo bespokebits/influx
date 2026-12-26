@@ -23,6 +23,7 @@ struct SettingsScreen: View {
     /// the sync section says only that iCloud carries it.
     var syncService: SyncService? = nil
     @Environment(\.dismiss) private var dismiss
+    @State private var feedActions = FeedActions()
     @State private var isAdding = false
     @State private var isAddingMastodon = false
     @State private var isAddingBluesky = false
@@ -43,7 +44,7 @@ struct SettingsScreen: View {
                             .labelRow()
                         ForEach(accounts.accounts) { account in
                             NavigationLink {
-                                AccountScreen(account: account, accounts: accounts, states: feeds.states, inbox: inbox)
+                                AccountScreen(account: account, accounts: accounts, states: feeds.states, feeds: feeds, inbox: inbox)
                                     .flatBackButton()
                             } label: {
                                 HStack(alignment: .firstTextBaseline, spacing: 14) {
@@ -77,20 +78,14 @@ struct SettingsScreen: View {
                                 .listRowSeparator(.hidden)
                         }
                         ForEach(rssSources) { source in
-                            SourceRow(source: source, state: states[source.id], isFailingLong: failing.contains(source.id))
-                                .flatRow()
-                                // The Mac has no swipe to delete.
-                                .contextMenu {
-                                    Button("Remove Feed", systemImage: "trash", role: .destructive) {
-                                        Task { await feeds.delete(source) }
-                                    }
-                                }
-                        }
-                        .onDelete { offsets in
-                            let doomed = offsets.map { rssSources[$0] }
-                            Task {
-                                for source in doomed { await feeds.delete(source) }
+                            HStack {
+                                SourceRow(source: source, state: states[source.id], isFailingLong: failing.contains(source.id))
+                                Spacer()
+                                FeedMenu(source: source, actions: feedActions)
                             }
+                            .flatRow()
+                            .contextMenu { FeedButtons(source: source, actions: feedActions) }
+                            .swipeActions(allowsFullSwipe: false) { FeedButtons(source: source, actions: feedActions) }
                         }
                         if let importMessage {
                             Text(importMessage)
@@ -153,6 +148,7 @@ struct SettingsScreen: View {
             // Only the key window takes a request, so it may arrive just after.
             .onChange(of: activeState) { takeRequest() }
             #endif
+            .modifier(FeedDialogs(feeds: feeds, actions: feedActions))
             .sheet(isPresented: $isAdding) {
                 AddFeedSheet(feeds: feeds)
             }
@@ -340,11 +336,11 @@ struct SourceRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 14) {
-            SourceDot(color: Color.paint(Broadsheet.sourceColor(source.colorIndex)))
+            FeedMark(picture: source.choices.picture, color: source.displayColor)
             VStack(alignment: .leading, spacing: 2) {
-                Text(source.title)
+                Text(source.displayTitle)
                     .font(.system(size: titleSize, weight: .medium))
-                    .lineLimit(1)
+                    .lineLimit(2)
                 if let problem = state?.problem, isFailingLong, let since = state?.problemSince {
                     Label("\(problem.message), since \(since.formatted(.dateTime.month(.abbreviated).day().hour().minute()))", systemImage: "exclamationmark.triangle")
                         .font(.footnote)

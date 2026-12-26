@@ -47,6 +47,10 @@ public struct Source: Codable, Sendable, Hashable, Identifiable, FetchableRecord
     /// it nil, which reads the feed as safely as before, only asking for
     /// either format.
     public var itemKind: Item.Kind?
+    var style: FeedStyle?
+    // The publisher can change either value without changing the subscription.
+    var publisherTitleAt: Int64?
+    var publisherURLAt: Int64?
 
     public init(id: String, kind: Kind, accountID: String? = nil, title: String, url: String? = nil, colorIndex: Int, itemKind: Item.Kind? = nil) {
         self.id = id
@@ -61,7 +65,7 @@ public struct Source: Codable, Sendable, Hashable, Identifiable, FetchableRecord
     public static let databaseTableName = "source"
 
     enum CodingKeys: String, CodingKey {
-        case id, kind, accountID, title, url, colorIndex, itemKind
+        case id, kind, accountID, title, url, colorIndex, itemKind, style, publisherTitleAt, publisherURLAt
     }
 
     public init(from decoder: any Decoder) throws {
@@ -72,6 +76,9 @@ public struct Source: Codable, Sendable, Hashable, Identifiable, FetchableRecord
         title = try container.decode(String.self, forKey: .title)
         url = try container.decodeIfPresent(String.self, forKey: .url)
         colorIndex = try container.decode(Int.self, forKey: .colorIndex)
+        style = try container.decodeIfPresent(FeedStyle.self, forKey: .style)
+        publisherTitleAt = try container.decodeIfPresent(Int64.self, forKey: .publisherTitleAt)
+        publisherURLAt = try container.decodeIfPresent(Int64.self, forKey: .publisherURLAt)
         // A kind a later build adds reads as unknown, not as a source this
         // build can't read.
         itemKind = (try? container.decodeIfPresent(Item.Kind.self, forKey: .itemKind)) ?? nil

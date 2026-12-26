@@ -3,9 +3,12 @@
 // sidebar's button while the sidebar is hidden. The Mac shows the same in
 // its window's toolbar. Flat buttons, as in the sidebar (influx-dev#518).
 import SwiftUI
+import InfluxKit
 
 struct DeskTimelineHeader: View {
     let title: String
+    var feed: Source? = nil
+    var actions: FeedActions? = nil
     let showsSidebarButton: Bool
     let showSidebar: () -> Void
     let find: () -> Void
@@ -24,6 +27,7 @@ struct DeskTimelineHeader: View {
                 .lineLimit(1)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("timeline-title")
+            if let feed, let actions { FeedMenu(source: feed, actions: actions) }
             Spacer(minLength: 8)
             Button(action: find) {
                 Label("Find", systemImage: "magnifyingglass")

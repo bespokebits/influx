@@ -26,7 +26,7 @@ struct FailingFeedsNotice: View {
         let since = failing.first.flatMap { states[$0.id]?.problemSince }
             .map { " since \($0.formatted(.dateTime.month(.abbreviated).day()))" } ?? ""
         if failing.count == 1, let feed = failing.first {
-            return "\(feed.title) hasn’t updated\(since)"
+            return "\(feed.displayTitle) hasn’t updated\(since)"
         }
         return "\(failing.count) feeds haven’t updated\(since)"
     }

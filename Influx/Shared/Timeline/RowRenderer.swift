@@ -240,7 +240,16 @@ enum RowRenderer {
             letter.draw(at: CGPoint(x: frame.midX - size.width / 2, y: frame.midY - size.height / 2))
         }
 
-        avatar(row.authorAvatar, in: geometry.avatar, monogram: RowText.monogram(row))
+        if let name = row.feedPicture, !name.hasPrefix("asset:") {
+            if only == nil {
+                let frame = geometry.avatar
+                fill(frame, sourceColor, oval: true)
+                symbol(name, color: .white, in: frame.insetBy(dx: frame.width * 0.18, dy: frame.height * 0.18),
+                       scale: scale, context: context)
+            }
+        } else {
+            avatar(row.authorAvatar, in: geometry.avatar, monogram: RowText.monogram(row))
+        }
         if let frame = geometry.boosterAvatar {
             avatar(row.boosterAvatar, in: frame, monogram: nil)
         }

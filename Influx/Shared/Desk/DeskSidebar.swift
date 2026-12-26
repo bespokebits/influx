@@ -15,6 +15,7 @@ struct DeskSidebar: View {
     let showSettings: () -> Void
     @State private var expanded: Set<SourceService> = []
     @State private var deleting: SavedView?
+    @State private var actions = FeedActions()
 
     var body: some View {
         let tally = desk.tally
@@ -70,6 +71,7 @@ struct DeskSidebar: View {
         .toolbar(.hidden, for: .navigationBar)
         .navigationTitle("Influx")
         #endif
+        .modifier(FeedDialogs(feeds: app.feeds, actions: actions))
         .modifier(DeleteViewConfirmation(views: app.views, view: $deleting))
     }
 
@@ -145,13 +147,15 @@ struct DeskSidebar: View {
         if isOpen, feeds.count > 1 {
             ForEach(feeds) { feed in
                 let feedID = SavedView.sourceViewID(feed.id)
-                SidebarRow(selected: app.views.selectedID == feedID, compact: true, hasMenu: false, select: { app.views.select(feedID) }) {
-                    Color.clear.frame(width: Metrics.mark)
+                let source = app.feeds.sources.first { $0.id == feed.id }
+                SidebarRow(selected: app.views.selectedID == feedID, compact: true, hasMenu: service == .rss, select: { app.views.select(feedID) }) {
+                    FeedMark(picture: source?.choices.picture, color: feed.colorIndex, size: Metrics.mark)
+                        .frame(width: Metrics.mark)
                     Text(feed.title)
                         .lineLimit(1)
                     Spacer(minLength: 8)
                 } menu: {
-                    EmptyView()
+                    if let source, service == .rss { FeedButtons(source: source, actions: actions) }
                 }
                 .accessibilityLabel(feed.title)
                 .accessibilityIdentifier("sidebar-feed-\(feed.title)")

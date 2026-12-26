@@ -61,19 +61,21 @@ public struct RSSSubscriptions: Sendable {
         // its old address is matched by ID as well as by address.
         var seenURLs = Set(current.flatMap(Self.addresses(of:)))
         var seenIDs = Set(current.map(\.id))
-        var sources: [Source] = []
+        var outlines: [(Source, String?)] = []
         for outline in try OPML.parse(data) {
             guard let url = Self.normalize(outline.feedURL) else { continue }
             let id = Self.sourceID(for: url)
             guard seenURLs.insert(url.absoluteString).inserted, seenIDs.insert(id).inserted else { continue }
-            sources.append(Source(
+            let title = Self.name(outline.title)
+            let feed = Source(
                 id: id, kind: .rss,
-                title: Self.name(outline.title) ?? url.host ?? url.absoluteString,
+                title: title ?? url.host ?? url.absoluteString,
                 url: url.absoluteString,
                 colorIndex: Source.colorIndex(for: id)
-            ))
+            )
+            outlines.append((feed, title))
         }
-        try await store.save(sources: sources)
+        let sources = try await store.importFeeds(outlines, at: now)
         _ = try await Refresher(store: store).refreshAll(sources, with: connector, now: now)
         return sources
     }

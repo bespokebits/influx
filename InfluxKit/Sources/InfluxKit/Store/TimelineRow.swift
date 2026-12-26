@@ -40,6 +40,8 @@ public struct TimelineRow: Sendable, Hashable, Identifiable {
     public let links: [Item.Link]
     /// The author's profile picture, or an article's feed icon.
     public var authorAvatar: String? = nil
+    public var feedPicture: String? = nil
+    public var feedTitle: String? = nil
     /// The first booster's profile picture.
     public var boosterAvatar: String? = nil
     /// When the row's own item says it happened: when it was posted, or
@@ -331,6 +333,8 @@ extension TimelineRow: FetchableRecord {
         let links: String? = row["links"]
         // Most posts have no links; skip the decoder for them.
         authorAvatar = row["authorAvatar"]
+        feedPicture = row["feedPicture"]
+        feedTitle = row["feedTitle"]
         boosterAvatar = row["boosterAvatar"]
         let allLinks = try links.flatMap { $0 == "[]" ? nil : try JSONDecoder().decode([Item.Link].self, from: Data($0.utf8)) } ?? []
         (body, self.links) = Self.bounded(fullBody, allLinks)

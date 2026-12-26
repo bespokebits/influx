@@ -486,7 +486,9 @@ private func store() async throws -> InfluxStore {
         let queue = try DatabaseQueue()
         try Schema.migrator.migrate(queue, upTo: "v34: encrypted timeline history")
         try queue.write { db in
-            try mastodon.insert(db)
+            // Insert the v34 columns only. Today's Source has newer fields.
+            try db.execute(sql: "INSERT INTO source (id, kind, title, colorIndex) VALUES (?, ?, ?, ?)",
+                           arguments: [mastodon.id, mastodon.kind.rawValue, mastodon.title, mastodon.colorIndex])
             var item = post("one", at: 1)
             try item.insert(db)
             try db.execute(sql: "INSERT INTO timelinePosition (mergeKey, sortDate, itemID) VALUES (?, ?, ?)",

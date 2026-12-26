@@ -8,6 +8,7 @@ struct RootView: View {
     /// Opens the library again, after it failed to open.
     var retry: () -> Void = {}
     @State private var showsSettings = false
+    @State private var feedActions = FeedActions()
     /// A view's editor, a new view, or adding an account or a feed, from
     /// the sidebar's Add menu or the iPhone's view menu.
     @State private var library: LibrarySheet?
@@ -50,6 +51,7 @@ struct RootView: View {
             StoreErrorView(error: error, retry: retry)
         } else {
             withLifecycle(shell)
+            .modifier(FeedDialogs(feeds: app.feeds, actions: feedActions))
             .onChange(of: SignInWatch(accounts: app.accounts.accounts, states: app.feeds.states), initial: true) { _, watch in
                 SignInNotices.update(accounts: watch.accounts, states: watch.states)
             }
@@ -155,6 +157,8 @@ struct RootView: View {
                     .accessibilityIdentifier("desk-title")
                 }
                 .sharedBackgroundVisibility(.hidden)
+                ToolbarItem(placement: .navigation) { selectedFeedMenu }
+                .sharedBackgroundVisibility(.hidden)
                 // Find stays at the trailing end, where the title kept it.
                 ToolbarSpacer(.flexible)
                 ToolbarItem {
@@ -179,13 +183,30 @@ struct RootView: View {
     }
     #endif
 
+    private var selectedFeed: Source? {
+        switch SavedView.Scope(viewID: app.views.selectedID) {
+        case .source(let id): return app.feeds.sources.first { $0.id == id && $0.kind == .rss }
+        case .service(.rss):
+            let rss = app.feeds.sources.filter { $0.kind == .rss }
+            return rss.count == 1 ? rss.first : nil
+        default: return nil
+        }
+    }
+
+    @ViewBuilder private var selectedFeedMenu: some View {
+        if let source = selectedFeed {
+            FeedMenu(source: source, actions: feedActions)
+                .contextMenu { FeedButtons(source: source, actions: feedActions) }
+        }
+    }
+
     /// The timeline's column in the Desk: on iPad with its own header,
     /// since the window has no toolbar; on the Mac under the window's.
     @ViewBuilder
     private func deskTimeline(_ arrangement: DeskLayout.Arrangement, postWidth: Double?) -> some View {
         #if os(iOS)
         VStack(spacing: 0) {
-            DeskTimelineHeader(title: app.views.selectedName,
+            DeskTimelineHeader(title: app.views.selectedName, feed: selectedFeed, actions: feedActions,
                                showsSidebarButton: sidebar == .detailOnly,
                                showSidebar: { sidebar = .all }, find: { find.begin() })
             timeline(arrangement, postWidth: postWidth)
@@ -320,7 +341,7 @@ struct RootView: View {
             // and goes back to All once its sources are gone, the last one
             // included. Before the list is read, nothing is gone.
             .onChange(of: app.feeds.sources, initial: true) { _, sources in
-                app.views.sourceTitles = Dictionary(sources.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+                app.views.sourceTitles = Dictionary(sources.map { ($0.id, $0.displayTitle) }, uniquingKeysWith: { first, _ in first })
             }
             .onChange(of: app.feeds.hasLoadedSources ? app.feeds.sources : nil, initial: true) { _, sources in
                 if let sources { app.views.dropMissingSlice(sources: sources) }
@@ -451,6 +472,7 @@ struct RootView: View {
     private var phoneStrip: some View {
         HStack(spacing: 2) {
             ViewMenu(views: app.views, sources: app.feeds.sources) { library = $0 }
+            selectedFeedMenu
             Spacer(minLength: 8)
             if let sync = app.sync {
                 SyncButton(sync: sync)

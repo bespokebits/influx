@@ -56,6 +56,8 @@ struct AccountScreen: View {
     let account: Accounts.Account
     let accounts: Accounts
     let states: [String: SourceFetchState]
+    let feeds: Feeds
+    @State private var actions = FeedActions()
     /// Bookmarks to Sammy Inbox, shown on a Sammy account's screen.
     var inbox: SammyInbox? = nil
     @Environment(\.dismiss) private var dismiss
@@ -90,19 +92,26 @@ struct AccountScreen: View {
             }
             if account.service != .sammy {
                 Section {
-                    ForEach(account.sources.filter { $0.kind == .mastodonHome || $0.kind == .blueskyFollowing }) { source in
-                        SourceRow(source: source, state: states[source.id])
+                    ForEach(account.sources.filter { $0.kind != .blueskyFeed }) { source in
+                        HStack {
+                            SourceRow(source: current(source), state: states[source.id])
+                            Spacer()
+                            editButton(source)
+                        }
                     }
                 }
             }
             if offersFeeds {
                 Section {
                     ForEach(lists, id: \.source.id) { list in
-                        Toggle(isOn: Binding(
-                            get: { list.isAdded },
-                            set: { added in setList(list.source, added: added) }
-                        )) {
-                            SourceRow(source: list.source, state: states[list.source.id])
+                        HStack {
+                            Toggle(isOn: Binding(
+                                get: { list.isAdded },
+                                set: { added in setList(list.source, added: added) }
+                            )) {
+                                SourceRow(source: current(list.source), state: states[list.source.id])
+                            }
+                            if list.isAdded { editButton(list.source) }
                         }
                     }
                     if let listsError {
@@ -134,6 +143,7 @@ struct AccountScreen: View {
             }
         }
         .flatButtons()
+        .modifier(FeedDialogs(feeds: feeds, actions: actions))
         .navigationTitle(account.name)
         .task { await loadLists() }
         // A refresh pass switches on a feed the account gained since the
@@ -215,6 +225,18 @@ struct AccountScreen: View {
             }
         }
         return rows
+    }
+
+    private func current(_ source: Source) -> Source {
+        feeds.sources.first { $0.id == source.id } ?? source
+    }
+
+    private func editButton(_ source: Source) -> some View {
+        Button("Edit Feed", systemImage: "pencil") { actions.editing = current(source) }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Edit Feed, \(current(source).displayTitle)")
+            .help("Edit Feed")
     }
 
     private func setList(_ list: Source, added: Bool) {

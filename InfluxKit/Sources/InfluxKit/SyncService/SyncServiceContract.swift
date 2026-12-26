@@ -72,6 +72,19 @@ public struct ArticlePage: Codable, Sendable, Hashable {
     /// and leaves them out of the lists it sends. Left out when there are
     /// none, and by a server that predates it (contract version 3).
     public var unreachable: [String]?
+    /// On the final empty page, publisher values by feed address. These
+    /// travel from the fetcher to the device only.
+    public var publishers: [String: Publisher]?
+
+    public struct Publisher: Codable, Sendable, Hashable {
+        public var title: String?
+        public var icon: String?
+
+        public init(title: String?, icon: String?) {
+            self.title = title
+            self.icon = icon
+        }
+    }
 
     public init(articles: [Served], next: String, unreachable: [String]? = nil) {
         self.articles = articles

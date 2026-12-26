@@ -346,7 +346,7 @@ extension InfluxStore {
     /// is left out; the read starts over from the start when that source
     /// arrives (`notePushedFeeds`). An article already stored, from this
     /// server or from a fetch of the device's own, stays as it is.
-    func recordServed(_ articles: [Served], next: String, after cursor: String?, key: String, server: String, now: Date) async throws -> Int? {
+    func recordServed(_ articles: [Served], publishers: [String: ArticlePage.Publisher] = [:], next: String, after cursor: String?, key: String, server: String, now: Date) async throws -> Int? {
         try await writer.write { [onScreen] db in
             let state = try ServedFeedState.fetchOne(db, key: key) ?? ServedFeedState(key: key)
             guard state.cursor == cursor else { return nil }
@@ -354,6 +354,13 @@ extension InfluxStore {
             // what it kept for the feed reaches this device only this way,
             // and a fetch here gives each article the same key.
             let feeds = try Self.filingFeeds(server: server, db)
+            for (address, publisher) in publishers {
+                for source in feeds.sources(for: address) where source.url.flatMap({ try? SyncServiceFeedAddress.normalized($0) }) == address {
+                    let title = RSSSubscriptions.name(publisher.title)
+                    let icon = publisher.icon.flatMap { ArticleMapper.showablePicture($0, against: nil)?.absoluteString }
+                    try Self.updatePublisher(source.id, title: title, icon: icon, db, at: now)
+                }
+            }
             var items: [Item] = []
             var arrivals: [ServedPlacement.Key: Date] = [:]
             for served in articles where served.item.kind == .article {

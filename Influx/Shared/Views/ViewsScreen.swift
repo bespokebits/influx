@@ -161,9 +161,9 @@ private struct SourcePicker: View {
             ForEach(ordered) { source in
                 FlatToggle(isOn: Binding(get: { selected.contains(source.id) }, set: { set(source.id, $0) })) {
                     HStack(alignment: .firstTextBaseline, spacing: 14) {
-                        SourceDot(color: Color.paint(Broadsheet.sourceColor(source.colorIndex)))
+                        SourceDot(color: Color.paint(Broadsheet.sourceColor(source.displayColor)))
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(source.title)
+                            Text(source.displayTitle)
                             Text(source.kindName)
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
@@ -178,7 +178,7 @@ private struct SourcePicker: View {
     }
 
     private var ordered: [Source] {
-        sources.sorted { ($0.kind == .rss ? 1 : 0, $0.title.lowercased(), $0.id) < ($1.kind == .rss ? 1 : 0, $1.title.lowercased(), $1.id) }
+        sources.sorted { ($0.kind == .rss ? 1 : 0, $0.displayTitle.lowercased(), $0.id) < ($1.kind == .rss ? 1 : 0, $1.displayTitle.lowercased(), $1.id) }
     }
 }
 
@@ -390,7 +390,7 @@ struct ViewMenu: View {
     private var services: [(service: SourceService, sources: [Source])] {
         let grouped = Dictionary(grouping: sources) { SourceService($0.kind) }
         return SourceService.allCases.compactMap { service in
-            grouped[service].map { (service, $0.sorted { ($0.title.localizedLowercase, $0.id) < ($1.title.localizedLowercase, $1.id) }) }
+            grouped[service].map { (service, $0.sorted { ($0.displayTitle.localizedLowercase, $0.id) < ($1.displayTitle.localizedLowercase, $1.id) }) }
         }
     }
 
@@ -414,7 +414,7 @@ struct ViewMenu: View {
                                 Button("All \(service.name)") { views.select(SavedView.serviceViewID(service)) }
                                 Divider()
                                 ForEach(entry.sources) { source in
-                                    Button(source.title) { views.select(SavedView.sourceViewID(source.id)) }
+                                    Button(source.displayTitle) { views.select(SavedView.sourceViewID(source.id)) }
                                 }
                             }
                             .accessibilityIdentifier("menu-service-\(service.rawValue)")

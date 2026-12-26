@@ -141,7 +141,7 @@ public struct Refresher: Sendable {
     /// and those were recorded recently enough
     /// (`SourceFetchState.needsRecording`).
     static func isUnchanged(_ page: FetchedPage, state: SourceFetchState, direction: FetchDirection, now: Date) -> Bool {
-        guard page.items.isEmpty, page.movedTo == nil, page.articleIcon == nil else { return false }
+        guard page.items.isEmpty, page.movedTo == nil, page.articleIcon == nil, page.feedTitle == nil else { return false }
         return !state.needsRecording(state.recording(page, direction: direction, at: now), at: now)
     }
 

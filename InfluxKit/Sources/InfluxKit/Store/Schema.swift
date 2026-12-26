@@ -582,6 +582,31 @@ enum Schema {
                 t.add(column: "originScope", .text)
             }
         }
+        migrator.registerMigration("v39: feed choices") { db in
+            try db.alter(table: Source.databaseTableName) { t in
+                t.add(column: "style", .jsonText)
+                t.add(column: "publisherTitleAt", .integer)
+                t.add(column: "publisherURLAt", .integer)
+            }
+            for var feed in try Source.filter(Column("kind") == "rss").fetchAll(db) {
+                // Old builds kept unknown settings through removal and reimport.
+                // Compare the local label's subscription date with the one
+                // already synced. A deliberate edit or reset always wins.
+                let saved = try FeedStyle.stored(feed.id, db)
+                let name = SyncRecord.name(type: .source, key: feed.id)
+                let changed = try SyncRecordState.fetchOne(db, key: name)?.modifiedAt ?? SyncLog.unknownChangeTime
+                let choices = try FeedStyle.legacy(feed.title, db, at: changed, preserving: saved)
+                if choices != saved {
+                    // This migration predates the picture table. Preserve
+                    // the opaque picture choice without running asset cleanup.
+                    let key = FeedStyle.prefix + feed.id
+                    try SyncedSetting(key: key, value: JSONEncoder().encode(choices)).upsert(db)
+                    try SyncLog.recordChange(db, .setting, key: key, at: changed)
+                }
+                feed.style = choices
+                try feed.update(db)
+            }
+        }
         return migrator
     }
 }

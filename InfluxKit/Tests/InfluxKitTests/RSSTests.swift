@@ -580,6 +580,20 @@ private let feedSource = Source(id: "rss:https://sixcolors.com/feed/", kind: .rs
         #expect(RSSSubscriptions.normalize("words") == nil)
     }
 
+    @Test func opmlLabelSurvivesFirstFetchUntilReset() async throws {
+        let url = "https://example.com/feed"
+        let opml = #"<opml version="2.0"><body><outline text="Weekend" xmlUrl="\#(url)"/></body></opml>"#
+        let client = FakeHTTPClient(routes: [url: .init(text: rss2Feed)])
+        let store = try InfluxStore.inMemory()
+        let subscriptions = RSSSubscriptions(store: store, connector: RSSConnector(client: client))
+        _ = try await subscriptions.importOPML(Data(opml.utf8), now: t0)
+        let source = try #require(try await store.sources().first)
+        #expect(source.displayTitle == "Weekend")
+        #expect(source.title == "Six Colors")
+        try await store.editFeed(source, choices: FeedChoices())
+        #expect(try await store.sources().first?.displayTitle == "Six Colors")
+    }
+
     @Test func opmlImportSubscribesAndFetchesEach() async throws {
         let opml = """
         <opml version="1.0"><body>

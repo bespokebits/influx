@@ -87,7 +87,7 @@ extension InfluxStore {
         let markers = Dictionary(try LastReadMarker.fetchAll(db).map { ($0.viewID, $0) }, uniquingKeysWith: { a, _ in a })
         let allMarker = markers[SavedView.allID]
         let saved = try SavedView.fetchAll(db)
-        let sources = try Source.fetchAll(db).sorted { ($0.title.localizedLowercase, $0.id) < ($1.title.localizedLowercase, $1.id) }
+        let sources = try InfluxStore.listedSources(db)
         let filters = try ContentFilter.filter(Column("isEnabled") == true).fetchAll(db)
         var counts: [String: Int] = [:]
         var targets: [String: [(view: String, marker: LastReadMarker)]] = [:]
@@ -152,11 +152,11 @@ extension InfluxStore {
         var entries: [SourceService: [DeskTally.Entry]] = [:]
         for source in sources.sorted(by: { $0.id < $1.id }) {
             let service = SourceService(source.kind)
-            if colors[service] == nil { colors[service] = source.colorIndex }
+            if colors[service] == nil { colors[service] = source.displayColor }
         }
         for source in sources {
             let service = SourceService(source.kind)
-            entries[service, default: []].append(DeskTally.Entry(id: source.id, title: source.title, colorIndex: source.colorIndex))
+            entries[service, default: []].append(DeskTally.Entry(id: source.id, title: source.displayTitle, colorIndex: source.displayColor))
         }
         return DeskTally(views: counts, serviceColors: colors, serviceSources: entries)
     }

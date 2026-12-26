@@ -150,6 +150,7 @@ public struct FetchedPage: Sendable, Hashable {
     /// stored articles too, including those no longer in the feed. Nil when
     /// only a guess is known, which never replaces a stored icon.
     public var articleIcon: String?
+    public var feedTitle: String?
     /// Set on a page of a catch-up read, which reads a feed's whole window
     /// past the items the source has (ADR 0031 § Since reads): the
     /// `FetchRequest.newestStored` of the fetch that began it. Such a page
