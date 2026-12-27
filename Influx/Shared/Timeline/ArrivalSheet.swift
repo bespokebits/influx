@@ -34,10 +34,12 @@ struct ArrivalSheet: View {
                 .padding()
                 .accessibilityIdentifier("arrival-text")
             }
+            .background(Color.paint(Broadsheet.paper))
             .navigationTitle(explanation?.title ?? (row.isLate ? "Why is this time yellow?" : "Why this time?"))
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
             #endif
+            .paperBar()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done", action: close)
@@ -47,6 +49,7 @@ struct ArrivalSheet: View {
                 .sharedBackgroundVisibility(.hidden)
             }
         }
+        .presentationBackground(Color.paint(Broadsheet.paper))
         .task { explanation = await Self.explanation(of: row, in: store) }
         #if os(macOS)
         .frame(minWidth: 420, idealWidth: 480, minHeight: 320, idealHeight: 420)

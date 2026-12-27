@@ -93,7 +93,7 @@ struct SyncStatusView: View {
             }
         }
         .padding(18)
-        .frame(width: 300, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityIdentifier("sync-status")
     }
 

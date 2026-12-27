@@ -43,10 +43,9 @@
 //   of its post and jumps back there. Only the reader's own scrolling moves
 //   it on; it isn't saved or synced. It hides while "Back to where you
 //   were" shows after a Find result, so only one control goes back.
-// - The unread pill counts every row below the screen, so how much
-//   is left to read from where the reader is: scrolling back up raises it.
-//   It jumps to the newest. It's recounted at most five times a second while scrolling,
-//   and once scrolling pauses.
+// - The unread pill shows the same count as the view menu and sidebar.
+//   It jumps to the newest and hides when the newest row is on screen
+//   or the view has nothing unread.
 // - The store is told the last row on screen whenever it changes, so a row
 //   that arrives late is never placed above it or between two rows on
 //   screen (ADR 0041). While the reader scrolls it is told a row two
@@ -84,7 +83,7 @@ protocol TimelineSurface: AnyObject {
     func show(_ keys: [String], reload: Bool, reconfigure: [String]) async
     /// Puts the current bitmap into the visible cell for `key`, if any.
     func refreshCell(_ key: String)
-    /// How many unread rows wait below; 0 hides the pill.
+    /// The view’s unread count to show. Zero hides the pill.
     func showUnread(_ count: Int)
     /// Shows the scroll-back button with what it says, or hides it for nil.
     func showScrollBack(_ label: ScrollBackButton.Label?)
@@ -283,6 +282,8 @@ final class TimelineController {
     /// Waits for the "Syncing in Progress" screen to lift, which nothing
     /// else tells the timeline, to go to `pendingReveal` then.
     private var revealWait: Task<Void, Never>?
+    /// The window's count for this view, even when the pill is hidden.
+    private var viewUnread = 0
     /// The count the unread pill shows, and when it last changed.
     private var shownUnread = 0
     private var unreadShownAt = ContinuousClock.now
@@ -743,10 +744,25 @@ final class TimelineController {
 
     // MARK: - Unread
 
-    /// The rows below the screen, all still to read from here, even those
-    /// above the marker that the reader went back up past.
-    func unreadCount() -> Int {
-        lastRowOnScreen().map { model.count - ($0 + 1) } ?? 0
+    /// A marker can change on another device without moving this viewport.
+    /// Use the same tally as the menu even when it arrives after the rows.
+    func setViewUnread(_ count: Int) {
+        guard !isSource, viewUnread != count else { return }
+        viewUnread = count
+        updatePill(last: lastRowOnScreen(), now: true)
+    }
+
+    /// The viewport decides only whether the jump is useful. Visible unread
+    /// rows still count, and scrolling back never makes a read row unread.
+    private func updatePill(last: Int?, now: Bool) {
+        guard let surface, !isSource else { return }
+        let count = last.map { $0 < model.count - 1 ? viewUnread : 0 } ?? 0
+        guard count != shownUnread else { return }
+        let time = ContinuousClock.now
+        guard now || count == 0 || unreadShownAt.duration(to: time) >= .milliseconds(200) else { return }
+        shownUnread = count
+        unreadShownAt = time
+        surface.showUnread(count)
     }
 
     /// The last row with any part on the screen: the one before the first
@@ -820,20 +836,13 @@ final class TimelineController {
     /// shows the final count. It runs whenever what is on screen may have
     /// changed, so it also tells the store the last row there.
     private func updateUnread(now: Bool = false) {
-        guard let surface else { return }
+        guard surface != nil else { return }
         updateScrollBack()
         let last = lastRowOnScreen()
         tellStore(rowToHoldBelow: rowToHoldBelow(lastOnScreen: last))
         // The pause after scrolling writes the settled place.
         if !readerIsMoving || AppSettings.syncDrivePeriod > 0 { probe() }
-        guard !isSource else { return }
-        let count = last.map { model.count - ($0 + 1) } ?? 0
-        guard count != shownUnread else { return }
-        let time = ContinuousClock.now
-        guard now || count == 0 || unreadShownAt.duration(to: time) >= .milliseconds(200) else { return }
-        shownUnread = count
-        unreadShownAt = time
-        surface.showUnread(count)
+        updatePill(last: last, now: now)
     }
 
     /// Moves to `top` for a jump, keeping where the reader was for Jump
@@ -1247,7 +1256,7 @@ final class TimelineController {
             "at": Date().ISO8601Format(Date.ISO8601FormatStyle(includingFractionalSeconds: true)),
             "view": viewID,
             "rows": model.count,
-            "unread": unreadCount(),
+            "unread": shownUnread,
             "firstUnread": first,
             "next": model.rows[first...].prefix(12).map(\.mergeKey),
         ]

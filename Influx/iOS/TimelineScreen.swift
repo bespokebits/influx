@@ -10,6 +10,8 @@ struct TimelineScreen: UIViewControllerRepresentable {
     let jumps: TimelineJumps
     /// The window's way to this timeline for the Item menu.
     let items: TimelineItems
+    var menus: FlatMenus? = nil
+    var viewUnread = 0
     /// Whether something covers the whole timeline, as Find does. Its rows
     /// are then hidden from VoiceOver, which could otherwise reach and
     /// act on rows nobody can see.
@@ -36,6 +38,8 @@ struct TimelineScreen: UIViewControllerRepresentable {
 
     /// Brings a timeline in line with what this screen says of it.
     func apply(to controller: TimelineViewController) {
+        controller.menus = menus
+        controller.setViewUnread(viewUnread)
         controller.holdScrollingForSync(syncHoldsScrolling)
         controller.showDesk(spine: showsSpine, openRowKey: openRowKey)
         controller.sizeRows(postWidth: postWidth, held: holdsRows)

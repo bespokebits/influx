@@ -78,6 +78,23 @@ enum ItemAction: CaseIterable {
     }
 }
 
+extension FlatMenus {
+    /// Keep the exact row that was pressed even if a refresh moves it.
+    func showActions(for row: TimelineRow, at point: CGPoint, perform: @escaping @MainActor (ItemAction) -> Void) {
+        let groups = ItemAction.grouped(ItemAction.available(for: row))
+        var rows: [FlatMenuItem] = []
+        for group in groups {
+            for action in group {
+                let section = !rows.isEmpty && action == group.first
+                rows.append(.init(id: "item-\(action)", title: action.title(for: row),
+                                  symbol: action.symbol(for: row), startsSection: section) { perform(action) })
+            }
+        }
+        guard !rows.isEmpty else { return }
+        active = .init(id: UUID(), items: { rows }, timelinePoint: point)
+    }
+}
+
 enum ItemMenu {
     /// The post on its service's site, or the article's page.
     static func originalURL(_ row: TimelineRow) -> URL? {

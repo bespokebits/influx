@@ -54,6 +54,7 @@ struct ReaderSheet: View {
                 .navigationDestination(for: ReaderDestination.self) {
                     ReaderPage(destination: $0, interactions: interactions).flatBackButton()
                 }
+                .paperBar()
                 .toolbar {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("Done", action: close)
@@ -63,6 +64,7 @@ struct ReaderSheet: View {
                     .sharedBackgroundVisibility(.hidden)
                 }
         }
+        .presentationBackground(Color.paint(Broadsheet.paper))
         // A video played from the thread stops with it.
         .onDisappear { VideoPlayback.stop() }
         #if os(macOS)

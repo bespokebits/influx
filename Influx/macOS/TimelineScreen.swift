@@ -10,6 +10,8 @@ struct TimelineScreen: NSViewControllerRepresentable {
     let jumps: TimelineJumps
     /// The window's way to this timeline for the Item menu.
     let items: TimelineItems
+    var menus: FlatMenus? = nil
+    var viewUnread = 0
     let windowTimeline: WindowTimeline
     let sourceVisit: Int
     /// The window's Desk, where pages open.
@@ -29,6 +31,8 @@ struct TimelineScreen: NSViewControllerRepresentable {
     }
 
     func updateNSViewController(_ container: TimelineContainer, context: Context) {
+        container.timeline.menus = menus
+        container.timeline.setViewUnread(viewUnread)
         container.timeline.showDesk(spine: showsSpine, openRowKey: openRowKey)
         container.timeline.holdRows(holdsRows)
     }

@@ -11,7 +11,7 @@ import InfluxKit
 struct DeskSidebar: View {
     let app: AppModel
     let desk: Desk
-    let open: (LibrarySheet) -> Void
+    let open: @MainActor (LibrarySheet) -> Void
     let showSettings: () -> Void
     @State private var expanded: Set<SourceService> = []
     @State private var deleting: SavedView?
@@ -23,10 +23,10 @@ struct DeskSidebar: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 1) {
                     SidebarTitle("Views")
-                    viewRow("All", symbol: "square.stack", id: SavedView.allID, count: tally.views[SavedView.allID], editable: true)
+                    viewRow("All", symbol: "square.stack", id: SavedView.allID, count: tally.visibleUnread(for: SavedView.allID), editable: true)
                     viewRow("Bookmarks", symbol: "bookmark", id: SavedView.bookmarksID, count: nil, editable: false)
                     ForEach(app.views.saved) { view in
-                        viewRow(view.name, symbol: "rectangle.stack", id: view.id, count: tally.views[view.id], editable: true)
+                        viewRow(view.name, symbol: "rectangle.stack", id: view.id, count: tally.visibleUnread(for: view.id), editable: true)
                     }
                     if !tally.listedServices.isEmpty {
                         SidebarTitle("Sources")
@@ -43,14 +43,10 @@ struct DeskSidebar: View {
             // the identifiers of the buttons at its foot.
             .accessibilityIdentifier("desk-sidebar")
             VStack(alignment: .leading, spacing: 0) {
-                Menu {
-                    AddMenuItems(open: open)
-                } label: {
+                FlatMenuButton(items: { addMenuItems(open: open) }) {
                     FlatLabel(title: "Add", symbol: "plus")
                 }
-                .menuStyle(.button)
                 .buttonStyle(FlatRowStyle())
-                .menuIndicator(.hidden)
                 .accessibilityIdentifier("add-menu")
                 Button(action: showSettings) {
                     FlatLabel(title: "Settings", symbol: "gearshape")
@@ -74,7 +70,7 @@ struct DeskSidebar: View {
 
     private func viewRow(_ name: String, symbol: String, id: String, count: Int?, editable: Bool) -> some View {
         let saved = app.views.saved.first { $0.id == id }
-        return SidebarRow(selected: app.views.selectedID == id, hasMenu: editable, select: { app.views.select(id) }) {
+        return SidebarRow(selected: app.views.selectedID == id, menu: editable ? viewActions(id: id, saved: saved) : [], select: { app.views.select(id) }) {
             Image(systemName: symbol)
                 .font(.system(size: Metrics.font - 1))
                 .foregroundStyle(Color.paint(Broadsheet.ink2))
@@ -86,19 +82,20 @@ struct DeskSidebar: View {
             if let count {
                 SidebarCount(count: count)
             }
-        } menu: {
-            if editable {
-                Button("Edit View…", systemImage: "pencil") { open(.editView(id)) }
-                    .accessibilityIdentifier("edit-view")
-                if let saved {
-                    Button("Delete View…", systemImage: "trash", role: .destructive) { deleting = saved }
-                        .accessibilityIdentifier("delete-view")
-                }
-            }
         }
         .accessibilityLabel(name)
         .accessibilityValue(count.map { "\($0) unread" } ?? "")
         .accessibilityIdentifier(id == SavedView.bookmarksID ? "view-bookmarks" : id == SavedView.allID ? "view-all" : "view-\(name)")
+    }
+
+    private func viewActions(id: String, saved: SavedView?) -> [FlatMenuItem] {
+        var items = [FlatMenuItem(id: "edit-view", title: "Edit View…", symbol: "pencil") { open(.editView(id)) }]
+        if let saved {
+            items.append(.init(id: "delete-view", title: "Delete View…", symbol: "trash", destructive: true) {
+                deleting = saved
+            })
+        }
+        return items
     }
 
     @ViewBuilder
@@ -107,8 +104,8 @@ struct DeskSidebar: View {
         let viewID = SavedView.serviceViewID(service)
         let isOpen = expanded.contains(service)
         let single = service == .rss && feeds.count == 1 ? app.feeds.sources.first { $0.id == feeds.first?.id } : nil
-        SidebarRow(selected: app.views.selectedID == viewID, hasMenu: single != nil, select: { app.views.select(viewID) }) {
-            FeedMark(picture: single?.displayPicture, color: tally.serviceColors[service] ?? 0, size: Metrics.mark)
+        SidebarRow(selected: app.views.selectedID == viewID, menu: single.map { actions.items(for: $0) } ?? [], select: { app.views.select(viewID) }) {
+            FeedMark(picture: single?.displayPicture, color: single?.choices.color ?? tally.serviceDot(for: service), size: Metrics.mark)
                 .frame(width: Metrics.mark)
             Text(single?.choices.title ?? service.name)
                 .lineLimit(1)
@@ -130,8 +127,6 @@ struct DeskSidebar: View {
                 .accessibilityLabel(isOpen ? "Hide feeds for \(service.name)" : "Show feeds for \(service.name)")
                 .accessibilityIdentifier("expand-\(service.rawValue)")
             }
-        } menu: {
-            if let single { FeedButtons(source: single, actions: actions) }
         }
         .accessibilityLabel(single?.choices.title ?? service.name)
         .accessibilityIdentifier("sidebar-service-\(service.rawValue)")
@@ -146,14 +141,12 @@ struct DeskSidebar: View {
             ForEach(feeds) { feed in
                 let feedID = SavedView.sourceViewID(feed.id)
                 let source = app.feeds.sources.first { $0.id == feed.id }
-                SidebarRow(selected: app.views.selectedID == feedID, compact: true, hasMenu: service == .rss, select: { app.views.select(feedID) }) {
+                SidebarRow(selected: app.views.selectedID == feedID, compact: true, menu: service == .rss ? source.map { actions.items(for: $0) } ?? [] : [], select: { app.views.select(feedID) }) {
                     FeedMark(picture: source?.displayPicture, color: feed.colorIndex, size: Metrics.mark)
                         .frame(width: Metrics.mark)
                     Text(feed.title)
                         .lineLimit(1)
                     Spacer(minLength: 8)
-                } menu: {
-                    if let source, service == .rss { FeedButtons(source: source, actions: actions) }
                 }
                 .accessibilityLabel(feed.title)
                 .accessibilityIdentifier("sidebar-feed-\(feed.title)")
@@ -211,34 +204,31 @@ private struct SidebarCount: View {
 /// One selectable row: flat, with the selection a quiet grey. Its menu,
 /// when it has one, opens by right-click or touch and hold, and from the
 /// "…" that shows while the pointer is over the row.
-private struct SidebarRow<Content: View, Actions: View>: View {
+private struct SidebarRow<Content: View>: View {
     let selected: Bool
     var compact = false
     /// Whether it has a menu: right-click, touch and hold, and "…".
-    let hasMenu: Bool
+    let menu: [FlatMenuItem]
     let select: () -> Void
     @ViewBuilder let content: Content
-    @ViewBuilder let menu: Actions
     @State private var hovering = false
 
     var body: some View {
         HStack(spacing: 8) {
             content
-            if hasMenu, hovering {
-                Menu {
-                    menu
-                } label: {
+            if !menu.isEmpty {
+                FlatMenuButton(items: { menu }) {
                     Image(systemName: "ellipsis")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(Color.paint(Broadsheet.ink2))
                         .frame(width: 24, height: 20)
                         .contentShape(Rectangle())
                 }
-                .menuStyle(.button)
                 .buttonStyle(.plain)
-                .menuIndicator(.hidden)
                 .fixedSize()
                 .accessibilityLabel("More")
+                .opacity(hovering ? 1 : 0)
+                .allowsHitTesting(hovering)
             }
         }
         .font(.system(size: compact ? Metrics.font - 1 : Metrics.font, weight: selected ? .semibold : .regular))
@@ -252,10 +242,10 @@ private struct SidebarRow<Content: View, Actions: View>: View {
         .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         .onTapGesture(perform: select)
         .onHover { hovering = $0 }
-        .contextMenu { if hasMenu { menu } }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
         .accessibilityAction(.default, select)
+        .flatContextMenu(menu)
     }
 }
 

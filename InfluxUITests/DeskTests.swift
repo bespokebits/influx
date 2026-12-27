@@ -258,6 +258,7 @@ final class DeskTests: XCTestCase {
         waitForExpectations(timeout: 5)
         XCTAssertTrue(app.buttons["unread-pill"].waitForExistence(timeout: 5))
         XCTAssertEqual(all.value as? String, "60 unread")
+        XCTAssertEqual(app.buttons["unread-pill"].label, all.value as? String)
         XCTAssertFalse(app.staticTexts["ahead-line"].exists)
         snap("ipad-desk-view")
     }

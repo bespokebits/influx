@@ -35,9 +35,7 @@ struct SettingsScreen: View {
     @State private var query = ""
     @State private var feedActions = FeedActions()
     @State private var isAdding = false
-    @State private var isAddingMastodon = false
-    @State private var isAddingBluesky = false
-    @State private var isAddingSammy = false
+    @State private var choosingAccount = false
     @State private var isImporting = false
     @State private var importMessage: String?
     #if os(macOS)
@@ -94,7 +92,7 @@ struct SettingsScreen: View {
             .toolbar(removing: .title)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Color.paint(Broadsheet.paper), for: .navigationBar)
+            .paperBar()
             #endif
             #if os(iOS)
             .toolbar {
@@ -114,15 +112,8 @@ struct SettingsScreen: View {
             .sheet(isPresented: $isAdding) {
                 AddFeedSheet(feeds: feeds)
             }
-            .sheet(isPresented: $isAddingMastodon) {
-                AddMastodonSheet(accounts: accounts)
-            }
-            .sheet(isPresented: $isAddingBluesky) {
-                AddBlueskySheet(accounts: accounts)
-            }
-            .sheet(isPresented: $isAddingSammy) {
-                // Its feeds are chosen in the sheet, so nothing opens after.
-                AddSammySheet(accounts: accounts)
+            .sheet(isPresented: $choosingAccount) {
+                AccountChooser(accounts: accounts, sammyTitle: "Connect Sammy")
             }
             .task { await accounts.load() }
             .fileImporter(isPresented: $isImporting, allowedContentTypes: Self.opmlTypes) { result in
@@ -141,6 +132,7 @@ struct SettingsScreen: View {
         // Paper under the sheet's own bars too, so the Mac's Done bar
         // isn't a white strip below the list.
         .presentationBackground(Color.paint(Broadsheet.paper))
+        .sheetMenus()
         #if os(macOS)
         .frame(minWidth: 520, idealWidth: 860, minHeight: 520, idealHeight: 680)
         #else
@@ -298,7 +290,7 @@ struct SettingsScreen: View {
                         FeedMenu(source: source, actions: feedActions)
                     }
                     .flatRow()
-                    .contextMenu { FeedButtons(source: source, actions: feedActions) }
+                    .flatContextMenu(feedActions.items(for: source))
                     .swipeActions(allowsFullSwipe: false) { FeedButtons(source: source, actions: feedActions) }
                 }
             }
@@ -319,19 +311,10 @@ struct SettingsScreen: View {
         HStack(alignment: .center) {
             SectionLabel(title: "Accounts")
             Spacer()
-            Menu {
-                Button("Bluesky") { isAddingBluesky = true }
-                    .accessibilityIdentifier("add-bluesky")
-                Button("Mastodon") { isAddingMastodon = true }
-                    .accessibilityIdentifier("add-mastodon")
-                Button("Connect Sammy") { isAddingSammy = true }
-                    .accessibilityIdentifier("add-sammy")
-            } label: {
+            Button { choosingAccount = true } label: {
                 FlatAction(title: "Add Account", symbol: "plus")
             }
-            .menuStyle(.button)
-            .buttonStyle(.borderless)
-            .menuIndicator(.hidden)
+            .buttonStyle(.plain)
             .fixedSize()
             .accessibilityIdentifier("add-account")
         }

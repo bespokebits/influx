@@ -80,6 +80,7 @@ struct CloudComparisonSheet: View {
             }
             .foregroundStyle(Color.paint(Broadsheet.ink))
             .background(Color.paint(Broadsheet.paper))
+            .paperBar()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
@@ -89,6 +90,7 @@ struct CloudComparisonSheet: View {
                 .sharedBackgroundVisibility(.hidden)
             }
         }
+        .presentationBackground(Color.paint(Broadsheet.paper))
         .tint(Color.paint(Broadsheet.ink))
         #if os(macOS)
         .frame(minWidth: 560, idealWidth: 800, minHeight: 400, idealHeight: 620)

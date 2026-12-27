@@ -276,11 +276,11 @@ private struct FilterSection: View {
                     Task { await views.save(changed) }
                 }
                 .flatRow()
-                .contextMenu {
-                    Button("Delete Filter", systemImage: "trash", role: .destructive) {
+                .flatContextMenu([
+                    FlatMenuItem(id: "delete-filter", title: "Delete Filter", symbol: "trash", destructive: true) {
                         Task { await views.delete(filter) }
                     }
-                }
+                ])
             }
             .onDelete { offsets in
                 let doomed = offsets.map { views.filters(for: viewID)[$0] }
@@ -390,16 +390,29 @@ enum LibrarySheet: Identifiable, Hashable {
     var id: Self { self }
 }
 
-/// The items of the Add menu: a view, an account or an RSS feed.
-struct AddMenuItems: View {
-    let open: (LibrarySheet) -> Void
+/// The Desk's Add button uses the same destinations as the phone.
+@MainActor
+func addMenuItems(open: @escaping @MainActor (LibrarySheet) -> Void) -> [FlatMenuItem] {
+    [
+        .init(id: "new-view", title: "New View", symbol: "rectangle.stack") { open(.newView) },
+        .init(id: "add-account", title: "Add Account", symbol: "person.crop.circle.badge.plus") { open(.chooseAccount) },
+        .init(id: "add-rss-feed", title: "Add RSS Feed", symbol: "dot.radiowaves.up.forward") { open(.addFeed) }
+    ]
+}
 
-    var body: some View {
-        Button("New View", systemImage: "rectangle.stack") { open(.newView) }
-            .accessibilityIdentifier("new-view")
-        AddAccountMenu(open: open)
-        Button("Add RSS Feed", systemImage: "dot.radiowaves.up.forward") { open(.addFeed) }
-            .accessibilityIdentifier("add-rss-feed")
+/// The phone menu and Desk sidebar use the same badges and service dots.
+extension DeskTally {
+    func visibleUnread(for viewID: String) -> Int? {
+        guard viewID != SavedView.bookmarksID, let count = views[viewID], count > 0 else { return nil }
+        return count
+    }
+
+    func serviceDot(for service: SourceService, fallback: Int = 0) -> Int {
+        switch service {
+        case .rss: 6
+        case .sammy: 5
+        case .bluesky, .mastodon: serviceColors[service] ?? fallback
+        }
     }
 }
 
@@ -451,7 +464,7 @@ struct ViewMenu: View {
 
         func view(_ id: String, _ title: String, _ symbol: String) -> FlatMenuItem {
             .init(id: "view-\(id)", title: title, symbol: symbol, selected: selected == id,
-                  unread: id == SavedView.bookmarksID ? nil : tally.views[id].flatMap { $0 > 0 ? $0 : nil },
+                  unread: tally.visibleUnread(for: id),
                   startsSection: id == SavedView.allID) { select(id) }
         }
         rows.append(view(SavedView.allID, "All", "square.stack"))
@@ -464,14 +477,8 @@ struct ViewMenu: View {
             guard let group = groups[service], let source = group.first else { continue }
             let id = SavedView.serviceViewID(service)
             let title = service == .rss && group.count == 1 ? source.choices.title ?? service.name : service.name
-            // Service dots are independent of any one feed's custom color.
-            let color: Int = switch service {
-            case .rss: 6
-            case .sammy: 5
-            case .bluesky, .mastodon: tally.serviceColors[service] ?? source.displayColor
-            }
             rows.append(.init(id: "menu-service-\(service.rawValue)", title: title,
-                              dot: color,
+                              dot: tally.serviceDot(for: service, fallback: source.displayColor),
                               selected: selected == id, startsSection: first) { select(id) })
             first = false
         }
@@ -486,6 +493,7 @@ struct ViewMenu: View {
 /// The provider's own Cancel or completion dismisses that sheet.
 struct AccountChooser: View {
     let accounts: Accounts
+    var sammyTitle = "Sammy"
     @Environment(\.dismiss) private var dismiss
     @State private var service: Accounts.Account.Service?
 
@@ -499,7 +507,7 @@ struct AccountChooser: View {
                 Section {
                     choice(.bluesky, "Bluesky")
                     choice(.mastodon, "Mastodon")
-                    choice(.sammy, "Sammy")
+                    choice(.sammy, sammyTitle)
                 }
                 .flatSection()
             }
@@ -519,24 +527,8 @@ struct AccountChooser: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("add-\(title.lowercased())")
+        .accessibilityIdentifier("add-\(choice)")
         .flatRow()
-    }
-}
-
-private struct AddAccountMenu: View {
-    let open: (LibrarySheet) -> Void
-
-    var body: some View {
-        Menu("Add Account", systemImage: "person.crop.circle.badge.plus") {
-            Button("Bluesky") { open(.addAccount(.bluesky)) }
-                .accessibilityIdentifier("add-bluesky")
-            Button("Mastodon") { open(.addAccount(.mastodon)) }
-                .accessibilityIdentifier("add-mastodon")
-            Button("Sammy") { open(.addAccount(.sammy)) }
-                .accessibilityIdentifier("add-sammy")
-        }
-        .accessibilityIdentifier("add-account")
     }
 }
 
@@ -551,6 +543,11 @@ struct SourceList: View {
         NavigationStack {
             List {
                 FlatHeading(title: "All sources")
+                TextField("Find a source", text: $query)
+                    .textFieldStyle(.plain)
+                    .autocorrectionDisabled()
+                    .accessibilityIdentifier("source-search")
+                    .flatRow()
                 let sources = SettingsScreen.matching(feeds.sources, query: query)
                 if sources.isEmpty { Text("No matching sources.").flatNote() }
                 ForEach(SourceService.allCases, id: \.self) { service in
@@ -577,7 +574,7 @@ struct SourceList: View {
             }
             .flatList()
             .background(Color.paint(Broadsheet.paper))
-            .searchable(text: $query, prompt: "Find a source")
+            .paperBar()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }.buttonStyle(BarButtonStyle(confirms: true))
@@ -586,5 +583,6 @@ struct SourceList: View {
             }
         }
         .tint(Color.paint(Broadsheet.ink))
+        .presentationBackground(Color.paint(Broadsheet.paper))
     }
 }

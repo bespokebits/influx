@@ -7,7 +7,7 @@ struct RootView: View {
     let app: AppModel
     /// Opens the library again, after it failed to open.
     var retry: () -> Void = {}
-    @State private var menus = FlatMenus()
+    @State private var menus: FlatMenus
     @State private var showsSettings = false
     @State private var feedActions = FeedActions()
     /// A view's editor, a new view, or adding an account or a feed, from
@@ -37,9 +37,10 @@ struct RootView: View {
     /// `desk` is for tests that open a page in the pane; a window makes
     /// its own.
     init(app: AppModel, desk: Desk? = nil, sidebar: NavigationSplitViewVisibility = .detailOnly,
-         retry: @escaping () -> Void = {}) {
+         menus: FlatMenus = FlatMenus(), retry: @escaping () -> Void = {}) {
         self.app = app
         _sidebar = State(initialValue: sidebar)
+        _menus = State(initialValue: menus)
         self.retry = retry
         let jumps = TimelineJumps()
         _jumps = State(initialValue: jumps)
@@ -201,7 +202,7 @@ struct RootView: View {
     @ViewBuilder private var selectedFeedMenu: some View {
         if let source = selectedFeed {
             FeedMenu(source: source, actions: feedActions, showPicture: true)
-                .contextMenu { FeedButtons(source: source, actions: feedActions) }
+                .flatContextMenu(feedActions.items(for: source))
         }
     }
 
@@ -224,6 +225,7 @@ struct RootView: View {
     private func timeline(_ arrangement: DeskLayout.Arrangement, postWidth: Double? = nil) -> some View {
         // Picking even the same source again starts a fresh visit.
         timelineScreen(arrangement, postWidth: postWidth)
+            .menuOrigin(menus.active?.timelinePoint == nil ? nil : menus.active?.id, menus: menus)
             .id(app.views.selectedID)
             .id(app.views.sourceVisit)
             .ignoresSafeArea(edges: .bottom)
@@ -315,9 +317,9 @@ struct RootView: View {
     /// sheets, and starting the app's watches.
     private func withLifecycle(_ content: some View) -> some View {
         content
-            .focusedSceneValue(\.timelineJumps, jumps)
-            .focusedSceneValue(\.timelineItems, items)
-            .focusedSceneValue(\.timelineFind, find)
+            .focusedSceneValue(\.timelineJumps, menus.active == nil ? jumps : nil)
+            .focusedSceneValue(\.timelineItems, menus.active == nil ? items : nil)
+            .focusedSceneValue(\.timelineFind, menus.active == nil ? find : nil)
             // A link back to an item, from Sammy: also the one that
             // launched the app. Everything else on the scheme is ignored.
             .onOpenURL { url in
@@ -465,16 +467,17 @@ struct RootView: View {
         // wherever the pane does.
         let spine = arrangement == .desk && desk.open != nil
         let openRow = arrangement == .phone ? nil : desk.openRowKey
+        let unread = desk.tally.visibleUnread(for: app.views.selectedID) ?? 0
         #if os(iOS)
         // Under Find's bar and its matches or veil, or the folded pane slid
         // out over it, the timeline can't be reached by VoiceOver either.
         let covered = menus.active != nil || find.isPresented || (arrangement == .folded && desk.open != nil)
-        return TimelineScreen(app: app, viewID: app.views.selectedID, jumps: jumps, items: items,
+        return TimelineScreen(app: app, viewID: app.views.selectedID, jumps: jumps, items: items, menus: menus, viewUnread: unread,
                               isCovered: covered, syncHoldsScrolling: app.syncingGate?.coversTimeline == true,
                               desk: desk, showsSpine: spine, openRowKey: openRow,
                               postWidth: postWidth, holdsRows: desk.dividerMoves)
         #else
-        return TimelineScreen(app: app, viewID: app.views.selectedID, jumps: jumps, items: items,
+        return TimelineScreen(app: app, viewID: app.views.selectedID, jumps: jumps, items: items, menus: menus, viewUnread: unread,
                               windowTimeline: windowTimeline, sourceVisit: app.views.sourceVisit,
                               desk: desk, showsSpine: spine, openRowKey: openRow, holdsRows: desk.dividerMoves)
         #endif
@@ -572,6 +575,7 @@ extension RootView {
         // request itself.
         guard activeState == .key, desk.window?.attachedSheet == nil else { return }
         #endif
+        menus.close()
         showsSettings = true
         // Anything more than showing is left for Settings to start.
         if action == .show { app.sourcesRequests.pending = nil }

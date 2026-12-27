@@ -15,6 +15,7 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
     private var noticeHide: Task<Void, Never>?
     private let jumps: TimelineJumps
     private let items: TimelineItems
+    weak var menus: FlatMenus?
     private let layout = PrecomputedLayout()
     private var collectionView: TimelineCollectionView!
     private var dataSource: UICollectionViewDiffableDataSource<Int, String>!
@@ -83,6 +84,15 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
         tap.cancelsTouchesInView = false
         tap.delegate = self
         collectionView.addGestureRecognizer(tap)
+        let press = UILongPressGestureRecognizer(target: self, action: #selector(pressed(_:)))
+        press.delegate = self
+        collectionView.addGestureRecognizer(press)
+        tap.require(toFail: press)
+        let secondary = UITapGestureRecognizer(target: self, action: #selector(pressed(_:)))
+        secondary.buttonMaskRequired = .secondary
+        secondary.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+        secondary.delegate = self
+        collectionView.addGestureRecognizer(secondary)
 
         let registration = UICollectionView.CellRegistration<TimelineCell, String> { [weak self] cell, indexPath, _ in
             guard let self else { return }
@@ -373,8 +383,10 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
                   })
     }
 
+    func setViewUnread(_ count: Int) { timeline.setViewUnread(count) }
+
     func showUnread(_ count: Int) {
-        unreadPill.configuration?.title = "\(count) below"
+        unreadPill.configuration?.title = "\(count) unread"
         unreadPill.isHidden = count == 0
     }
 
@@ -489,21 +501,13 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
 
     // MARK: - Item menu
 
-    /// A long press on a row shows its menu.
-    func collectionView(_ collectionView: UICollectionView, contextMenuConfigurationForItemsAt indexPaths: [IndexPath],
-                        point: CGPoint) -> UIContextMenuConfiguration? {
-        guard presentedViewController == nil, let point = postPoint(point), let row = timeline.choose(at: point) else { return nil }
-        let actions = ItemAction.available(for: row)
-        guard !actions.isEmpty else { return nil }
-        return UIContextMenuConfiguration(actionProvider: { [weak self] _ in
-            return UIMenu(children: ItemAction.grouped(actions).map { group in
-                UIMenu(options: .displayInline, children: group.map { action in
-                    UIAction(title: action.title(for: row), image: UIImage(systemName: action.symbol(for: row))) { _ in
-                        self?.perform(action, on: row)
-                    }
-                })
-            })
-        })
+    @objc private func pressed(_ gesture: UIGestureRecognizer) {
+        guard gesture.state == .began || (gesture is UITapGestureRecognizer && gesture.state == .ended),
+              presentedViewController == nil, let point = postPoint(gesture.location(in: collectionView)),
+              let row = timeline.choose(at: point) else { return }
+        menus?.showActions(for: row, at: gesture.location(in: view)) { [weak self] action in
+            self?.perform(action, on: row)
+        }
     }
 
     func performOnCurrentRow(_ action: ItemAction) {

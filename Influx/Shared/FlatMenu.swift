@@ -1,4 +1,9 @@
 import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 /// The row's identity also names it to accessibility and keyboard navigation.
 struct FlatMenuItem: Identifiable {
@@ -9,6 +14,7 @@ struct FlatMenuItem: Identifiable {
     var selected = false
     var unread: Int? = nil
     var startsSection = false
+    var destructive = false
     let action: @MainActor () -> Void
 
     var leadingSymbol: String? { selected ? "checkmark" : symbol }
@@ -21,10 +27,22 @@ final class FlatMenus {
     struct Presentation {
         let id: UUID
         let items: @MainActor () -> [FlatMenuItem]
+        var sync: Sync? = nil
+        var timelinePoint: CGPoint? = nil
+        var origin: CGRect? = nil
     }
     var active: Presentation?
 
     func close() { active = nil }
+
+    /// A row can disappear or finish layout after another control opened.
+    func position(_ id: UUID, in bounds: CGRect) {
+        guard let current = active, current.id == id, !bounds.isEmpty else { return }
+        let origin = current.timelinePoint.map {
+            CGRect(x: bounds.minX + $0.x, y: bounds.minY + $0.y, width: 0, height: 0)
+        } ?? bounds
+        if current.origin != origin { active?.origin = origin }
+    }
 
     func handle(_ key: KeyEquivalent, shift: Bool, items: [FlatMenuItem], cursor: String?) -> String? {
         guard key != .escape, !items.isEmpty else { close(); return nil }
@@ -43,15 +61,9 @@ final class FlatMenus {
     }
 }
 
-private struct MenuAnchor: PreferenceKey {
-    static var defaultValue: Anchor<CGRect>? { nil }
-    static func reduce(value: inout Anchor<CGRect>?, nextValue: () -> Anchor<CGRect>?) {
-        value = value ?? nextValue()
-    }
-}
-
 struct FlatMenuButton<Label: View>: View {
     let items: @MainActor () -> [FlatMenuItem]
+    var sync: Sync? = nil
     @ViewBuilder let label: Label
     @Environment(FlatMenus.self) private var menus
     @State private var id = UUID()
@@ -63,11 +75,12 @@ struct FlatMenuButton<Label: View>: View {
         let open = menus.active?.id == id
         Button {
             restoreKeyboard = focused
-            menus.active = .init(id: id, items: items)
+            sync?.tapped()
+            menus.active = .init(id: id, items: items, sync: sync)
         } label: { label }
         .focused($focused)
         .accessibilityFocused($spoken)
-        .anchorPreference(key: MenuAnchor.self, value: .bounds) { open ? $0 : nil }
+        .menuOrigin(open ? id : nil, menus: menus)
         .onChange(of: open) { _, showing in
             if !showing {
                 spoken = true
@@ -78,17 +91,122 @@ struct FlatMenuButton<Label: View>: View {
     }
 }
 
+/// A sheet owns a separate presentation, including while the window behind
+/// it has a different panel open.
+private struct SheetMenus: ViewModifier {
+    @State private var menus = FlatMenus()
+
+    func body(content: Content) -> some View { content.flatMenuHost(menus) }
+}
+
+#if os(macOS)
+/// Only take the secondary button. Selecting a row, clicking its switch
+/// and scrolling still belong to the original controls.
+private struct SecondaryClick: NSViewRepresentable {
+    let show: @MainActor () -> Void
+
+    final class Target: NSView {
+        var show: (@MainActor () -> Void)?
+
+        override func hitTest(_ point: NSPoint) -> NSView? {
+            guard let event = NSApp.currentEvent,
+                  event.type == .rightMouseDown ||
+                  (event.type == .leftMouseDown && event.modifierFlags.contains(.control)) else { return nil }
+            return super.hitTest(point)
+        }
+
+        override func rightMouseDown(with event: NSEvent) { show?() }
+        override func mouseDown(with event: NSEvent) { show?() }
+    }
+
+    func makeNSView(context: Context) -> Target { Target() }
+    func updateNSView(_ view: Target, context: Context) { view.show = show }
+}
+#else
+private struct SecondaryClick: UIGestureRecognizerRepresentable {
+    let show: @MainActor () -> Void
+
+    func makeUIGestureRecognizer(context: Context) -> UITapGestureRecognizer {
+        let tap = UITapGestureRecognizer()
+        tap.buttonMaskRequired = .secondary
+        tap.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+        return tap
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UITapGestureRecognizer, context: Context) {
+        if recognizer.state == .ended { show() }
+    }
+}
+#endif
+
+private struct FlatContext: ViewModifier {
+    let items: [FlatMenuItem]
+    @State private var id = UUID()
+    @Environment(FlatMenus.self) private var menus
+
+    private func show() {
+        menus.active = .init(id: id, items: { items })
+    }
+
+    func body(content: Content) -> some View {
+        let open = menus.active?.id == id
+        content.contentShape(Rectangle())
+            #if os(iOS)
+            .onLongPressGesture(perform: show)
+            .gesture(SecondaryClick(show: show))
+            #else
+            .overlay { SecondaryClick(show: show) }
+            #endif
+            .menuOrigin(open ? id : nil, menus: menus)
+            .onDisappear { if menus.active?.id == id { menus.close() } }
+            .accessibilityActions {
+                ForEach(items) { item in Button(item.title, action: item.action) }
+            }
+    }
+}
+
 extension View {
+    func sheetMenus() -> some View { modifier(SheetMenus()) }
+
+    @ViewBuilder func flatContextMenu(_ items: [FlatMenuItem]) -> some View {
+        if items.isEmpty { self } else { modifier(FlatContext(items: items)) }
+    }
+
+    /// List cells can lose a named coordinate space across a navigation
+    /// boundary. Measure the active opener and its overlay in window
+    /// coordinates so the safe area is accounted for exactly once.
+    func menuOrigin(_ id: UUID?, menus: FlatMenus) -> some View {
+        background {
+            if let id {
+                Color.clear
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                        menus.position(id, in: $0)
+                    }
+            }
+        }
+    }
+
+    func paperBar() -> some View {
+        #if os(iOS)
+        toolbarBackground(Color.paint(Broadsheet.paper), for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
+        #else
+        self
+        #endif
+    }
+
     /// Outside the scrolling content, so the shield covers even the bar.
     func flatMenuHost(_ menus: FlatMenus) -> some View {
         environment(menus)
             .allowsHitTesting(menus.active == nil)
+            .disabled(menus.active != nil)
             .accessibilityHidden(menus.active != nil)
-            .overlayPreferenceValue(MenuAnchor.self) { anchor in
-                if let active = menus.active {
+            .overlay {
+                if let active = menus.active, let origin = active.origin {
                     GeometryReader { proxy in
-                        let bounds = anchor.map { proxy[$0] } ?? .zero
-                        FlatMenuPanel(items: active.items(), menus: menus, origin: bounds, size: proxy.size)
+                        let host = proxy.frame(in: .global)
+                        let local = origin.offsetBy(dx: -host.minX, dy: -host.minY)
+                        FlatMenuPanel(items: active.items(), menus: menus, sync: active.sync, origin: local, size: proxy.size)
                             .id(active.id)
                     }
                 }
@@ -104,15 +222,25 @@ struct FlatMenuPlacement {
     let above: Bool
     let height: CGFloat
 
-    init(origin: CGRect, size: CGSize, largeText: Bool) {
+    init(origin: CGRect, size: CGSize, largeText: Bool, contentHeight: CGFloat? = nil) {
         let margin: CGFloat = 12
         let available = max(0, size.width - 2 * margin)
         width = min(available, largeText ? 460 : min(340, max(240, size.width * 0.70)))
         left = max(margin, min(origin.minX, size.width - margin - width))
-        let below = origin.maxY + 8
-        let top = origin.minY - 8
-        above = size.height - below < min(300, top)
-        edge = above ? top : below
+        let below = max(margin, min(size.height, origin.maxY + 8))
+        let top = min(size.height - margin, max(0, origin.minY - 8))
+        let bottom = size.height - margin
+        let needed = contentHeight ?? 0
+        above = bottom - below < min(max(300, needed), top - margin)
+        // Prefer the gap beside the button. When a menu such as Choose
+        // Icon fits on screen but neither side can hold it, let it cover
+        // the button just enough to show the last row. Keep the top strip
+        // clear and let menus taller than the screen scroll as usual.
+        if top > margin, needed <= bottom - margin {
+            edge = above ? max(top, margin + needed) : min(below, bottom - needed)
+        } else {
+            edge = above ? top : below
+        }
         height = max(0, (above ? edge : size.height - edge) - margin)
     }
 }
@@ -120,6 +248,7 @@ struct FlatMenuPlacement {
 private struct FlatMenuPanel: View {
     let items: [FlatMenuItem]
     let menus: FlatMenus
+    let sync: Sync?
     let origin: CGRect
     let size: CGSize
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -130,7 +259,8 @@ private struct FlatMenuPanel: View {
     @State private var contentHeight: CGFloat?
 
     var body: some View {
-        let place = FlatMenuPlacement(origin: origin, size: size, largeText: typeSize.isAccessibilitySize)
+        let place = FlatMenuPlacement(origin: origin, size: size, largeText: typeSize.isAccessibilitySize,
+                                      contentHeight: contentHeight)
         let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
         ZStack(alignment: .topLeading) {
             Color.clear.ignoresSafeArea().contentShape(Rectangle())
@@ -139,6 +269,9 @@ private struct FlatMenuPanel: View {
             ScrollViewReader { reader in
                 ScrollView {
                     VStack(spacing: 0) {
+                        if let sync {
+                            SyncStatusView(sync: sync)
+                        }
                         ForEach(items) { item in
                             if item.startsSection {
                                 Rectangle().fill(Color.paint(Broadsheet.rule))
@@ -158,6 +291,11 @@ private struct FlatMenuPanel: View {
                 .focusEffectDisabled()
                 .focused($focused)
                 .onKeyPress(keys: [.upArrow, .downArrow, .tab, .return, .space, .escape], phases: .down) { press in
+                    if sync != nil {
+                        guard press.key == .escape else { return .ignored }
+                        menus.close()
+                        return .handled
+                    }
                     cursor = menus.handle(press.key, shift: press.modifiers.contains(.shift), items: items, cursor: cursor)
                     if let cursor { reader.scrollTo(cursor) }
                     return .handled
@@ -214,7 +352,7 @@ private struct FlatMenuPanel: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(Color.paint(Broadsheet.ink))
+        .foregroundStyle(Color.paint(item.destructive ? Broadsheet.alarm : Broadsheet.ink))
         .accessibilityLabel(item.title)
         .accessibilityValue(item.unread.map { "\($0) unread" } ?? "")
         .accessibilityAddTraits(item.selected ? .isSelected : [])

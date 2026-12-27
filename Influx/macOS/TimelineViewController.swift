@@ -16,6 +16,7 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     private var noticeHide: Task<Void, Never>?
     private let jumps: TimelineJumps
     private let items: TimelineItems
+    weak var menus: FlatMenus?
     private let layout = PrecomputedLayout()
     let scrollView = TimelineScrollView()
     private let collectionView = TimelineCollectionView()
@@ -421,8 +422,10 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     /// The hitch counter's text, when scroll diagnostics are on.
     var diagnosticsText: String? { hud?.stringValue }
 
+    func setViewUnread(_ count: Int) { timeline.setViewUnread(count) }
+
     func showUnread(_ count: Int) {
-        unreadPill.title = "\(count) below"
+        unreadPill.title = "\(count) unread"
         unreadPill.isHidden = count == 0
     }
 
@@ -455,6 +458,7 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     // MARK: - Clicks
 
     @objc private func clicked(_ click: NSClickGestureRecognizer) {
+        guard menus?.active == nil else { return }
         guard presentedViewControllers?.isEmpty ?? true else { return }
         let point = click.location(in: collectionView)
         timeline.choose(at: point)
@@ -545,25 +549,13 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
 
     // MARK: - Item menu
 
-    /// The row menu for a right-click at `point`.
-    private func itemMenu(at point: NSPoint) -> NSMenu? {
-        guard presentedViewControllers?.isEmpty ?? true, let row = timeline.choose(at: point) else { return nil }
-        let menu = NSMenu()
-        let actions = ItemAction.available(for: row)
-        for group in ItemAction.grouped(actions) {
-            if !menu.items.isEmpty { menu.addItem(.separator()) }
-            for action in group {
-                if action == .share, let url = ItemMenu.originalURL(row) {
-                    // The system's Share submenu, listing the services.
-                    menu.addItem(NSSharingServicePicker(items: [url]).standardShareMenuItem)
-                    continue
-                }
-                let item = ActionMenuItem(title: action.title(for: row)) { [weak self] in self?.perform(action, on: row) }
-                item.image = NSImage(systemSymbolName: action.symbol(for: row), accessibilityDescription: nil)
-                menu.addItem(item)
-            }
+    private func itemMenu(at point: NSPoint) {
+        guard presentedViewControllers?.isEmpty ?? true, let row = timeline.choose(at: point) else { return }
+        let local = view.convert(point, from: collectionView)
+        let origin = CGPoint(x: local.x, y: view.isFlipped ? local.y : view.bounds.maxY - local.y)
+        menus?.showActions(for: row, at: origin) { [weak self] action in
+            self?.perform(action, on: row)
         }
-        return menu.items.isEmpty ? nil : menu
     }
 
     func performOnCurrentRow(_ action: ItemAction) {
@@ -656,10 +648,18 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
 /// The timeline's collection view, which asks for a row's menu on a
 /// right-click or Control-click, and marks a scrolling key as the reader's.
 private final class TimelineCollectionView: NSCollectionView {
-    var menuAt: ((NSPoint) -> NSMenu?)?
+    var menuAt: ((NSPoint) -> Void)?
 
-    override func menu(for event: NSEvent) -> NSMenu? {
+    override func rightMouseDown(with event: NSEvent) {
         menuAt?(convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.modifierFlags.contains(.control) {
+            menuAt?(convert(event.locationInWindow, from: nil))
+        } else {
+            super.mouseDown(with: event)
+        }
     }
 
     override func keyDown(with event: NSEvent) {
@@ -675,23 +675,6 @@ private final class TimelineCollectionView: NSCollectionView {
         NSUpArrowFunctionKey, NSDownArrowFunctionKey, NSPageUpFunctionKey, NSPageDownFunctionKey,
         NSHomeFunctionKey, NSEndFunctionKey, 0x20,
     ]
-}
-
-/// A menu item that runs a closure.
-private final class ActionMenuItem: NSMenuItem {
-    private let handler: () -> Void
-
-    init(title: String, handler: @escaping () -> Void) {
-        self.handler = handler
-        super.init(title: title, action: #selector(run), keyEquivalent: "")
-        target = self
-    }
-
-    required init(coder: NSCoder) { fatalError("not used") }
-
-    @objc private func run() {
-        handler()
-    }
 }
 
 /// The timeline's scroll view. A notched mouse wheel moves as far per notch

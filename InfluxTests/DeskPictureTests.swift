@@ -106,6 +106,32 @@ import AppKit
     }
 
     #if os(macOS)
+    /// Exercise the collection's own right-click path, entirely in process.
+    @Test func postActions() async throws {
+        for dark in Pictures.looks {
+            let app = AppModel.sample(count: 400, ahead: 60)
+            select(SavedView.allID, in: app)
+            let menus = FlatMenus()
+            let host = Host(RootView(app: app, menus: menus), size: CGSize(width: 920, height: 800), dark: dark)
+            defer { host.close() }
+            try await waitForRows(app.store)
+            try await Task.sleep(for: .seconds(1))
+            let scroll = try #require(host.timeline)
+            let collection = try #require(scroll.documentView as? NSCollectionView)
+            let visible = collection.visibleRect
+            let point = collection.convert(CGPoint(x: visible.midX, y: visible.midY), to: nil)
+            let event = try #require(NSEvent.mouseEvent(with: .rightMouseDown, location: point, modifierFlags: [],
+                                                       timestamp: 0, windowNumber: collection.window?.windowNumber ?? 0,
+                                                       context: nil, eventNumber: 1, clickCount: 1, pressure: 1))
+            collection.rightMouseDown(with: event)
+            let active = try #require(menus.active)
+            #expect(active.items().last?.id == "item-details")
+            try await Task.sleep(for: Pictures.settling)
+            try record(host.picture(), "mac-post-actions-\(dark ? "dark" : "light")")
+            menus.close()
+        }
+    }
+
     @Test func sourceAndViewCounts() async throws {
         for dark in Pictures.looks {
             let app = AppModel.sample(count: 400)
@@ -129,7 +155,7 @@ import AppKit
             #expect(desk.tally.views[SavedView.allID] == 60)
             let viewPill = try pill(in: all)
             #expect(!viewPill.isHidden)
-            #expect(viewPill.title.hasSuffix(" below"))
+            #expect(viewPill.title == "60 unread")
             try record(host.picture(), "mac-view-\(look)")
 
             let source = SavedView.serviceViewID(.bluesky)

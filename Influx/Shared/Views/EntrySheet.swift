@@ -43,6 +43,7 @@ struct EntrySheet<Content: View>: View {
                     .disabled(!canConfirm)
             }
         }
+        .sheetMenus()
         .frame(width: 440)
         .fixedSize(horizontal: false, vertical: true)
         #else
@@ -50,6 +51,9 @@ struct EntrySheet<Content: View>: View {
             Form {
                 content
             }
+            .scrollContentBackground(.hidden)
+            .background(Color.paint(Broadsheet.paper))
+            .paperBar()
             .navigationTitle(title)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -70,6 +74,8 @@ struct EntrySheet<Content: View>: View {
                 .sharedBackgroundVisibility(.hidden)
             }
         }
+        .presentationBackground(Color.paint(Broadsheet.paper))
+        .sheetMenus()
         #endif
     }
 }

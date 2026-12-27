@@ -5,32 +5,25 @@ import XCTest
 
 final class TimelineTests: XCTestCase {
     @MainActor
-    private func launch(diagnostics: Bool = false) -> XCUIApplication {
+    private func launch(diagnostics: Bool = false, ahead: Int = 0) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-InfluxSeedTimeline", "YES", "-InfluxShowScrollDiagnostics", diagnostics ? "YES" : "NO"]
+        app.launchArguments += ["-InfluxSampleAhead", String(ahead)]
         app.launch()
         return app
     }
 
-    /// The pill counts the rows below the screen, newer rows
-    /// arriving while the reader is up the timeline among them, and takes
-    /// the reader down to them. Opening at the newest rows doesn't mark
-    /// them read, so the last of those may count too.
+    /// New rows change the view tally. The pill still jumps to the newest.
     @MainActor
     func testTheUnreadPillCountsNewerRowsAndJumpsToTheNewest() throws {
-        let app = launch(diagnostics: true)
+        let app = launch(diagnostics: true, ahead: 60)
         let timeline = app.collectionViews["timeline"]
-        XCTAssertTrue(timeline.waitForExistence(timeout: 15))
-        timeline.swipeDown(velocity: .fast)
-
-        // The count settles once scrolling pauses; it may be 0 (no pill).
+        XCTAssertTrue(timeline.staticTexts.firstMatch.waitForExistence(timeout: 15))
         let pill = app.buttons["unread-pill"]
-        Thread.sleep(forTimeInterval: 2)
-        let before = pill.exists ? Self.unreadCount(in: pill.label) : 0
-
         app.buttons["add-newer"].tap()
-        expectation(for: NSPredicate(format: "label == %@", "\(before + 20) below"), evaluatedWith: pill)
-        waitForExpectations(timeout: 5)
+        XCTAssertTrue(pill.wait(for: \.label, toEqual: "80 unread", timeout: 5))
+        app.buttons["add-newer"].tap()
+        XCTAssertTrue(pill.wait(for: \.label, toEqual: "100 unread", timeout: 5))
 
         pill.tap()
         let gone = NSPredicate(format: "exists == false")
@@ -46,7 +39,7 @@ final class TimelineTests: XCTestCase {
     func testTheScrollBackButtonReturnsToWhereTheReaderHadScrolledTo() throws {
         for size in ["UICTContentSizeCategoryL", "UICTContentSizeCategoryAccessibilityXL"] {
             let app = XCUIApplication()
-            app.launchArguments = ["-InfluxSeedTimeline", "YES", "-UIPreferredContentSizeCategoryName", size]
+            app.launchArguments = ["-InfluxSeedTimeline", "YES", "-InfluxSampleAhead", "60", "-UIPreferredContentSizeCategoryName", size]
             app.launch()
             let timeline = app.collectionViews["timeline"]
             XCTAssertTrue(timeline.waitForExistence(timeout: 15))
@@ -107,11 +100,6 @@ final class TimelineTests: XCTestCase {
         timeline.swipeDown(velocity: .fast)
         timeline.swipeDown(velocity: .fast)
         XCTAssertNotEqual(timeline.staticTexts.element(boundBy: 0).label, before)
-    }
-
-    /// The count in the pill’s "N below".
-    private static func unreadCount(in label: String) -> Int {
-        Int(label.split(separator: " ").first ?? "") ?? 0
     }
 
     /// A reply's "Replying to" chip opens its thread, and a post there can

@@ -25,7 +25,9 @@ struct RowDetailsScreen: View {
                     .padding()
                     .accessibilityIdentifier("row-details-text")
             }
+            .background(Color.paint(Broadsheet.paper))
             .navigationTitle("Row Details")
+            .paperBar()
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done", action: close)
@@ -42,6 +44,7 @@ struct RowDetailsScreen: View {
                 .sharedBackgroundVisibility(.hidden)
             }
         }
+        .presentationBackground(Color.paint(Broadsheet.paper))
         .task { text = await Self.details(of: row, in: store) }
         #if os(macOS)
         .frame(minWidth: 520, idealWidth: 640, minHeight: 480, idealHeight: 640)

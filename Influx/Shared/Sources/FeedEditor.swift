@@ -11,6 +11,13 @@ import PhotosUI
 final class FeedActions {
     var editing: Source?
     var removing: Source?
+
+    func items(for source: Source) -> [FlatMenuItem] {
+        [
+            .init(id: "edit-feed", title: "Edit Feed", symbol: "pencil") { self.editing = source },
+            .init(id: "remove-feed", title: "Remove Feed", symbol: "trash", destructive: true) { self.removing = source }
+        ]
+    }
 }
 
 struct FeedButtons: View {
@@ -31,9 +38,7 @@ struct FeedMenu: View {
     var showPicture = false
 
     var body: some View {
-        Menu {
-            FeedButtons(source: source, actions: actions)
-        } label: {
+        FlatMenuButton(items: { actions.items(for: source) }) {
             HStack(spacing: 6) {
                 if showPicture, let picture = source.displayPicture {
                     FeedMark(picture: picture, color: source.displayColor)
@@ -43,9 +48,7 @@ struct FeedMenu: View {
             .frame(minWidth: 36, minHeight: 36)
             .contentShape(Rectangle())
         }
-        .menuStyle(.button)
-        .buttonStyle(.borderless)
-        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
         .accessibilityLabel("Actions for \(source.displayTitle)")
         .accessibilityIdentifier("feed-actions")
         .help("Actions for \(source.displayTitle)")
@@ -61,14 +64,12 @@ struct FeedDialogs: ViewModifier {
             .sheet(item: $actions.editing) { source in
                 FeedEditor(source: source, feeds: feeds)
             }
-            .confirmationDialog("Remove \(actions.removing?.displayTitle ?? "feed")?",
-                                isPresented: Binding(get: { actions.removing != nil },
-                                                     set: { if !$0 { actions.removing = nil } }),
-                                titleVisibility: .visible, presenting: actions.removing) { source in
-                Button("Remove Feed", role: .destructive) { Task { await feeds.delete(source) } }
-                Button("Cancel", role: .cancel) {}
-            } message: { _ in
-                Text("This removes the feed from all your devices that sync through iCloud.")
+            .flatConfirmation("Remove \(actions.removing?.displayTitle ?? "feed")?",
+                              isPresented: Binding(get: { actions.removing != nil },
+                                                   set: { if !$0 { actions.removing = nil } }),
+                              message: "This removes the feed from all your devices that sync through iCloud.",
+                              confirm: "Remove Feed", confirmID: "remove-feed-confirm") { [source = actions.removing] in
+                if let source { Task { await feeds.delete(source) } }
             }
     }
 }
@@ -202,12 +203,12 @@ struct FeedEditor: View {
                     if source.kind == .rss {
                         heading("Picture or icon", enabled: draft.picture != nil && !loading) { choose(nil) }
                         picturePicker
-                        Menu {
-                            ForEach(Self.icons.indices, id: \.self) { index in
-                                let icon = Self.icons[index]
-                                Button(icon.1, systemImage: icon.0) { choose(icon.0) }
+                        FlatMenuButton(items: {
+                            Self.icons.map { symbol, title in
+                                FlatMenuItem(id: "icon-" + symbol, title: title, symbol: symbol,
+                                             selected: draft.picture == symbol) { choose(symbol) }
                             }
-                        } label: {
+                        }) {
                             Label("Choose Icon", systemImage: "globe")
                         }
                         .disabled(loading)
@@ -222,6 +223,8 @@ struct FeedEditor: View {
         .buttonStyle(.plain)
         .disabled(saving)
         .interactiveDismissDisabled(saving)
+        .presentationBackground(Color.paint(Broadsheet.paper))
+        .sheetMenus()
         .foregroundStyle(Color.paint(Broadsheet.ink))
         .background(Color.paint(Broadsheet.paper))
         #if os(macOS)

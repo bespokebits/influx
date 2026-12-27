@@ -407,7 +407,10 @@ struct AddSammySheet: View {
                     address
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(Color.paint(Broadsheet.paper))
             .navigationTitle(offer.map { $0.isEmpty ? "Connect Sammy" : "Choose Feeds" } ?? "Connect Sammy")
+            .paperBar()
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", action: close)
@@ -433,6 +436,7 @@ struct AddSammySheet: View {
                 .sharedBackgroundVisibility(.hidden)
             }
         }
+        .presentationBackground(Color.paint(Broadsheet.paper))
         #if os(macOS)
         .frame(minWidth: 420, minHeight: 260)
         #endif

@@ -157,37 +157,29 @@ import Testing
 
 // MARK: - Unread pill
 
-/// The pill counts the rows below the screen, and shows the count once
-/// scrolling pauses.
+/// The view counts visible unread rows as well as those below the screen.
+/// Returning to older rows still offers the jump but cannot raise the count.
 @MainActor
-@Test func theUnreadPillCountsRowsBelowTheScreenAfterTheMarker() async throws {
-    let (timeline, surface, store) = try await openTimeline()
+@Test func theUnreadPillUsesTheViewTallyOnlyWhileThereAreRowsBelow() async throws {
+    let (timeline, surface, _) = try await openTimeline()
     let model = timeline.model
-    // Opened on the newest rows: nothing below.
+    timeline.setViewUnread(10)
     #expect(surface.unread == 0)
 
-    // Read from the top down to the middle: everything below the screen
-    // is unread.
-    let middle = model.count / 2
-    surface.scroll(to: 0)
-    surface.scroll(to: model.offsets[middle])
-    let below = model.count - (model.row(at: surface.viewportTop + surface.viewportHeight - 0.5) + 1)
-    try await waitFor { surface.unread == below }
-
-    // Back up: every row below the screen is left to read from here, so
-    // the count goes up.
+    surface.scroll(to: model.offsets[model.count / 2])
+    timeline.scrollPaused()
+    #expect(surface.unread == 10)
     surface.scroll(to: model.offsets[model.count / 10])
-    let belowEarly = model.count - (model.row(at: surface.viewportTop + surface.viewportHeight - 0.5) + 1)
-    #expect(belowEarly > below)
-    try await waitFor { surface.unread == belowEarly }
+    timeline.scrollPaused()
+    #expect(surface.unread == 10)
 
-    // New rows arriving below add to it.
-    let last = try #require(model.rows.last)
-    let before = model.count
-    _ = try await store.insert(SeedFeed.newer(count: 20, after: last.sortDate, batch: 1))
-    try await waitFor { model.count == before + 20 && surface.unread == belowEarly + 20 }
-
-    // The pill's jump to the newest rows leaves nothing below.
+    // A new tally, even with no change of position or row count.
+    timeline.setViewUnread(7)
+    #expect(surface.unread == 7)
+    timeline.setViewUnread(0)
+    #expect(surface.unread == 0)
+    timeline.setViewUnread(3)
+    #expect(surface.unread == 3)
     timeline.jumpToNewest()
     try await waitFor { surface.unread == 0 }
 }
@@ -827,7 +819,9 @@ func aPassiveMoveBeforeTheSaveKeepsTheLastReaderPosition(find: Bool) async throw
     let last = try #require(model.rows.last)
     let before = model.count
     _ = try await store.insert(SeedFeed.newer(count: 20, after: last.sortDate, batch: 1))
-    try await waitFor { model.count == before + 20 && surface.unread == 20 }
+    try await waitFor { model.count == before + 20 }
+    timeline.setViewUnread(20)
+    try await waitFor { surface.unread == 20 }
     #expect(isNear(surface.viewportTop, bottom))
 }
 
@@ -1215,7 +1209,7 @@ private func index(of key: String, in timeline: TimelineController) async throws
     #expect(model.count == count + 1)
     #expect(model.rows[visible].map(\.mergeKey) == shown)
     #expect(isNear(surface.viewportTop, top))
-    #expect(timeline.unreadCount() == count + 1 - visible.upperBound)
+    #expect(model.count == count + 1)
 
     // The reader scrolls on a screen: the next late row lands below what
     // they see now.
@@ -1496,7 +1490,9 @@ private func index(of key: String, in timeline: TimelineController) async throws
     let atBottom = model.rows[model.row(at: bottom)]
     let before = model.count
     _ = try await store.insert(SeedFeed.newer(count: 20, after: last.sortDate, batch: 1))
-    try await waitFor { model.count == before + 20 && surface.unread == 20 }
+    try await waitFor { model.count == before + 20 }
+    timeline.setViewUnread(20)
+    try await waitFor { surface.unread == 20 }
     #expect(surface.scrollBack == nil)
 
     // Back up, the button goes to where they were, not to the new rows.

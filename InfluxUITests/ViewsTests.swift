@@ -4,9 +4,9 @@ import XCTest
 
 final class ViewsTests: XCTestCase {
     @MainActor
-    private func launch() -> XCUIApplication {
+    private func launch(ahead: Int = 0) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = ["-InfluxSeedTimeline", "YES", "-InfluxSelectedView", "all"]
+        app.launchArguments = ["-InfluxSeedTimeline", "YES", "-InfluxSelectedView", "all", "-InfluxSampleAhead", String(ahead)]
         app.launchWithSidebarOnPad()
         return app
     }
@@ -59,7 +59,7 @@ final class ViewsTests: XCTestCase {
     @MainActor
     func testSourceVisitsStartAtNewestWithoutAnUnreadPill() throws {
         guard UIDevice.current.userInterfaceIdiom == .phone else { throw XCTSkip("Uses the phone view menu") }
-        let app = launch()
+        let app = launch(ahead: 60)
         let timeline = app.collectionViews["timeline"]
         let menu = app.buttons["views-menu"]
         let pill = app.buttons["unread-pill"]
@@ -205,6 +205,34 @@ final class ViewsTests: XCTestCase {
         XCTAssertTrue(app.buttons["select-all-sources"].waitForExistence(timeout: 5))
         app.buttons["sources-done"].tap()
         XCTAssertTrue(choose.waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    func testHoldFilterBetweenLabelAndSwitch() {
+        let app = launch()
+        editView("All", in: app)
+        app.buttons["add-filter"].firstMatch.tap()
+        let pattern = app.textFields["filter-pattern"]
+        XCTAssertTrue(pattern.waitForExistence(timeout: 5))
+        pattern.tap()
+        pattern.typeText("spoilers")
+        app.buttons["add-filter-confirm"].tap()
+        let row = app.switches["filter-spoilers"].firstMatch
+        XCTAssertTrue(row.wait(for: \.isHittable, toEqual: true, timeout: 5))
+        let enabled = row.value as? String
+        let hold = row.coordinate(withNormalizedOffset: CGVector(dx: 0.25, dy: 0.5))
+        let outside = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: row.frame.midX, dy: row.frame.midY))
+        let delete = app.buttons["delete-filter"].firstMatch
+        hold.press(forDuration: 1)
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        outside.tap()
+        XCTAssertTrue(delete.waitForNonExistence(timeout: 3))
+        XCTAssertEqual(row.value as? String, enabled)
+        hold.press(forDuration: 1)
+        XCTAssertTrue(delete.waitForExistence(timeout: 5))
+        delete.tap()
+        XCTAssertTrue(row.waitForNonExistence(timeout: 5))
     }
 
     /// An invalid regular expression can't be saved, and says why.

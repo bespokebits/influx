@@ -5,26 +5,22 @@ import SwiftUI
 /// tries again after a failure, and opens the sync status panel.
 struct SyncButton: View {
     let sync: Sync
-    @State private var showsStatus = false
 
     var body: some View {
         let phase = sync.status.phase
-        Button {
-            sync.tapped()
-            showsStatus = true
-        } label: {
+        FlatMenuButton(items: { [] }, sync: sync) {
             RingMarkView(phase: phase.ring)
                 .frame(width: 24, height: 24)
+                #if os(iOS)
+                .frame(width: 44, height: 44)
+                #endif
+                .contentShape(Rectangle())
         }
         .accessibilityLabel("Sync")
         .accessibilityValue(phase.spoken)
         .accessibilityHint(phase.isFailed ? "Tries again and shows sync status" : "Syncs with your other devices now and shows sync status")
         .help(phase.spoken)
         .accessibilityIdentifier("sync-button")
-        .popover(isPresented: $showsStatus) {
-            SyncStatusView(sync: sync)
-                .presentationCompactAdaptation(.popover)
-        }
     }
 }
 

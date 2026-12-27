@@ -271,38 +271,32 @@ private struct WideButtonStyle: ButtonStyle {
 }
 #endif
 
-/// A choice of one from a few. The Mac draws a picker as a raised pop-up
-/// button, so there it is a flat menu beside its label.
+/// The same control for a filter match and a reply's visibility.
 struct FlatPicker<Value: Hashable>: View {
     let title: String
     @Binding var selection: Value
     let options: [(value: Value, name: String)]
 
     var body: some View {
-        #if os(macOS)
-        LabeledContent(title) {
-            Menu {
-                picker.pickerStyle(.inline).labelsHidden()
-            } label: {
-                HStack(spacing: 4) {
-                    Text(options.first { $0.value == selection }?.name ?? "")
-                    Image(systemName: "chevron.up.chevron.down").imageScale(.small)
+        let current = options.first { $0.value == selection }?.name ?? ""
+        FlatMenuButton(items: {
+            options.enumerated().map { index, option in
+                FlatMenuItem(id: "choice-\(index)", title: option.name, selected: option.value == selection) {
+                    selection = option.value
                 }
-                .foregroundStyle(Color.paint(Broadsheet.ink))
             }
-            .menuStyle(.button)
-            .buttonStyle(.borderless)
-            .menuIndicator(.hidden)
-            .fixedSize()
+        }) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(current)
+                Image(systemName: "chevron.up.chevron.down").imageScale(.small)
+            }
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
-        #else
-        picker
-        #endif
-    }
-
-    private var picker: some View {
-        Picker(title, selection: $selection) {
-            ForEach(options, id: \.value) { Text($0.name).tag($0.value) }
-        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(current)
     }
 }

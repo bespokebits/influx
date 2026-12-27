@@ -167,7 +167,7 @@ struct FlatSheet<Content: View>: View {
             .toolbar(removing: .title)
             #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarBackground(Color.paint(Broadsheet.paper), for: .navigationBar)
+            .paperBar()
             .toolbar {
                 if let cancel {
                     ToolbarItem(placement: .cancellationAction) {
@@ -189,5 +189,6 @@ struct FlatSheet<Content: View>: View {
         }
         .tint(Color.paint(Broadsheet.ink))
         .presentationBackground(Color.paint(Broadsheet.paper))
+        .sheetMenus()
     }
 }
