@@ -1,4 +1,7 @@
 import CoreGraphics
+#if os(iOS)
+import UIKit
+#endif
 import Foundation
 import ImageIO
 import os
@@ -79,6 +82,72 @@ import InfluxKit
         )])
         return try #require(try await store.rows().first)
     }
+
+    @Test func stalledVisiblePictureRetriesBeforeTheOriginalWouldArrive() async throws {
+        let (_, bytes) = try Self.solidImage(r: 1, g: 0, b: 0)
+        let attempts = OSAllocatedUnfairLock(initialState: 0)
+        let media = MediaImages { _ in
+            let number = attempts.withLock { $0 += 1; return $0 }
+            do { try await Task.sleep(for: number == 1 ? .seconds(16) : .milliseconds(100)) }
+            catch { return nil }
+            return bytes
+        }
+        let request = MediaRequest(url: "https://example.com/photo.jpg", pixels: 64)
+        let start = ContinuousClock.now
+        let image = await media.loadViewer(request)
+        let elapsed = ContinuousClock.now - start
+        #expect(image != nil)
+        #expect(elapsed < .seconds(10))
+        #expect(attempts.withLock { $0 } == 2)
+        #expect(media.image(for: request) != nil)
+    }
+
+    @MainActor
+    @Test func leavingTheViewerDoesNotRetryOrRecordFailure() async throws {
+        let started = Gate()
+        let attempts = OSAllocatedUnfairLock(initialState: 0)
+        let media = MediaImages { _ in
+            attempts.withLock { $0 += 1 }
+            started.open()
+            try? await Task.sleep(for: .seconds(5))
+            return nil
+        }
+        let request = MediaRequest(url: "https://example.com/photo.jpg", pixels: 64)
+        let load = Task { await media.loadViewer(request) }
+        await started.wait()
+        load.cancel()
+        #expect(await load.value == nil)
+        #expect(attempts.withLock { $0 } == 1)
+        #expect(!media.hasFailed(request))
+    }
+
+    #if os(iOS)
+    @MainActor
+    @Test func neighboursWaitForSuccessAndRetryBypassesFailureDelay() async throws {
+        let (_, bytes) = try Self.solidImage(r: 1, g: 0, b: 0)
+        let calls = OSAllocatedUnfairLock(initialState: [String]())
+        let images = MediaImages { request in
+            let count = calls.withLock { $0.append(request.url); return $0.count }
+            return count <= 2 ? nil : bytes
+        }
+        let items = (0..<3).compactMap {
+            Item.Media(kind: .image, url: "sammy-media:reader@example.com/feed/picture-\($0)", width: 64, height: 64)
+        }
+        let pictures = try #require(PostPictures(in: items, openedAt: 1))
+        let pages = PicturePages(pictures, images: images, onTap: {}, onTurn: { _ in })
+        let current = try #require(pages.current)
+        #expect(current.status.configuration?.showsActivityIndicator == true)
+        try await waitUntil { current.status.configuration?.title != nil }
+        #expect(current.status.configuration?.title == "Can’t reach the feed server. Try again")
+        #expect(calls.withLock { $0 } == [items[1].url, items[1].url])
+        current.status.sendActions(for: .touchUpInside)
+        try await waitUntil { calls.withLock { $0.count == 5 } }
+        #expect(current.picture.imageView.image != nil)
+        #expect(current.status.superview == nil)
+        #expect(calls.withLock { $0[2] } == items[1].url)
+        #expect(Set(calls.withLock { $0.suffix(2) }) == [items[0].url, items[2].url])
+    }
+    #endif
 
     // MARK: - DecodedImageCache LRU
 

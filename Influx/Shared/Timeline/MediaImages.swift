@@ -25,6 +25,10 @@ struct MediaRequest: Hashable, Sendable {
     /// behind its attachments (ADR 0039).
     var avatar = false
 
+    var failureMessage: String {
+        SammyMediaReference(url) == nil ? "Couldn’t load image." : "Can’t reach the feed server."
+    }
+
     var key: String { "\(pixels)|\(url)" }
 }
 
@@ -165,6 +169,24 @@ final class MediaImages: Sendable {
         state.withLock { $0.failed.wait(for: request.key, now: .now) }
     }
 
+    /// Start ahead of even the visible rows. Include the slot wait and
+    /// grant exchange in the deadline. Give a second connection longer for
+    /// a large original, but never retry a page still off screen.
+    @MainActor
+    func loadViewer(_ request: MediaRequest, caller: UUID = UUID(),
+                    visible: () -> Bool = { true }) async -> CGImage? {
+        for limit in [Duration.seconds(6), .seconds(20)] {
+            guard !Task.isCancelled else { return nil }
+            let priority = visible() ? -1 : 1
+            if let image = await withDeadline(limit, { [self] in
+                await load(request, priority: priority, caller: caller)
+            }) { return image }
+            guard visible(), limit == .seconds(6), !Task.isCancelled else { return nil }
+            try? await Task.sleep(for: .milliseconds(250))
+        }
+        return nil
+    }
+
     /// Fetches and decodes `request` unless it is ready or already loading.
     /// Returns the decoded image directly, so callers keep it even if the
     /// cache later evicts it; nil at once while a failed request is waiting
@@ -180,7 +202,9 @@ final class MediaImages: Sendable {
     func load(_ request: MediaRequest, priority: Int = 0, caller: UUID = UUID()) async -> CGImage? {
         if let existing = image(for: request) { return existing }
         let joined = state.withLock { current -> (UUID, Task<CGImage?, Never>)? in
-            if let wait = current.failed.wait(for: request.key, now: .now), wait > .zero { return nil }
+            // Explicit viewer requests bypass the timeline's failure delay.
+            // The account still enforces the server's Retry-After.
+            if priority >= 0, let wait = current.failed.wait(for: request.key, now: .now), wait > .zero { return nil }
             if var entry = current.loading[request.key] {
                 entry.callers += 1
                 let before = entry.priority

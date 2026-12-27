@@ -126,6 +126,28 @@ import AppKit
         #expect(closed == 1)
     }
 
+    @Test func tabReachesRetryBeforeDoneOnAFailedPicture() async throws {
+        let item = try #require(Item.Media(kind: .image, url: "sammy-media:missing/feed/photo", width: 400, height: 300))
+        let shown = try #require(PostPictures(in: [item], openedAt: 0))
+        var closed = 0
+        let viewer = Viewer(shown) { closed += 1 }
+        defer { viewer.close() }
+        try await Task.sleep(for: .seconds(1))
+        viewer.press(.tab)
+        try await Task.sleep(for: .milliseconds(200))
+        viewer.press(.space)
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(closed == 0)
+        // After retry fails, focus starts on the picture again.
+        for _ in 0..<2 {
+            viewer.press(.tab)
+            try await Task.sleep(for: .milliseconds(200))
+        }
+        viewer.press(.space)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(closed == 1)
+    }
+
     @Test func tabRevealsControlsAndSpaceActivatesTheFocusedButton() async throws {
         let shown = try pictures(2)
         var closed = 0

@@ -3,7 +3,7 @@ import Foundation
 /// `work`'s result, or nil once `limit` has passed or the caller is
 /// cancelled; `work` is cancelled then. Returns at once even if `work` is
 /// slow to notice.
-func withDeadline<T: Sendable>(_ limit: Duration, _ work: @escaping @Sendable () async -> T?) async -> T? {
+public func withDeadline<T: Sendable>(_ limit: Duration, _ work: @escaping @Sendable () async -> T?) async -> T? {
     let first = FirstResult<T>()
     return await withTaskCancellationHandler {
         await withCheckedContinuation { continuation in

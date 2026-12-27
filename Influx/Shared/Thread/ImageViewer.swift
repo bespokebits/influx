@@ -22,7 +22,7 @@ struct ImageViewer: View {
     @State private var hidden = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
-    private enum Control: Hashable { case picture, previous, next, done }
+    private enum Control: Hashable { case picture, retry, previous, next, done }
     @FocusState private var focus: Control?
     @AccessibilityFocusState private var spoken: Control?
 
@@ -34,6 +34,9 @@ struct ImageViewer: View {
         func moved() { deadline = .now + .seconds(2) }
     }
     @State private var activity = Activity()
+    @State private var image: CGImage?
+    @State private var failed = false
+    @State private var retry = 0
     #endif
 
     init(_ pictures: PostPictures, close: @escaping () -> Void) {
@@ -81,6 +84,7 @@ struct ImageViewer: View {
             switch focus {
             case .previous: advance(by: -1)
             case .next: advance(by: 1)
+            case .retry: tryAgain()
             case .done: close()
             default: return .ignored
             }
@@ -176,6 +180,7 @@ struct ImageViewer: View {
     /// on the picture so opening it doesn't keep the controls on screen.
     private func moveFocus(backwards: Bool) {
         var stops: [Control] = [.picture]
+        if failed { stops.append(.retry) }
         if index > 0 { stops.append(.previous) }
         if index + 1 < pictures.all.count { stops.append(.next) }
         stops.append(.done)
@@ -188,25 +193,57 @@ struct ImageViewer: View {
         guard pictures.all.indices.contains(target) else { return }
         if target == 0, focus == .previous { focus = .next }
         if target == pictures.all.count - 1, focus == .next { focus = .previous }
+        if focus == .retry { focus = .picture }
+        image = nil
+        failed = false
         index = target
+    }
+
+    private func tryAgain() {
+        focus = .picture
+        failed = false
+        retry += 1
     }
 
     private var picture: some View {
         let media = pictures.all[index]
-        return RemoteImage(media: media, maxHeight: .infinity, contentMode: .fit, pixels: Self.request(for: media).pixels)
-            // A view of its own per picture, so one never shows in the
-            // next one's frame while that loads.
-            .id(index)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .contentShape(Rectangle())
-            .onTapGesture(perform: close)
-            .task(id: index) { await loadNeighbours() }
+        let request = ImageViewer.request(for: media)
+        return ZStack {
+            if let image = image ?? MediaImages.shared.image(for: request) {
+                Image(decorative: image, scale: 1).resizable().scaledToFit()
+                    .accessibilityLabel(media.altText ?? "Image")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: close)
+            } else if failed {
+                VStack {
+                    Text(request.failureMessage)
+                    Button("Try again", action: tryAgain)
+                        .buttonStyle(.plain).underline()
+                        .focusable(interactions: .edit)
+                        .focused($focus, equals: .retry)
+                }
+                .foregroundStyle(.white)
+            } else {
+                ProgressView("Loading image").colorScheme(.dark)
+            }
+        }
+        .task(id: retry) {
+            failed = false
+            let loaded = await MediaImages.shared.loadViewer(request)
+            guard !Task.isCancelled else { return }
+            guard let loaded else { failed = true; return }
+            image = loaded
+            await loadNeighbours()
+        }
+        .id(index)
     }
 
     /// Has the pictures on either side ready, the next one first.
     private func loadNeighbours() async {
         for near in [index + 1, index - 1] where pictures.all.indices.contains(near) {
-            _ = await MediaImages.shared.load(Self.request(for: pictures.all[near]), priority: 1)
+            guard !Task.isCancelled else { return }
+            _ = await MediaImages.shared.loadViewer(Self.request(for: pictures.all[near]), visible: { false })
         }
     }
 
