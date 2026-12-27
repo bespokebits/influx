@@ -4,11 +4,11 @@
 import UIKit
 
 /// A `UIScrollView` that fits one image to its bounds at 1x and supports
-/// pinch-to-zoom, panning, double-tap zoom and single-tap dismissal when
-/// zoomed out.
+/// pinch-to-zoom, panning, double-tap zoom and a single tap to toggle controls
+/// at any zoom.
 final class ZoomableImageScrollView: UIScrollView, UIScrollViewDelegate {
     let imageView = UIImageView()
-    var onClose: (() -> Void)?
+    var onTap: (() -> Void)?
 
     private var displayedImage: CGImage?
     private var currentAspect: CGFloat = 1
@@ -54,8 +54,8 @@ final class ZoomableImageScrollView: UIScrollView, UIScrollViewDelegate {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    func configure(image: CGImage?, aspect: CGFloat, accessibilityLabel: String, onClose: @escaping () -> Void) {
-        self.onClose = onClose
+    func configure(image: CGImage?, aspect: CGFloat, accessibilityLabel: String, onTap: @escaping () -> Void) {
+        self.onTap = onTap
         imageView.accessibilityLabel = accessibilityLabel
 
         let validAspect = aspect > 0 ? aspect : 1
@@ -134,12 +134,11 @@ final class ZoomableImageScrollView: UIScrollView, UIScrollViewDelegate {
     }
 
     func handleSingleTapAction() {
-        guard !isZoomed else { return }
-        onClose?()
+        onTap?()
     }
 
     @objc private func handleDoubleTap(_ tap: UITapGestureRecognizer) {
-        toggleDoubleTapZoom(at: tap.location(in: imageView), animated: true)
+        toggleDoubleTapZoom(at: tap.location(in: imageView), animated: !UIAccessibility.isReduceMotionEnabled)
     }
 
     /// Shows the whole image again.

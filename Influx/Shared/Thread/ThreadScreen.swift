@@ -154,7 +154,11 @@ private struct ThreadPage: View {
     @State private var ownBookmarks: Set<String> = []
     @State private var notice: String?
     @State private var replyTarget: Item?
+    #if os(iOS)
     @State private var shownPictures: PostPictures?
+    #else
+    @State private var picturePresenter = NSViewController()
+    #endif
     @Environment(\.isTopReaderPage) private var isTopPage
 
     var body: some View {
@@ -227,7 +231,7 @@ private struct ThreadPage: View {
         #if os(iOS)
         .fullScreenCover(item: $shownPictures) { shown in ImageViewer(shown) { shownPictures = nil } }
         #else
-        .sheet(item: $shownPictures) { shown in ImageViewer(shown) { shownPictures = nil } }
+        .background(PicturePresenter(controller: picturePresenter))
         #endif
     }
 
@@ -276,7 +280,14 @@ private struct ThreadPage: View {
             VideoPlayback.play(media, from: nil)
             #endif
         } else {
-            shownPictures = PostPictures(in: item.media, openedAt: index)
+            guard let pictures = PostPictures(in: item.media, openedAt: index) else { return }
+            #if os(iOS)
+            shownPictures = pictures
+            #else
+            if let window = picturePresenter.view.window {
+                picturePresenter.presentAsSheet(PictureSheet(pictures, in: window))
+            }
+            #endif
         }
     }
 
@@ -613,7 +624,13 @@ struct RemoteImage: View {
     }
 
     var body: some View {
-        let aspect = CGFloat(media.aspect)
+        // In the viewer the decoded picture can be wider than the post's
+        // placeholder. Use the whole available width in that case.
+        let aspect: CGFloat = if maxHeight == .infinity, let image {
+            CGFloat(image.width) / CGFloat(image.height)
+        } else {
+            CGFloat(media.aspect)
+        }
         // The overlays sit on the aspect-shaped box, before it is framed,
         // so the image is cut to the image's own shape and never to the
         // wider frame around it.

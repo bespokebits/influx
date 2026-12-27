@@ -476,7 +476,8 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
         case .video(let media):
             VideoPlayback.play(media, from: nil)
         case .image(let pictures):
-            presentSheet(ImageViewer(pictures) { [weak self] in self?.closeSheet() })
+            guard let window = view.window, presentedViewControllers?.isEmpty ?? true else { return }
+            presentAsSheet(PictureSheet(pictures, in: window))
         case .link(let url):
             NSWorkspace.shared.open(url)
         case .article(let row, let url):

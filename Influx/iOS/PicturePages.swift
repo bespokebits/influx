@@ -8,10 +8,10 @@ struct PicturePager: UIViewControllerRepresentable {
     let pictures: PostPictures
     /// Follows the picture on screen.
     @Binding var index: Int
-    let close: () -> Void
+    let onTap: () -> Void
 
     func makeUIViewController(context: Context) -> PicturePages {
-        PicturePages(pictures, close: close) { index = $0 }
+        PicturePages(pictures, onTap: onTap) { index = $0 }
     }
 
     func updateUIViewController(_ pages: PicturePages, context: Context) {}
@@ -22,15 +22,15 @@ struct PicturePager: UIViewControllerRepresentable {
 /// with one picture has nothing to swipe to, and doesn't move.
 final class PicturePages: UIPageViewController, UIPageViewControllerDataSource, UIPageViewControllerDelegate {
     private let pictures: [Item.Media]
-    private let close: () -> Void
+    private let onTap: () -> Void
     private let onTurn: (Int) -> Void
     /// The page on screen and its neighbours, which load before they are
     /// swiped to. Pages further off are let go, with their pictures.
     private var pages: [Int: PicturePage] = [:]
 
-    init(_ pictures: PostPictures, close: @escaping () -> Void, onTurn: @escaping (Int) -> Void) {
+    init(_ pictures: PostPictures, onTap: @escaping () -> Void, onTurn: @escaping (Int) -> Void) {
         self.pictures = pictures.all
-        self.close = close
+        self.onTap = onTap
         self.onTurn = onTurn
         super.init(transitionStyle: .scroll, navigationOrientation: .horizontal, options: [.interPageSpacing: 20])
         if self.pictures.count > 1 {
@@ -51,7 +51,7 @@ final class PicturePages: UIPageViewController, UIPageViewControllerDataSource, 
     private func page(at index: Int) -> PicturePage? {
         guard pictures.indices.contains(index) else { return nil }
         if let page = pages[index] { return page }
-        let page = PicturePage(pictures[index], index: index, close: close)
+        let page = PicturePage(pictures[index], index: index, onTap: onTap)
         pages[index] = page
         return page
     }
@@ -85,14 +85,14 @@ final class PicturePage: UIViewController {
     let index: Int
     let picture = ZoomableImageScrollView()
     private let media: Item.Media
-    private let close: () -> Void
+    private let onTap: () -> Void
     private var image: CGImage?
     private var loading: Task<Void, Never>?
 
-    init(_ media: Item.Media, index: Int, close: @escaping () -> Void) {
+    init(_ media: Item.Media, index: Int, onTap: @escaping () -> Void) {
         self.media = media
         self.index = index
-        self.close = close
+        self.onTap = onTap
         super.init(nibName: nil, bundle: nil)
         image = MediaImages.shared.image(for: ImageViewer.request(for: media))
         show()
@@ -131,6 +131,6 @@ final class PicturePage: UIViewController {
 
     private func show() {
         let aspect = image.map { CGFloat($0.width) / CGFloat(max($0.height, 1)) } ?? CGFloat(media.aspect)
-        picture.configure(image: image, aspect: aspect, accessibilityLabel: media.altText ?? "Image", onClose: close)
+        picture.configure(image: image, aspect: aspect, accessibilityLabel: media.altText ?? "Image", onTap: onTap)
     }
 }

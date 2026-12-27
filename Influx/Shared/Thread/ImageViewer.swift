@@ -2,15 +2,39 @@
 import SwiftUI
 import InfluxKit
 
-/// A picture opened from the timeline or a thread: all of it, as large as
-/// fits, with pinch-to-zoom on iPhone and iPad. A post with several goes on
-/// to the others: with a swipe on iPhone and iPad, and with a button at
-/// either side, or the arrow keys, on the Mac.
+/// Keep the whole width for text. Only a short window needs to share
+/// space with the controls. Hiding them never changes the zoom viewport.
+struct PictureLayout {
+    let controls: CGRect
+    let viewport: CGRect
+
+    init(in size: CGSize) {
+        controls = CGRect(x: 0, y: 0, width: size.width, height: 52)
+        let top = size.height >= 412 ? controls.height : 0
+        viewport = CGRect(x: 0, y: top, width: size.width, height: size.height - top)
+    }
+}
+
 struct ImageViewer: View {
     let pictures: PostPictures
     var close: () -> Void
-    /// The place, among the post's pictures, of the one on screen.
     @State private var index: Int
+    @State private var hidden = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    private enum Control: Hashable { case picture, previous, next, done }
+    @FocusState private var focus: Control?
+    @AccessibilityFocusState private var spoken: Control?
+
+    #if os(macOS)
+    // Movement extends one deadline without rebuilding the viewer for
+    // every point the pointer crosses.
+    private final class Activity {
+        var deadline = ContinuousClock.now
+        func moved() { deadline = .now + .seconds(2) }
+    }
+    @State private var activity = Activity()
+    #endif
 
     init(_ pictures: PostPictures, close: @escaping () -> Void) {
         self.pictures = pictures
@@ -19,51 +43,125 @@ struct ImageViewer: View {
     }
 
     private var hasOthers: Bool { pictures.all.count > 1 }
+    private var visible: Bool { !hidden || (focus != nil && focus != .picture) || spoken != nil }
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            Color.black.ignoresSafeArea()
-            #if os(iOS)
-            PicturePager(pictures: pictures, index: $index, close: close)
-                .ignoresSafeArea()
-            #else
-            picture
-            if hasOthers {
-                HStack(spacing: 0) {
-                    turn(by: -1, name: "Previous image", symbol: "chevron.left", key: .leftArrow)
-                        .accessibilityIdentifier("image-previous")
-                    Spacer(minLength: 0)
-                    turn(by: 1, name: "Next image", symbol: "chevron.right", key: .rightArrow)
-                        .accessibilityIdentifier("image-next")
+        GeometryReader { geometry in
+            let layout = PictureLayout(in: geometry.size)
+            ZStack(alignment: .top) {
+                #if os(iOS)
+                PicturePager(pictures: pictures, index: $index) { hidden.toggle() }
+                    .padding(.top, layout.viewport.minY)
+                #else
+                // Keep focus on a stable container. The picture's identity
+                // changes on each turn, which would move focus to a button
+                // and bring back the controls on an arrow key.
+                ZStack { picture }
+                    .padding(.top, layout.viewport.minY)
+                    .focusable(interactions: .edit)
+                    .focusEffectDisabled()
+                    .focused($focus, equals: .picture)
+                #endif
+                controls
+                    .frame(height: layout.controls.height)
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: visible)
+            }
+        }
+        .background(Color.black.ignoresSafeArea())
+        .accessibilityAction(.escape, close)
+        #if os(macOS)
+        .contentShape(Rectangle())
+        .onKeyPress(keys: [.tab], phases: .down) { press in
+            guard press.modifiers.isDisjoint(with: [.command, .control, .option]) else { return .ignored }
+            moveFocus(backwards: press.modifiers.contains(.shift))
+            return .handled
+        }
+        .onKeyPress(keys: [.space, .return], phases: .down) { press in
+            guard press.modifiers.isEmpty else { return .ignored }
+            switch focus {
+            case .previous: advance(by: -1)
+            case .next: advance(by: 1)
+            case .done: close()
+            default: return .ignored
+            }
+            return .handled
+        }
+        .onContinuousHover { phase in
+            if case .active = phase {
+                activity.moved()
+                if hidden { hidden = false }
+            }
+        }
+        .task(id: hidden) {
+            guard !hidden else { return }
+            activity.moved()
+            while !Task.isCancelled {
+                do { try await Task.sleep(until: activity.deadline, clock: .continuous) }
+                catch { return }
+                if ContinuousClock.now >= activity.deadline {
+                    hidden = true
+                    return
                 }
             }
-            #endif
-            Button("Done", action: close)
-                .buttonStyle(InkPillStyle())
-                .padding(16)
-                .accessibilityIdentifier("image-done")
         }
-        .overlay(alignment: .bottom) {
-            if hasOthers { place }
-        }
-        #if os(macOS)
-        .frame(minWidth: 480, idealWidth: Self.idealSize(pictures.all).width, minHeight: 360, idealHeight: Self.idealSize(pictures.all).height)
         #endif
     }
 
-    /// "2 of 4", in the Done button's colours.
-    private var place: some View {
-        Text("\(index + 1) of \(pictures.all.count)")
-            .font(.system(size: 13, weight: .semibold))
-            .monospacedDigit()
-            .foregroundStyle(Color.paint(Broadsheet.paper))
-            .padding(.horizontal, 12)
-            .padding(.vertical, 5)
-            .background(Capsule(style: .circular).fill(Color.paint(Broadsheet.ink)))
-            .padding(.bottom, 16)
-            .allowsHitTesting(false)
-            .accessibilityLabel("Image \(index + 1) of \(pictures.all.count)")
-            .accessibilityIdentifier("image-place")
+    /// Fade the paint inside each control. Removing the buttons or hiding
+    /// their whole subtree would also remove keyboard and VoiceOver targets.
+    private var controls: some View {
+        ZStack(alignment: .trailing) {
+            HStack(spacing: 0) {
+                if hasOthers {
+                    #if os(macOS)
+                    turn(by: -1, name: "Previous image", symbol: "chevron.left", key: .leftArrow)
+                        .accessibilityIdentifier("image-previous")
+                    #endif
+                    Text("\(index + 1) of \(pictures.all.count)")
+                        .monospacedDigit()
+                        .frame(minWidth: 72, minHeight: 32)
+                        .foregroundStyle(.white.opacity(visible ? 1 : 0))
+                        .background(.black.opacity(visible ? 0.8 : 0), in: Capsule())
+                        .accessibilityLabel("Image \(index + 1) of \(pictures.all.count)")
+                        .accessibilityIdentifier("image-place")
+                        .allowsHitTesting(false)
+                    #if os(macOS)
+                    turn(by: 1, name: "Next image", symbol: "chevron.right", key: .rightArrow)
+                        .accessibilityIdentifier("image-next")
+                    #endif
+                }
+            }
+            .frame(maxWidth: .infinity)
+            Button(action: close) {
+                Text("Done")
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 15)
+                    .padding(.vertical, 7)
+                    .background(.white, in: Capsule())
+                    .opacity(visible ? 1 : 0)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Done")
+            .accessibilityIdentifier("image-done")
+            #if os(macOS)
+            .focusable(interactions: .edit)
+            #endif
+            .focused($focus, equals: .done)
+            .accessibilityFocused($spoken, equals: .done)
+            .keyboardShortcut(.cancelAction)
+            #if os(iOS)
+            .allowsHitTesting(visible || voiceOver)
+            // The restored button can retain its hidden accessibility hit
+            // state. Refresh it on tap, keeping its identity for VoiceOver
+            // and when keyboard focus alone reveals the controls.
+            .id(hidden && !voiceOver)
+            .transition(.identity)
+            #endif
+            .padding(.trailing, 12)
+        }
+        .font(.system(size: 13, weight: .semibold))
     }
 
     /// `media` decoded at its own size (within the decode budget), so text
@@ -73,6 +171,26 @@ struct ImageViewer: View {
     }
 
     #if os(macOS)
+    /// Plain buttons drop out of the Tab loop when the system Keyboard
+    /// Navigation setting is off. Give the sheet its own loop, starting
+    /// on the picture so opening it doesn't keep the controls on screen.
+    private func moveFocus(backwards: Bool) {
+        var stops: [Control] = [.picture]
+        if index > 0 { stops.append(.previous) }
+        if index + 1 < pictures.all.count { stops.append(.next) }
+        stops.append(.done)
+        let current = stops.firstIndex(of: focus ?? .picture) ?? 0
+        focus = stops[(current + (backwards ? stops.count - 1 : 1)) % stops.count]
+    }
+
+    private func advance(by step: Int) {
+        let target = index + step
+        guard pictures.all.indices.contains(target) else { return }
+        if target == 0, focus == .previous { focus = .next }
+        if target == pictures.all.count - 1, focus == .next { focus = .previous }
+        index = target
+    }
+
     private var picture: some View {
         let media = pictures.all[index]
         return RemoteImage(media: media, maxHeight: .infinity, contentMode: .fit, pixels: Self.request(for: media).pixels)
@@ -92,42 +210,30 @@ struct ImageViewer: View {
         }
     }
 
-    /// A button down the whole of one side. At the first or last picture it
-    /// shows nothing and does nothing, so one click too many doesn't fall
-    /// through to the picture, which closes the window.
+    /// Keep the end button's space, so an extra click at the end of a
+    /// post never reaches the picture underneath and dismisses it.
     private func turn(by step: Int, name: String, symbol: String, key: KeyEquivalent) -> some View {
         let isThere = pictures.all.indices.contains(index + step)
         return Button {
-            // Worked out here: the arrow key keeps the action the button had
-            // when the viewer opened.
-            let target = index + step
-            if pictures.all.indices.contains(target) { index = target }
+            advance(by: step)
         } label: {
             Image(systemName: symbol)
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Color.paint(Broadsheet.paper))
+                .foregroundStyle(.white)
                 .frame(width: 36, height: 36)
-                .background(Circle().fill(Color.paint(Broadsheet.ink)))
-                .opacity(isThere ? 1 : 0)
-                .frame(width: 68)
-                .frame(maxHeight: .infinity)
+                .background(.black.opacity(0.8), in: Circle())
+                .opacity(visible && isThere ? 1 : 0)
+                .frame(width: 48, height: 44)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .keyboardShortcut(key, modifiers: [])
         .accessibilityLabel(name)
         .accessibilityHidden(!isThere)
+        .focusable(isThere, interactions: .edit)
+        .focused($focus, equals: step < 0 ? .previous : .next)
+        .accessibilityFocused($spoken, equals: step < 0 ? .previous : .next)
     }
 
-    /// The window's first size: the picture's own shape, at most 1100 by
-    /// 800 points, so a tall or wide one isn't letterboxed in a fixed
-    /// window. Several share the size that holds each of them, so the
-    /// buttons stay where they are from one to the next.
-    static func idealSize(_ pictures: [Item.Media]) -> CGSize {
-        pictures.reduce(CGSize(width: 480, height: 360)) { size, media in
-            let fit = min(1100 / CGFloat(media.width), 800 / CGFloat(media.height), 1)
-            return CGSize(width: max(size.width, CGFloat(media.width) * fit), height: max(size.height, CGFloat(media.height) * fit))
-        }
-    }
     #endif
 }

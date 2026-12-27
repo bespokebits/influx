@@ -103,6 +103,33 @@ final class PictureTests: XCTestCase {
         Thread.sleep(forTimeInterval: 0.6)
         middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(CGVector(dx: -60, dy: 0)), withVelocity: .slow, thenHoldForDuration: 0.2)
         expect("2 of \(count)", in: app, "a drag over a zoomed picture turned the page")
+        // Compare the painted button and tap its actual location. A hidden
+        // accessibility element can still exist for keyboard and VoiceOver.
+        let done = app.buttons["image-done"]
+        let scroll = app.scrollViews["image-viewer-scroll"].firstMatch
+        XCTAssertTrue(done.isHittable)
+        let frame = done.frame
+        XCTAssertFalse(frame.intersects(scroll.frame))
+        let target = app.coordinate(withNormalizedOffset: .zero)
+            .withOffset(CGVector(dx: frame.midX - app.frame.minX, dy: frame.midY - app.frame.minY))
+        func buttonPixels() -> Data {
+            let image = XCUIScreen.main.screenshot().image
+            return UIGraphicsImageRenderer(size: frame.size).pngData { _ in
+                image.draw(at: CGPoint(x: -frame.minX, y: -frame.minY))
+            }
+        }
+        let shown = buttonPixels()
+        middle.tap()
+        snap("zoomed-hidden")
+        XCTAssertNotEqual(buttonPixels(), shown)
+        XCTAssertTrue(done.exists)
+        target.tap()
+        XCTAssertTrue(scroll.exists, "the hidden button intercepted a tap")
+        middle.tap()
+        snap("zoomed-restored")
+        XCTAssertEqual(buttonPixels(), shown)
+        XCTAssertTrue(done.isHittable)
+        expect("2 of \(count)", in: app, "toggling the controls changed the picture")
         snap("zoomed")
         middle.doubleTap()
         Thread.sleep(forTimeInterval: 0.6)
@@ -114,7 +141,10 @@ final class PictureTests: XCTestCase {
         }
         app.swipeLeft()
         expect("\(count) of \(count)", in: app, "a swipe went past the last")
-        app.buttons["image-done"].tap()
+        middle.doubleTap()
+        Thread.sleep(forTimeInterval: 0.6)
+        XCTAssertTrue(done.isHittable)
+        target.tap()
         XCTAssertTrue(app.buttons["image-done"].waitForNonExistence(timeout: 5))
         XCTAssertTrue(app.collectionViews["timeline"].isHittable)
     }

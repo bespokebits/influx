@@ -49,9 +49,9 @@ import InfluxKit
     }
 
     @Test func placeholderDoesNotZoomUntilImageLoads() {
-        var closed = 0
+        var taps = 0
         let scroll = ZoomableImageScrollView(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
-        scroll.configure(image: nil, aspect: 16.0 / 9.0, accessibilityLabel: "Photo") { closed += 1 }
+        scroll.configure(image: nil, aspect: 16.0 / 9.0, accessibilityLabel: "Photo") { taps += 1 }
         scroll.layoutIfNeeded()
 
         #expect(scroll.viewForZooming(in: scroll) == nil)
@@ -61,7 +61,7 @@ import InfluxKit
         #expect(abs(scroll.imageView.center.y - 400) < 0.5)
 
         scroll.handleSingleTapAction()
-        #expect(closed == 1)
+        #expect(taps == 1)
     }
 
     @Test func loadedImageEnablesPinchZoomAndCentersDuringZoom() throws {
@@ -88,22 +88,23 @@ import InfluxKit
         #expect(abs(scroll.imageView.center.y - 400) < 0.5)
     }
 
-    @Test func singleTapClosesOnlyWhenZoomedOut() throws {
+    @Test func singleTapTogglesControlsAtEitherZoom() throws {
         let image = try sampleCGImage(width: 1200, height: 900)
-        var closed = 0
+        var taps = 0
         let scroll = ZoomableImageScrollView(frame: CGRect(x: 0, y: 0, width: 400, height: 800))
-        scroll.configure(image: image, aspect: 4.0 / 3.0, accessibilityLabel: "Photo") { closed += 1 }
+        scroll.configure(image: image, aspect: 4.0 / 3.0, accessibilityLabel: "Photo") { taps += 1 }
         scroll.layoutIfNeeded()
 
         scroll.setZoomScale(2.5, animated: false)
         #expect(scroll.isZoomed)
         scroll.handleSingleTapAction()
-        #expect(closed == 0)
+        #expect(taps == 1)
+        #expect(scroll.zoomScale == 2.5)
 
         scroll.setZoomScale(1.0, animated: false)
         #expect(!scroll.isZoomed)
         scroll.handleSingleTapAction()
-        #expect(closed == 1)
+        #expect(taps == 2)
     }
 
     @Test func doubleTapZoomsTowardTappedSide() throws {

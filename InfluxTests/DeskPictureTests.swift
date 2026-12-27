@@ -330,7 +330,7 @@ private func record(_ image: CGImage?, _ name: String) throws {
                                  ("last", PostPictures(in: media, openedAt: 2)), ("only", PostPictures(in: Array(media.prefix(1)), openedAt: 0))] {
             let pictures = try #require(pictures)
             for dark in [false, true] {
-                let host = Host(ImageViewer(pictures) {}, size: ImageViewer.idealSize(pictures.all), dark: dark)
+                let host = Host(ImageViewer(pictures) {}, size: PictureSheet.size(in: CGSize(width: 1280, height: 900)), dark: dark)
                 defer { host.close() }
                 try await Task.sleep(for: .milliseconds(800))
                 try record(host.picture(), "mac-viewer-\(name)-\(dark ? "dark" : "light")")

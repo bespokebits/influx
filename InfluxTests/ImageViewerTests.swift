@@ -22,9 +22,22 @@ import AppKit
         return try #require(PostPictures(in: media, openedAt: index))
     }
 
+    @Test func controlsHaveTheirOwnSpaceWithoutNarrowingThePicture() {
+        for size in [CGSize(width: 1440, height: 900), CGSize(width: 1024, height: 768),
+                     CGSize(width: 320, height: 600), CGSize(width: 390, height: 760)] {
+            let layout = PictureLayout(in: size)
+            #expect(!layout.controls.intersects(layout.viewport))
+            #expect(layout.viewport.width == size.width)
+            #expect(layout.viewport.height == size.height - 52)
+            #expect(layout.viewport.maxY == size.height)
+        }
+        let short = CGSize(width: 480, height: 360)
+        #expect(PictureLayout(in: short).viewport.size == short)
+    }
+
     #if os(iOS)
     @Test func opensOnThePickedPictureWithItsNeighboursEitherSide() throws {
-        let pages = PicturePages(try pictures(4, openedAt: 2), close: {}, onTurn: { _ in })
+        let pages = PicturePages(try pictures(4, openedAt: 2), onTap: {}, onTurn: { _ in })
         let current = try #require(pages.current)
         #expect(current.index == 2)
         let source = try #require(pages.dataSource)
@@ -41,14 +54,14 @@ import AppKit
 
     /// With no data source the pages don't move, not even to spring back.
     @Test func onePictureHasNothingToSwipeTo() throws {
-        let pages = PicturePages(try pictures(1), close: {}, onTurn: { _ in })
+        let pages = PicturePages(try pictures(1), onTap: {}, onTurn: { _ in })
         #expect(pages.current?.index == 0)
         #expect(pages.dataSource == nil)
     }
 
     @Test func turningThePageSaysWhichPictureShowsAndZoomsTheLastOneOut() throws {
         var turns: [Int] = []
-        let pages = PicturePages(try pictures(3), close: {}) { turns.append($0) }
+        let pages = PicturePages(try pictures(3), onTap: {}) { turns.append($0) }
         let first = try #require(pages.current)
         first.picture.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
         first.picture.layoutIfNeeded()
@@ -66,21 +79,74 @@ import AppKit
         #expect(!first.picture.isZoomed)
     }
 
-    @Test func aTapOnAPictureCloses() throws {
-        var closed = 0
-        let pages = PicturePages(try pictures(2, openedAt: 1), close: { closed += 1 }, onTurn: { _ in })
-        try #require(pages.current).picture.handleSingleTapAction()
-        #expect(closed == 1)
+    @Test func tappingThePictureTogglesControlsWithoutChangingPage() throws {
+        var visible = true
+        let pages = PicturePages(try pictures(2, openedAt: 1), onTap: { visible.toggle() }, onTurn: { _ in })
+        let page = try #require(pages.current)
+        page.picture.handleSingleTapAction()
+        #expect(!visible)
+        page.picture.handleSingleTapAction()
+        #expect(visible && pages.current === page)
     }
     #else
-    /// The window's size holds every picture, so the buttons stay put.
-    @Test func theWindowHoldsEachPicture() throws {
-        let one = ImageViewer.idealSize(try pictures(1).all)
-        #expect(one == CGSize(width: 1066.6666666666667, height: 800) || abs(one.width / one.height - 4.0 / 3) < 0.001)
-        let two = ImageViewer.idealSize(try pictures(2).all)
-        #expect(two.width == one.width && two.height == 800)
+    @Test func sheetFollowsTheWindowEvenForSmallPictures() throws {
         let small = try #require(Item.Media(kind: .image, url: "seed:image/small", width: 100, height: 80))
-        #expect(ImageViewer.idealSize([small]) == CGSize(width: 480, height: 360))
+        let post = try #require(PostPictures(in: [small], openedAt: 0))
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 500, height: 380),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let sheet = PictureSheet(post, in: window)
+        #expect(sheet.view.frame.size == CGSize(width: 480, height: 360))
+        window.setContentSize(CGSize(width: 1600, height: 1000))
+        #expect(sheet.preferredContentSize == CGSize(width: 1472, height: 920))
+        window.setContentSize(CGSize(width: 450, height: 340))
+        #expect(sheet.preferredContentSize == CGSize(width: 450, height: 340))
+    }
+
+    @Test func arrowKeysAndEscapeWorkAfterTheButtonsFade() async throws {
+        let shown = try pictures(2)
+        var closed = 0
+        let viewer = Viewer(shown, size: CGSize(width: 480, height: 360)) { closed += 1 }
+        defer { viewer.close() }
+        let colours = try shown.all.map { try #require(MediaImages.shared.image(for: ImageViewer.request(for: $0))).centre }
+        #expect(try await viewer.shows(colours[0]))
+        #expect(viewer.doneIsPainted)
+        try await Task.sleep(for: .milliseconds(2500))
+        #expect(!viewer.doneIsPainted)
+        viewer.press(.next)
+        #expect(try await viewer.shows(colours[1]))
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(!viewer.doneIsPainted)
+        viewer.press(.previous)
+        #expect(try await viewer.shows(colours[0]))
+        #expect(!viewer.doneIsPainted)
+        viewer.press(.escape)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(closed == 1)
+    }
+
+    @Test func tabRevealsControlsAndSpaceActivatesTheFocusedButton() async throws {
+        let shown = try pictures(2)
+        var closed = 0
+        let viewer = Viewer(shown, size: CGSize(width: 480, height: 360)) { closed += 1 }
+        defer { viewer.close() }
+        let colours = try shown.all.map { try #require(MediaImages.shared.image(for: ImageViewer.request(for: $0))).centre }
+        #expect(try await viewer.shows(colours[0]))
+        try await Task.sleep(for: .milliseconds(2500))
+        #expect(!viewer.doneIsPainted)
+        viewer.press(.tab)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(viewer.doneIsPainted)
+        viewer.press(.space)
+        #expect(try await viewer.shows(colours[1]))
+        #expect(closed == 0)
+        // Next is gone. Previous has focus, followed by Done.
+        viewer.press(.tab)
+        try await Task.sleep(for: .milliseconds(200))
+        viewer.press(.space)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(closed == 1)
     }
 
     @Test func theButtonsAndArrowKeysMoveThroughThePictures() async throws {
@@ -135,9 +201,10 @@ import AppKit
         }
 
         private let window: NSWindow
-        private let size = CGSize(width: 1000, height: 700)
+        private let size: CGSize
 
-        init(_ pictures: PostPictures, close: @escaping () -> Void) {
+        init(_ pictures: PostPictures, size: CGSize = CGSize(width: 1000, height: 700), close: @escaping () -> Void) {
+            self.size = size
             window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
             window.colorSpace = .sRGB
@@ -152,9 +219,8 @@ import AppKit
         /// not one handed to the view. A tap needs a moment between its press
         /// and its release.
         func click(_ spot: Spot) async throws {
-            let x = switch spot { case .previous: 34.0; case .next: size.width - 34; case .picture: size.width / 2 }
-            // The button works down its whole side, not only on its arrow.
-            let point = NSPoint(x: x, y: spot == .picture ? 350 : 300)
+            let offset: CGFloat = switch spot { case .previous: -60; case .next: 60; case .picture: 0 }
+            let point = NSPoint(x: size.width / 2 + offset, y: spot == .picture ? size.height / 2 : size.height - 26)
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 if let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                                   windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
@@ -164,10 +230,28 @@ import AppKit
             }
         }
 
-        func press(_ spot: Spot) {
-            let (key, code) = spot == .next ? (NSRightArrowFunctionKey, UInt16(124)) : (NSLeftArrowFunctionKey, UInt16(123))
+        // Sample the white right margin of Done, outside the square seed image.
+        var doneIsPainted: Bool {
+            guard let view = window.contentView, let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return false }
+            view.cacheDisplay(in: view.bounds, to: rep)
+            let x = Int((size.width - 22) * CGFloat(rep.pixelsWide) / size.width)
+            let y = Int(26 * CGFloat(rep.pixelsHigh) / size.height)
+            return (rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB)?.redComponent ?? 0) > 0.9
+        }
+
+        enum Key { case previous, next, escape, tab, space }
+
+        func press(_ keyPressed: Key) {
+            let (key, code): (Int, UInt16) = switch keyPressed {
+            case .previous: (NSLeftArrowFunctionKey, 123)
+            case .next: (NSRightArrowFunctionKey, 124)
+            case .escape: (27, 53)
+            case .tab: (9, 48)
+            case .space: (32, 49)
+            }
             let characters = String(UnicodeScalar(key)!)
-            if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.numericPad, .function],
+            let flags: NSEvent.ModifierFlags = keyPressed == .previous || keyPressed == .next ? [.numericPad, .function] : []
+            if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
                                             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
                                             characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code) {
                 // As the app does: shortcuts first.
