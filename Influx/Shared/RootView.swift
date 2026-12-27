@@ -7,6 +7,7 @@ struct RootView: View {
     let app: AppModel
     /// Opens the library again, after it failed to open.
     var retry: () -> Void = {}
+    @State private var menus = FlatMenus()
     @State private var showsSettings = false
     @State private var feedActions = FeedActions()
     /// A view's editor, a new view, or adding an account or a feed, from
@@ -50,7 +51,7 @@ struct RootView: View {
         if let error = app.storeError {
             StoreErrorView(error: error, retry: retry)
         } else {
-            withLifecycle(shell)
+            withLifecycle(shell.flatMenuHost(menus))
             .modifier(FeedDialogs(feeds: app.feeds, actions: feedActions))
             .onChange(of: SignInWatch(accounts: app.accounts.accounts, states: app.feeds.states), initial: true) { _, watch in
                 SignInNotices.update(accounts: watch.accounts, states: watch.states)
@@ -323,6 +324,7 @@ struct RootView: View {
                 // The link is what the reader asked for now: Settings or a
                 // view's editor would hide the item or notice it leads to.
                 if ItemLink(url, scheme: ItemLinkRoute.scheme) != nil {
+                    menus.close()
                     showsSettings = false
                     library = nil
                 }
@@ -341,6 +343,7 @@ struct RootView: View {
                 case .sources: SourceList(views: app.views, feeds: app.feeds)
                 case .newView: NewViewSheet(views: app.views, feeds: app.feeds)
                 case let .editView(viewID): ViewEditorSheet(views: app.views, feeds: app.feeds, viewID: viewID)
+                case .chooseAccount: AccountChooser(accounts: app.accounts)
                 case .addFeed: AddFeedSheet(feeds: app.feeds)
                 case .addAccount(.mastodon): AddMastodonSheet(accounts: app.accounts)
                 case .addAccount(.bluesky): AddBlueskySheet(accounts: app.accounts)
@@ -465,7 +468,7 @@ struct RootView: View {
         #if os(iOS)
         // Under Find's bar and its matches or veil, or the folded pane slid
         // out over it, the timeline can't be reached by VoiceOver either.
-        let covered = find.isPresented || (arrangement == .folded && desk.open != nil)
+        let covered = menus.active != nil || find.isPresented || (arrangement == .folded && desk.open != nil)
         return TimelineScreen(app: app, viewID: app.views.selectedID, jumps: jumps, items: items,
                               isCovered: covered, syncHoldsScrolling: app.syncingGate?.coversTimeline == true,
                               desk: desk, showsSpine: spine, openRowKey: openRow,

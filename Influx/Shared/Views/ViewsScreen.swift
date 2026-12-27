@@ -384,6 +384,7 @@ enum LibrarySheet: Identifiable, Hashable {
     case newView
     case editView(String)
     case addFeed
+    case chooseAccount
     case addAccount(Accounts.Account.Service)
 
     var id: Self { self }
@@ -410,46 +411,14 @@ struct ViewMenu: View {
     /// The reader's sources, for a service's or one feed's timeline.
     let sources: [Source]
     let desk: Desk
-    let settings: () -> Void
-    let open: (LibrarySheet) -> Void
+    let settings: @MainActor () -> Void
+    let open: @MainActor (LibrarySheet) -> Void
 
     var body: some View {
-        Menu {
-            Button("Settings", systemImage: "gearshape", action: settings)
-                .accessibilityIdentifier("settings-button")
-            Section {
-                Button("New View", systemImage: "rectangle.stack") { open(.newView) }
-                    .accessibilityIdentifier("new-view")
-                if views.selectedID == SavedView.allID || views.saved.contains(where: { $0.id == views.selectedID }) {
-                    Button("Edit \(views.selectedName)…", systemImage: "pencil") { open(.editView(views.selectedID)) }
-                        .accessibilityIdentifier("edit-view")
-                }
-                Button("Add RSS Feed", systemImage: "dot.radiowaves.up.forward") { open(.addFeed) }
-                    .accessibilityIdentifier("add-rss-feed")
-                AddAccountMenu(open: open)
-            }
-            Picker("View", selection: Binding(get: { views.selectedID }, set: { views.select($0) })) {
-                Label("All", systemImage: "square.stack").badge(desk.tally.views[SavedView.allID] ?? 0).tag(SavedView.allID)
-                Label("Bookmarks", systemImage: "bookmark").tag(SavedView.bookmarksID)
-                    .accessibilityIdentifier("view-bookmarks")
-                ForEach(views.saved) { view in
-                    Label(view.name, systemImage: "rectangle.stack").badge(desk.tally.views[view.id] ?? 0).tag(view.id)
-                }
-            }
-            .pickerStyle(.inline)
-            if !sources.isEmpty {
-                Section("Sources") {
-                    ForEach(SourceService.allCases, id: \.self) { service in
-                        if sources.contains(where: { SourceService($0.kind) == service }) {
-                            Button(views.name(of: SavedView.serviceViewID(service))) { views.select(SavedView.serviceViewID(service)) }
-                                .accessibilityIdentifier("menu-service-\(service.rawValue)")
-                        }
-                    }
-                    Button("All sources…", systemImage: "magnifyingglass") { open(.sources) }
-                        .accessibilityIdentifier("all-sources")
-                }
-            }
-        } label: {
+        FlatMenuButton(items: {
+            Self.items(selected: views.selectedID, name: views.selectedName, saved: views.saved,
+                       sources: sources, tally: desk.tally, settings: settings, open: open, select: { views.select($0) })
+        }) {
             HStack(spacing: 4) {
                 Text(views.selectedName)
                     .font(.system(size: 19, weight: .semibold))
@@ -465,6 +434,93 @@ struct ViewMenu: View {
         .accessibilityIdentifier("views-menu")
         .accessibilityLabel("View")
         .accessibilityValue(views.selectedName)
+    }
+
+    static func items(selected: String, name: String, saved: [SavedView], sources: [Source], tally: DeskTally,
+                      settings: @escaping @MainActor () -> Void, open: @escaping @MainActor (LibrarySheet) -> Void,
+                      select: @escaping @MainActor (String) -> Void) -> [FlatMenuItem] {
+        var rows = [
+            FlatMenuItem(id: "settings-button", title: "Settings", symbol: "gearshape", action: settings),
+            FlatMenuItem(id: "new-view", title: "New View", symbol: "rectangle.stack", startsSection: true) { open(.newView) }
+        ]
+        if selected == SavedView.allID || saved.contains(where: { $0.id == selected }) {
+            rows.append(.init(id: "edit-view", title: "Edit \(name)…", symbol: "pencil") { open(.editView(selected)) })
+        }
+        rows.append(.init(id: "add-rss-feed", title: "Add RSS Feed", symbol: "dot.radiowaves.up.forward") { open(.addFeed) })
+        rows.append(.init(id: "add-account", title: "Add Account", symbol: "person.crop.circle.badge.plus") { open(.chooseAccount) })
+
+        func view(_ id: String, _ title: String, _ symbol: String) -> FlatMenuItem {
+            .init(id: "view-\(id)", title: title, symbol: symbol, selected: selected == id,
+                  unread: id == SavedView.bookmarksID ? nil : tally.views[id].flatMap { $0 > 0 ? $0 : nil },
+                  startsSection: id == SavedView.allID) { select(id) }
+        }
+        rows.append(view(SavedView.allID, "All", "square.stack"))
+        rows.append(view(SavedView.bookmarksID, "Bookmarks", "bookmark"))
+        for savedView in saved { rows.append(view(savedView.id, savedView.name, "rectangle.stack")) }
+
+        let groups = Dictionary(grouping: sources) { SourceService($0.kind) }
+        var first = true
+        for service in SourceService.allCases {
+            guard let group = groups[service], let source = group.first else { continue }
+            let id = SavedView.serviceViewID(service)
+            let title = service == .rss && group.count == 1 ? source.choices.title ?? service.name : service.name
+            // Service dots are independent of any one feed's custom color.
+            let color: Int = switch service {
+            case .rss: 6
+            case .sammy: 5
+            case .bluesky, .mastodon: tally.serviceColors[service] ?? source.displayColor
+            }
+            rows.append(.init(id: "menu-service-\(service.rawValue)", title: title,
+                              dot: color,
+                              selected: selected == id, startsSection: first) { select(id) })
+            first = false
+        }
+        if !sources.isEmpty {
+            rows.append(.init(id: "all-sources", title: "All sources…", symbol: "magnifyingglass") { open(.sources) })
+        }
+        return rows
+    }
+}
+
+/// Choose the provider once, then replace the chooser in the same sheet.
+/// The provider's own Cancel or completion dismisses that sheet.
+struct AccountChooser: View {
+    let accounts: Accounts
+    @Environment(\.dismiss) private var dismiss
+    @State private var service: Accounts.Account.Service?
+
+    var body: some View {
+        switch service {
+        case .bluesky: AddBlueskySheet(accounts: accounts)
+        case .mastodon: AddMastodonSheet(accounts: accounts)
+        case .sammy: AddSammySheet(accounts: accounts)
+        case nil:
+            FlatSheet(title: "Add Account", confirmTitle: "Cancel", confirmID: "account-cancel", confirm: { dismiss() }) {
+                Section {
+                    choice(.bluesky, "Bluesky")
+                    choice(.mastodon, "Mastodon")
+                    choice(.sammy, "Sammy")
+                }
+                .flatSection()
+            }
+            #if os(macOS)
+            .frame(width: 420, height: 340)
+            #endif
+        }
+    }
+
+    private func choice(_ choice: Accounts.Account.Service, _ title: String) -> some View {
+        Button { service = choice } label: {
+            HStack(spacing: 12) {
+                SourceDot(color: choice.dotColor)
+                Text(title)
+            }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("add-\(title.lowercased())")
+        .flatRow()
     }
 }
 

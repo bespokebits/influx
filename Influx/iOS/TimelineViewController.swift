@@ -374,7 +374,7 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
     }
 
     func showUnread(_ count: Int) {
-        unreadPill.configuration?.title = "\(count) unread"
+        unreadPill.configuration?.title = "\(count) below"
         unreadPill.isHidden = count == 0
     }
 

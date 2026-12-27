@@ -129,6 +129,7 @@ import AppKit
             #expect(desk.tally.views[SavedView.allID] == 60)
             let viewPill = try pill(in: all)
             #expect(!viewPill.isHidden)
+            #expect(viewPill.title.hasSuffix(" below"))
             try record(host.picture(), "mac-view-\(look)")
 
             let source = SavedView.serviceViewID(.bluesky)

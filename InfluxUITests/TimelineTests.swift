@@ -12,7 +12,7 @@ final class TimelineTests: XCTestCase {
         return app
     }
 
-    /// The pill counts the unread rows below the screen, newer rows
+    /// The pill counts the rows below the screen, newer rows
     /// arriving while the reader is up the timeline among them, and takes
     /// the reader down to them. Opening at the newest rows doesn't mark
     /// them read, so the last of those may count too.
@@ -29,7 +29,7 @@ final class TimelineTests: XCTestCase {
         let before = pill.exists ? Self.unreadCount(in: pill.label) : 0
 
         app.buttons["add-newer"].tap()
-        expectation(for: NSPredicate(format: "label == %@", "\(before + 20) unread"), evaluatedWith: pill)
+        expectation(for: NSPredicate(format: "label == %@", "\(before + 20) below"), evaluatedWith: pill)
         waitForExpectations(timeout: 5)
 
         pill.tap()
@@ -109,7 +109,7 @@ final class TimelineTests: XCTestCase {
         XCTAssertNotEqual(timeline.staticTexts.element(boundBy: 0).label, before)
     }
 
-    /// The count in the unread pill's "N unread".
+    /// The count in the pill’s "N below".
     private static func unreadCount(in label: String) -> Int {
         Int(label.split(separator: " ").first ?? "") ?? 0
     }

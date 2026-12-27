@@ -422,7 +422,7 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     var diagnosticsText: String? { hud?.stringValue }
 
     func showUnread(_ count: Int) {
-        unreadPill.title = "\(count) unread"
+        unreadPill.title = "\(count) below"
         unreadPill.isHidden = count == 0
     }
 
