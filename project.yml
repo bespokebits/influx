@@ -597,8 +597,19 @@ targets:
         BUNDLE_LOADER: "$(TEST_HOST)"
         PRODUCT_BUNDLE_IDENTIFIER: dev.bespokebits.influx.tests
 
-  # UI tests launch the app, so they run in their own scheme
-  # (InfluxUITests-iOS), not in the unit-test schemes verify.sh runs.
+  # UI tests launch the app, so they run in their own schemes.
+  InfluxUITests-macOS:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - path: InfluxUITests/MacFindTests.swift
+    dependencies:
+      - target: Influx-macOS
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: dev.bespokebits.influx.uitests
+
   InfluxUITests-iOS:
     type: bundle.ui-testing
     platform: iOS
@@ -670,6 +681,16 @@ schemes:
       config: Preview
     archive:
       config: Preview
+
+  InfluxUITests-macOS:
+    build:
+      targets:
+        Influx-macOS: all
+        InfluxUITests-macOS: [test]
+    test:
+      config: Test
+      targets:
+        - InfluxUITests-macOS
 
   InfluxUITests-iOS:
     build:

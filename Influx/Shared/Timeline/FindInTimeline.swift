@@ -4,20 +4,31 @@
 // timeline back at that row, with a way back to where the reader was.
 import SwiftUI
 import InfluxKit
+#if os(macOS)
+import AppKit
+#endif
 
 /// A window's Find in Timeline. The shell keeps one per window, beside
 /// `TimelineJumps`, which leads it to the timeline showing.
 @MainActor
 @Observable
 final class TimelineFind {
-    /// Whether the search field shows.
+    /// Whether Find is open. The Mac toolbar field is always visible.
     var isPresented = false {
         didSet { if !isPresented, oldValue { query = "" } }
     }
     /// What the reader typed. Each change searches again, cancelling the
     /// search before.
     var query = "" {
-        didSet { if query != oldValue { search() } }
+        didSet {
+            guard query != oldValue else { return }
+            #if os(macOS)
+            selectedIndex = nil
+            // The toolbar field is always editable, even without a menu request.
+            if !query.isEmpty && !isPresented { isPresented = true }
+            #endif
+            search()
+        }
     }
     /// The matching rows, in timeline order.
     private(set) var results: [TimelineRow] = []
@@ -26,8 +37,13 @@ final class TimelineFind {
     /// Whether `results` answers the current query, so "no matches" isn't
     /// shown while a search is still running.
     private(set) var isCurrent = true
+    #if os(macOS)
+    /// The toolbar lives outside the content view's SwiftUI focus scope.
+    @ObservationIgnored fileprivate(set) weak var field: NSTextField?
+    #else
     /// Goes up each time the field should take the keyboard.
     private(set) var focusRequest = 0
+    #endif
 
     @ObservationIgnored private let jumps: TimelineJumps
     /// The rows last made ready, and which timeline, and which version of
@@ -43,21 +59,51 @@ final class TimelineFind {
     /// Whether the results list stands in for the timeline.
     var showsResults: Bool { isPresented && !TimelineSearch(query).isEmpty }
 
+    #if os(macOS)
+    private(set) var selectedIndex: Int?
+    var selectedResult: TimelineRow? { selectedIndex.map { results[$0] } }
+    var canMoveMatch: Bool { showsResults && isCurrent && !results.isEmpty }
+
+    func moveMatch(backward: Bool) {
+        guard canMoveMatch else { return }
+        let start = selectedIndex ?? (backward ? 0 : -1)
+        selectedIndex = (start + (backward ? results.count - 1 : 1)) % results.count
+    }
+
+    func submit() {
+        if canMoveMatch, let row = selectedResult ?? results.last { choose(row) }
+    }
+    #endif
+
+    var matchCount: String {
+        #if os(macOS)
+        if let selectedIndex, results.count > 1 { return "\(selectedIndex + 1) of \(results.count) matches" }
+        #endif
+        return results.count == 1 ? "1 match" : "\(results.count) matches"
+    }
+
     /// ⌘F, or the search button: shows the field and gives it the keyboard.
     func begin() {
         isPresented = true
+        #if os(macOS)
+        if let field { field.window?.makeFirstResponder(field) }
+        #else
         focusRequest += 1
+        #endif
     }
 
     /// Esc or Cancel: back to the timeline where it was.
     func cancel() {
         isPresented = false
+        #if os(macOS)
+        if field?.currentEditor() != nil { field?.window?.makeFirstResponder(nil) }
+        #endif
     }
 
     /// A result chosen: the timeline comes back at that row.
     func choose(_ row: TimelineRow) {
         let key = row.mergeKey
-        isPresented = false
+        cancel()
         // After the list has gone, so the timeline is on screen to move.
         Task { [jumps] in
             jumps.timeline?.jump(toResult: key)
@@ -66,6 +112,9 @@ final class TimelineFind {
 
     private func search() {
         searching?.cancel()
+        #if os(macOS)
+        if jumps.timeline.map(ObjectIdentifier.init) != prepared?.timeline { selectedIndex = nil }
+        #endif
         let search = TimelineSearch(query)
         guard !search.isEmpty, let timeline = jumps.timeline else {
             searching = nil
@@ -92,11 +141,18 @@ final class TimelineFind {
     }
 
     private func finish(_ found: [TimelineRow], words: [String], rows: SearchableRows, timeline: ObjectIdentifier, version: Int) {
-        prepared = (timeline, version, rows)
         // Superseded: a newer query, or newer rows, has its own search.
         guard TimelineSearch(query).words == words,
               let current = jumps.timeline, ObjectIdentifier(current) == timeline, current.searchRows.version == version
         else { return }
+        prepared = (timeline, version, rows)
+        #if os(macOS)
+        // A refresh or resize can move a match. Return should still open
+        // the highlighted post, even if a different copy now represents it.
+        if let selected = selectedResult {
+            selectedIndex = found.firstIndex { $0.mergeKey == selected.mergeKey }
+        }
+        #endif
         results = found
         self.words = words
         isCurrent = true
@@ -124,6 +180,11 @@ struct FindResults: View {
                                 FindResultRow(row: row, words: find.words)
                             }
                             .buttonStyle(.plain)
+                            #if os(macOS)
+                            .background(find.selectedResult?.id == row.id ? Color.paint(Broadsheet.selected) : Color.clear)
+                            .accessibilityAddTraits(find.selectedResult?.id == row.id ? .isSelected : [])
+                            .id(row.id)
+                            #endif
                             .accessibilityIdentifier("find-result")
                             Rectangle()
                                 .fill(Color(Broadsheet.rule))
@@ -139,7 +200,7 @@ struct FindResults: View {
                 // Under the newest match, where the list opens, so it's
                 // always in view.
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    Text(find.results.count == 1 ? "1 match" : "\(find.results.count) matches")
+                    Text(find.matchCount)
                         .font(.system(.footnote, design: .serif))
                         .foregroundStyle(Color(Broadsheet.ink2))
                         .frame(maxWidth: .infinity)
@@ -282,21 +343,16 @@ struct ReturnFromResultButton: View {
 /// Find's field in the window's toolbar: a hairline capsule on the bar.
 /// A click in it opens Find as ⌘F does; Esc closes it.
 struct FindField: View {
-    @Bindable var find: TimelineFind
-    @FocusState private var focused: Bool
+    let find: TimelineFind
 
     var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass")
+            Button("Find in Timeline", systemImage: "magnifyingglass") { find.begin() }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
                 .foregroundStyle(Color.paint(Broadsheet.ink2))
-                .accessibilityHidden(true)
-            TextField("Find in Timeline", text: $find.query,
-                      prompt: Text("Find in Timeline").foregroundStyle(Color.paint(Broadsheet.ink2)))
-                .textFieldStyle(.plain)
-                .focused($focused)
-                .autocorrectionDisabled()
-                .accessibilityIdentifier("find-field")
-                .onExitCommand { find.cancel() }
+                .accessibilityIdentifier("find-button")
+            FindEditor(find: find)
             if !find.query.isEmpty {
                 Button("Clear", systemImage: "xmark") { find.query = "" }
                     .labelStyle(.iconOnly)
@@ -310,15 +366,76 @@ struct FindField: View {
         .foregroundStyle(Color.paint(Broadsheet.ink))
         .padding(.horizontal, 10)
         .frame(height: 28)
-        .overlay(Capsule(style: .circular).strokeBorder(Color.paint(Broadsheet.rule)))
-        .contentShape(Capsule(style: .circular))
-        .onTapGesture { focused = true }
-        .onChange(of: find.focusRequest) { focused = true }
-        .onChange(of: focused) { _, isFocused in
-            if isFocused { find.isPresented = true } else if find.query.isEmpty { find.isPresented = false }
+        .overlay(Capsule(style: .circular).strokeBorder(Color.paint(Broadsheet.rule)).allowsHitTesting(false))
+        .background {
+            Color.clear.contentShape(Capsule(style: .circular)).onTapGesture { find.begin() }
         }
-        .onChange(of: find.isPresented) { _, isPresented in
-            if !isPresented { focused = false }
+    }
+}
+
+/// Address the actual toolbar control in this window. SwiftUI's FocusState
+/// could change without the toolbar ever receiving a field editor.
+struct FindEditor: NSViewRepresentable {
+    let find: TimelineFind
+
+    func makeNSView(context: Context) -> Field {
+        let field = Field(frame: .zero)
+        field.find = find
+        field.delegate = field
+        field.isBordered = false
+        field.drawsBackground = false
+        field.focusRingType = .none
+        field.isEditable = true
+        field.cell?.usesSingleLineMode = true
+        field.cell?.isScrollable = true
+        field.font = .systemFont(ofSize: 13)
+        field.textColor = Broadsheet.ink
+        field.placeholderAttributedString = NSAttributedString(string: "Find in Timeline", attributes: [.foregroundColor: Broadsheet.ink2])
+        field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        field.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        field.setAccessibilityIdentifier("find-field")
+        field.setAccessibilityLabel("Find in Timeline")
+        return field
+    }
+
+    func updateNSView(_ field: Field, context: Context) {
+        if (field.currentEditor()?.string ?? field.stringValue) != find.query {
+            field.stringValue = find.query
+        }
+    }
+
+    final class Field: NSTextField, NSTextFieldDelegate {
+        weak var find: TimelineFind?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window, let find else { return }
+            find.field = self
+            if find.isPresented { window.makeFirstResponder(self) }
+        }
+
+        override func becomeFirstResponder() -> Bool {
+            guard super.becomeFirstResponder() else { return false }
+            (currentEditor() as? NSTextView)?.isAutomaticSpellingCorrectionEnabled = false
+            if let find, !find.isPresented { find.isPresented = true }
+            return true
+        }
+
+        func controlTextDidChange(_ notification: Notification) {
+            find?.query = currentEditor()?.string ?? stringValue
+        }
+
+        func controlTextDidEndEditing(_ notification: Notification) {
+            if let find, find.isPresented, find.query.isEmpty { find.isPresented = false }
+        }
+
+        func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+            switch selector {
+            case #selector(NSResponder.cancelOperation(_:)): find?.cancel()
+            case #selector(NSResponder.insertNewline(_:)): find?.submit()
+            default: return false
+            }
+            return true
         }
     }
 }

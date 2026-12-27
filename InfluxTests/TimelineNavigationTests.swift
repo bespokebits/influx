@@ -941,6 +941,123 @@ func aPassiveMoveBeforeTheSaveKeepsTheLastReaderPosition(find: Bool) async throw
     #expect(surface.flashed.count == 1)
 }
 
+#if os(macOS)
+/// The toolbar field is editable even before its focus change reaches Find.
+@MainActor
+@Test func typingBeforeToolbarFocusShowsMatchesAndEscapeClearsThem() async throws {
+    let (timeline, _, _) = try await openTimeline()
+    defer { timeline.stop() }
+    let jumps = TimelineJumps()
+    jumps.attach(timeline)
+    let find = TimelineFind(jumps: jumps)
+    find.query = "hairlines"
+    try await waitFor { find.isCurrent }
+    #expect(!find.results.isEmpty)
+    #expect(find.showsResults)
+    find.cancel()
+    #expect(find.query.isEmpty)
+    #expect(find.results.isEmpty)
+    #expect(!find.showsResults)
+}
+
+@MainActor
+@Test func keyboardMatchesWrapAndNeverUseAnEarlierQuery() async throws {
+    let (timeline, _, _) = try await openTimeline()
+    defer { timeline.stop() }
+    let jumps = TimelineJumps()
+    jumps.attach(timeline)
+    let find = TimelineFind(jumps: jumps)
+    find.begin()
+    find.query = "hairlines"
+    try await waitFor { find.isCurrent }
+    try #require(!find.results.isEmpty)
+    find.moveMatch(backward: true)
+    #expect(find.selectedResult == find.results.last)
+    find.moveMatch(backward: false)
+    #expect(find.selectedResult == find.results.first)
+    find.query = "zyzzyva"
+    find.moveMatch(backward: false)
+    #expect(find.selectedResult == nil)
+    try await waitFor { find.isCurrent }
+    #expect(find.results.isEmpty)
+    find.moveMatch(backward: true)
+    #expect(find.selectedResult == nil)
+}
+
+@MainActor
+@Test(arguments: [false, true])
+func returnOpensTheHighlightedMatchAfterRefreshOrResize(resize: Bool) async throws {
+    let (timeline, surface, store) = try await openTimeline()
+    defer { timeline.stop() }
+    let jumps = TimelineJumps()
+    jumps.attach(timeline)
+    let find = TimelineFind(jumps: jumps)
+    find.query = "Mastodon"
+    try await waitFor { find.isCurrent }
+    try #require(find.results.count > 1)
+    find.moveMatch(backward: false)
+    let key = try #require(find.selectedResult).mergeKey
+    let count = find.matchCount
+    let before = jumps.rowsChanged
+    if resize {
+        timeline.use(RowEnvironment(width: 375, scale: 2, dark: false, typography: Typography()))
+    } else {
+        let date = try #require(timeline.model.rows.last).sortDate.addingTimeInterval(60)
+        let source = try #require(SeedFeed.sources.first { $0.kind == .blueskyFollowing })
+        try await store.insert([Item(sourceID: source.id, remoteID: "extra", kind: .post, mergeKey: "extra",
+                                     authorName: "Example", authorHandle: "@example", body: "Unrelated",
+                                     publishedAt: date, fetchedAt: date)])
+    }
+    try await waitFor { jumps.rowsChanged > before }
+    find.rowsChanged()
+    try await waitFor { find.isCurrent }
+    #expect(find.matchCount == count)
+    #expect(find.selectedResult?.mergeKey == key)
+    find.submit()
+    try await waitFor { !surface.flashed.isEmpty }
+    let index = try #require(timeline.model.index(of: key))
+    #expect(surface.flashed.last == timeline.model.frame(ofRow: index))
+}
+
+@MainActor
+@Test func findSelectionFollowsThePostOnlyInTheSameView() async throws {
+    let (timeline, _, store) = try await openTimeline()
+    timeline.stop() // Replace the rows ourselves, without a store observation.
+    let model = timeline.model
+    let jumps = TimelineJumps()
+    jumps.attach(timeline)
+    let find = TimelineFind(jumps: jumps)
+    find.query = "Mastodon"
+    try await waitFor { find.isCurrent }
+    try #require(find.results.count > 2)
+    find.moveMatch(backward: false)
+    find.moveMatch(backward: false)
+    let second = try #require(find.selectedResult).mergeKey
+    func removeFirstMatch() async throws {
+        let first = try #require(find.results.first)
+        let through = try #require(model.index(of: first.mergeKey)) + 1
+        model.replace(Array(model.rows.dropFirst(through)), geometries: Array(model.geometries.dropFirst(through)))
+        find.rowsChanged()
+        try await waitFor { find.isCurrent }
+    }
+    try await removeFirstMatch()
+    #expect(find.selectedIndex == 0)
+    #expect(find.selectedResult?.mergeKey == second)
+    try await removeFirstMatch()
+    #expect(find.selectedResult == nil)
+
+    find.moveMatch(backward: false)
+    try #require(find.selectedResult != nil)
+    let other = TimelineController(store: store, viewID: SavedView.bookmarksID)
+    other.model.replace(model.rows, geometries: model.geometries)
+    jumps.attach(other)
+    find.rowsChanged()
+    try await waitFor { find.isCurrent }
+    #expect(jumps.timeline === other)
+    #expect(find.selectedResult == nil)
+}
+#endif
+
 /// Typing searches the rows on screen off the main thread; choosing a
 /// result closes Find and takes the timeline there.
 @MainActor

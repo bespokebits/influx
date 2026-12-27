@@ -8,15 +8,42 @@ import Testing
 /// searches, and Esc closes it.
 @MainActor
 @Suite(.serialized) struct FindFieldTests {
-    private func open(_ find: TimelineFind) async throws -> NSWindow {
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 80), styleMask: [.titled], backing: .buffered, defer: false)
+    // A unit-test window has no SwiftUI WindowGroup to install the Desk's
+    // toolbar. Give the real FindField a visible AppKit item in this window.
+    // MacFindTests exercises the actual Desk and its menu in the running app.
+    private final class FieldWindow: NSWindow, NSToolbarDelegate {
+        let item = NSToolbarItem(itemIdentifier: .init("find"))
+
+        func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+            [item.itemIdentifier]
+        }
+
+        func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+            [item.itemIdentifier]
+        }
+
+        func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier identifier: NSToolbarItem.Identifier,
+                     willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+            identifier == item.itemIdentifier ? item : nil
+        }
+    }
+
+    private func open(_ find: TimelineFind, inToolbar: Bool) -> FieldWindow {
+        let window = FieldWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 600),
+                                 styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
-        window.contentViewController = NSHostingController(rootView: FindField(find: find).frame(width: 260).padding(20))
+        let field = FindField(find: find).frame(width: 260)
+        if inToolbar {
+            let toolbar = NSToolbar(identifier: .init("FindFieldTests"))
+            toolbar.displayMode = .iconOnly
+            window.item.view = NSHostingView(rootView: field)
+            toolbar.delegate = window
+            window.toolbar = toolbar
+            toolbar.isVisible = true
+        } else {
+            window.contentViewController = NSHostingController(rootView: field.padding(20))
+        }
         window.makeKeyAndOrderFront(nil)
-        try await Task.sleep(for: .milliseconds(300))
-        window.makeFirstResponder(nil)
-        find.cancel()
-        try await Task.sleep(for: .milliseconds(200))
         return window
     }
 
@@ -28,13 +55,19 @@ import Testing
         return condition()
     }
 
-    @Test func findTakesTheKeyboardAndEscGivesItBack() async throws {
+    @Test(arguments: [false, true])
+    func findTakesTheKeyboardAndEscGivesItBack(inToolbar: Bool) async throws {
         let find = TimelineFind(jumps: TimelineJumps())
-        let window = try await open(find)
+        let window = open(find, inToolbar: inToolbar)
         defer { window.close() }
+        try #require(try await wait { find.field?.window === window })
+        window.makeFirstResponder(nil)
+        find.cancel()
+        try #require(window.firstResponder as? NSTextView == nil)
         find.begin()
         #expect(try await wait { window.firstResponder is NSTextView })
         let editor = try #require(window.firstResponder as? NSTextView)
+        #expect(find.field?.currentEditor() === editor)
         editor.insertText("layout", replacementRange: editor.selectedRange())
         #expect(try await wait { find.query == "layout" && find.showsResults })
         editor.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
@@ -45,40 +78,25 @@ import Testing
     /// Without ⌘F first: the field taking the keyboard is what opens Find.
     @Test func typingInTheFieldOpensFind() async throws {
         let find = TimelineFind(jumps: TimelineJumps())
-        let window = try await open(find)
+        let window = open(find, inToolbar: false)
         defer { window.close() }
-        var views = [try #require(window.contentView)]
-        var field: NSTextField?
-        while let view = views.popLast() {
-            if let found = view as? NSTextField, found.isEditable { field = found }
-            views.append(contentsOf: view.subviews)
-        }
-        #expect(window.makeFirstResponder(try #require(field)))
+        try #require(try await wait { find.field?.window === window })
+        window.makeFirstResponder(nil)
+        find.cancel()
+        let field = try #require(find.field)
+        #expect(window.makeFirstResponder(field))
         #expect(try await wait { find.isPresented })
     }
 
     /// A window that opens gives the keyboard to the timeline, not to Find.
     @Test func aNewWindowDoesNotOpenFind() async throws {
-        let app = AppModel.sample(count: 40, ahead: 10)
-        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 600),
-                              styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentViewController = NSHostingController(rootView: RootView(app: app, desk: Desk(app: app)))
-        window.makeKeyAndOrderFront(nil)
+        let find = TimelineFind(jumps: TimelineJumps())
+        let window = open(find, inToolbar: true)
         defer { window.close() }
-        // The field is a toolbar item's, outside the content view.
-        func field() -> NSTextField? {
-            var views = window.toolbar?.items.compactMap(\.view) ?? []
-            while let view = views.popLast() {
-                if let found = view as? NSTextField, found.isEditable { return found }
-                views.append(contentsOf: view.subviews)
-            }
-            return nil
-        }
-        _ = try await wait { field() != nil }
-        try #require(field() != nil)
+        try #require(try await wait { find.field?.window === window })
         // The keyboard would go to it just after it appears.
         for _ in 0..<10 {
+            #expect(!find.isPresented)
             #expect(!(window.firstResponder is NSTextView))
             try await Task.sleep(for: .milliseconds(50))
         }

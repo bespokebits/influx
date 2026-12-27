@@ -23,6 +23,14 @@ struct TimelineCommands: Commands {
             Button("Find in Timeline…") { find?.begin() }
                 .keyboardShortcut("f")
                 .disabled(find == nil)
+            #if os(macOS)
+            Button("Find Next") { find?.moveMatch(backward: false) }
+                .keyboardShortcut("g")
+                .disabled(find?.canMoveMatch != true)
+            Button("Find Previous") { find?.moveMatch(backward: true) }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+                .disabled(find?.canMoveMatch != true)
+            #endif
             Divider()
             Button("Jump to Newest") { jumps?.timeline?.jumpToNewest() }
                 .keyboardShortcut(.downArrow, modifiers: .command)

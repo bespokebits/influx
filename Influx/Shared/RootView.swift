@@ -238,13 +238,18 @@ struct RootView: View {
             // which stays underneath, where it was.
             .overlay {
                 if find.showsResults {
-                    FindResults(find: find)
-                        .overlay(alignment: .top) {
-                            TimelineTopEdgeView()
-                                .frame(height: TimelineTopEdge.height)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
-                        }
+                    ScrollViewReader { reader in
+                        FindResults(find: find)
+                            .onChange(of: find.selectedResult?.id) { _, id in
+                                if let id { reader.scrollTo(id, anchor: .center) }
+                            }
+                    }
+                    .overlay(alignment: .top) {
+                        TimelineTopEdgeView()
+                            .frame(height: TimelineTopEdge.height)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                 }
             }
             #endif
