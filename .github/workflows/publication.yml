@@ -41,9 +41,14 @@ name: publication
 # A push to main is scanned with its own code, by mirror.yml, which calls this
 # file and publishes nothing unless it passes. That scan, like a manual run,
 # reads every picture, where a pull request's reads the ones it changes.
+#
+# A draft isn't scanned: marking it ready starts the scan. A skipped job counts as
+# passed, so on a draft it must not carry the required name. GitHub shows a
+# skipped job's name as it is written here, so `publication` stays missing until
+# the scan has run.
 on:
   pull_request_target:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
   workflow_call:
   workflow_dispatch:
 
@@ -56,7 +61,8 @@ concurrency:
 # GitHub-hosted Ubuntu in both repositories, because the job holds the term list.
 jobs:
   publication:
-    name: publication
+    name: ${{ github.event.pull_request.draft && 'publication (draft)' || 'publication' }}
+    if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     environment: publication

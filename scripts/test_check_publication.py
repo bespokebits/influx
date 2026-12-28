@@ -738,6 +738,14 @@ class WorkflowShapeTests(unittest.TestCase):
         self.assertIn("\n  pull_request_target:\n", self.text)
         self.assertNotRegex(self.text, r"\n  pull_request:")
 
+    def test_a_draft_is_not_scanned_and_never_reports_the_required_name(self) -> None:
+        self.assertIn("    types: [opened, synchronize, reopened, ready_for_review, edited]\n", self.text)
+        job = self.text.split("\njobs:\n", 1)[1]
+        self.assertEqual(re.findall(r"^    (?:name|if): .+$", job, re.M), [
+            "    name: ${{ github.event.pull_request.draft && 'publication (draft)' || 'publication' }}",
+            "    if: ${{ !github.event.pull_request.draft }}",
+        ])
+
     def test_least_permissions(self) -> None:
         self.assertIn("\npermissions: {}\n", self.text)
         self.assertIn("    permissions:\n      contents: read\n    steps:", self.text)
