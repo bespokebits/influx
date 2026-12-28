@@ -767,6 +767,38 @@ private struct ElsewhereClient: HTTPClient {
         #expect(second.newer == SammyFeedConnector.Validators(etag: "W/\"v2\"", accept: SammyNegotiation.either, format: .article).cursor)
     }
 
+    /// The server can refuse the page a catch-up stopped before (a 400 is
+    /// the contract's refusal of a cursor). The feed must go on from its
+    /// top page rather than ask for that one at every refresh.
+    @Test(arguments: [400, 404, 410])
+    func aCatchUpWhosePageIsRefusedDoesNotStopTheFeed(status: Int) async throws {
+        let limit = SammyFeedConnector.maxCatchUpPages
+        let http = FakeHTTPClient { _ in articles(feedPage([9000])) }
+        let connector = makeConnector(try makeAccount(http), http)
+        let store = try InfluxStore.inMemory()
+        try await store.save(sources: [source])
+        let refresher = Refresher(store: store)
+        #expect(try await refresher.refresh(source, with: connector, now: now) == .fetched(newItems: 1))
+
+        // Back after a while: more new stories than one refresh reads.
+        http.respond { request in
+            let number = Int(request.url?.query()?.dropFirst("page=".count) ?? "") ?? 1
+            return articles(feedPage([number + 100], next: page("page=\(number + 1)")))
+        }
+        #expect(try await refresher.refresh(source, with: connector, now: now) == .fetched(newItems: limit))
+
+        // The next page is refused from now on, and a new story is out.
+        http.respond { request in
+            request.url?.query() == nil ? articles(feedPage([1, 101], next: page("page=2"))) : .init(status: status)
+        }
+        for hours in 1...3 {
+            _ = try? await refresher.refresh(source, with: connector, now: now.addingTimeInterval(TimeInterval(hours * 3600)))
+        }
+        #expect(try await store.rows().contains { $0.title == "Story 1" })
+        #expect(try await store.fetchState(sourceID: source.id)?.problem == nil)
+        #expect(http.requests.filter { $0.url?.query() == "page=\(limit + 1)" }.count == 1)
+    }
+
     @Test func aResumeAddressOnAnotherServerIsNotFollowed() async throws {
         let http = FakeHTTPClient { _ in articles(feedPage([1])) }
         let cursor = SammyFeedConnector.Validators(etag: "W/\"v1\"", resume: "https://other.example/api/v1/feeds/x?page=9").cursor

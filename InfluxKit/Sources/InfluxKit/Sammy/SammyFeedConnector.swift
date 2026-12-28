@@ -363,6 +363,20 @@ public struct SammyFeedConnector: Connector {
     /// when the catch-up began, stays in the cursor for the fetch after it.
     private func resuming(_ validators: Validators, at url: URL, _ feed: Feed, from source: Source, request: FetchRequest) async throws -> FetchedPage {
         let (data, response) = try await get(Self.feedRequest(url, accept: feed.accept, etag: nil))
+        // The server no longer serves the page, as for a since link
+        // (`sinceFailure(_:after:)`). Keeping its address would fail every
+        // refresh of the feed for good, so the catch-up ends with what it
+        // read and this fetch goes on without it.
+        if [400, 404, 410].contains(response.statusCode) {
+            var ended = validators
+            ended.resume = nil
+            ended.readsAll = nil
+            ended.readsSince = nil
+            ended.catchUpFrom = nil
+            var request = request
+            request.cursor = ended.cursor
+            return try await newer(request, feed, from: source)
+        }
         try SammyNegotiation.check(response, now: request.now)
         let first = try parse(data, response, feed)
         // Cursors from before formats were kept are article feeds'.
