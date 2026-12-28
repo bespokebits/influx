@@ -44,7 +44,14 @@ public struct RefreshSchedule: Sendable {
     /// When `id` is next due with this interval; nil when it has never been
     /// fetched, so it is due now. A source being fetched has no due date.
     public func dueAt(_ id: String, interval: TimeInterval) -> Date? {
+        dueAt(id, interval: interval, now: nil)
+    }
+
+    private func dueAt(_ id: String, interval: TimeInterval, now: Date?) -> Date? {
         guard let entry = entries[id] else { return nil }
+        // The device clock moved back. Start the cadence over at the
+        // next check, still respecting a service's retry deadline.
+        if let now, entry.fetchedAt > now { return max(now, entry.notBefore ?? now) }
         let wait = RefreshCadence.wait(interval: interval, failures: entry.failures) * entry.jitter
         let due = entry.fetchedAt.addingTimeInterval(wait)
         return max(due, entry.notBefore ?? due)
@@ -55,7 +62,7 @@ public struct RefreshSchedule: Sendable {
     /// along a source that would wake the loop again a moment later.
     public func isDue(_ id: String, interval: TimeInterval, at now: Date, lead: TimeInterval = 0) -> Bool {
         guard !fetching.contains(id) else { return false }
-        guard let due = dueAt(id, interval: interval) else { return true }
+        guard let due = dueAt(id, interval: interval, now: now) else { return true }
         return due <= now.addingTimeInterval(lead)
     }
 
@@ -74,7 +81,7 @@ public struct RefreshSchedule: Sendable {
     public func nextDue(_ sources: [Source], onScreen: Bool, streaming: Set<String> = [], after now: Date) -> Date? {
         let intervals = RefreshCadence.intervals(for: sources, onScreen: onScreen, streaming: streaming)
         return sources.filter { !fetching.contains($0.id) }
-            .map { dueAt($0.id, interval: intervals[$0.id] ?? RefreshCadence.slow) ?? now }
+            .map { dueAt($0.id, interval: intervals[$0.id] ?? RefreshCadence.slow, now: now) ?? now }
             .min()
     }
 

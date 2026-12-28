@@ -101,6 +101,21 @@ private func sammy(_ id: String, _ kind: Item.Kind?, account: String = "1@exampl
 @Suite struct RefreshScheduling {
     private let posts = sammy("posts", .post)
 
+    @Test func aClockCorrectionDoesNotFreezeFeedChecks() {
+        var schedule = RefreshSchedule(jitter: { 1 })
+        schedule.finish(rss.id, .fetched(newItems: 1), at: t0 + 86_400)
+        #expect(schedule.nextDue([rss], onScreen: true, after: t0) == t0)
+        #expect(schedule.begin([rss], onScreen: true, at: t0) == [rss])
+        #expect(schedule.begin([rss], onScreen: true, at: t0).isEmpty)
+        schedule.finish(rss.id, .fetched(newItems: 0), at: t0)
+        #expect(schedule.nextDue([rss], onScreen: true, after: t0) == t0 + RefreshCadence.interval(for: rss, onScreen: true))
+
+        // A correction must not bypass a publisher's retry deadline.
+        schedule.finish(rss.id, .failed(.rateLimited(retryAfter: t0 + 3600)), at: t0 + 10)
+        #expect(schedule.begin([rss], onScreen: true, at: t0).isEmpty)
+        #expect(schedule.nextDue([rss], onScreen: true, after: t0) == t0 + 3600)
+    }
+
     @Test func aSourceIsDueOnceItsJitteredIntervalHasPassed() {
         var schedule = RefreshSchedule(jitter: { 1.1 })
         schedule.finish(posts.id, .fetched(newItems: 1), at: t0)
