@@ -1606,9 +1606,25 @@ public final class InfluxStore: Sendable {
                 return false
             }
             try TimelineHistory.passed(passedPosts, in: viewID, db)
-            try SyncLog.recordChange(db, .lastReadMarker, key: viewID, at: now)
+            // Another device read further, to a row that isn't here yet.
+            // Its marker is the shared one, so this one doesn't go up over
+            // it until the reader is past it here too.
+            if try !Self.isBehindWaitingMarker(marker, db) {
+                try SyncLog.recordChange(db, .lastReadMarker, key: viewID, at: now)
+            }
             try SyncJournal.note(db, .place, "marker of \(viewID) read on to \(SyncJournal.describe(marker))", at: now)
             return true
+        }
+    }
+
+    /// Whether a marker from another device that waits for its row is
+    /// further along than `marker`, by the date its sender had for the row,
+    /// as a marker that arrives is compared (`SyncMerge.mergeMarker`).
+    private static func isBehindWaitingMarker(_ marker: LastReadMarker, _ db: Database) throws -> Bool {
+        try PendingLastReadMarker.filter(Column("viewID") == marker.viewID).fetchAll(db).contains { waiting in
+            guard let date = waiting.sortDate else { return false }
+            return LastReadMarker(viewID: waiting.viewID, sortDate: date, mergeKey: waiting.mergeKey, updatedAt: waiting.updatedAt)
+                .isAhead(of: marker)
         }
     }
 

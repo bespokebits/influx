@@ -169,6 +169,43 @@ private struct Pair {
         #expect(try await pair.phone.pendingSyncChanges().isEmpty)
     }
 
+    /// The phone read on to a post the Mac hasn't fetched. Reading a little
+    /// on the Mac meanwhile must not take the shared marker back, or a
+    /// device that opens next shows what the phone read as unread.
+    @Test func readingBehindAMarkerThatWaitsForItsRowDoesNotTakeTheSharedOneBack() async throws {
+        let pair = try Pair()
+        let pad = try InfluxStore.inMemory()
+        for store in [pair.mac, pair.phone, pad] { try await store.save(sources: [mastodon]) }
+        let items = [post("a", at: 10), post("b", at: 20), post("c", at: 30), post("d", at: 40)]
+        try await pair.phone.insert(items)
+        try await pad.insert(items)
+        try await pair.mac.insert(Array(items.prefix(2)))
+        let rows = try await pair.phone.rows()
+        #expect(try await pair.phone.moveLastReadMarker(viewID: "all", to: (rows[2].sortDate, rows[2].mergeKey), at: t0 + 100))
+        try await pair.syncPhone()
+        try await pair.syncMac()
+
+        #expect(try await pair.mac.moveLastReadMarker(viewID: "all", to: (rows[1].sortDate, rows[1].mergeKey), at: t0 + 200))
+        #expect(try await pair.mac.lastReadMarker(viewID: "all")?.mergeKey == "post:b")
+        try await pair.syncMac()
+        // The next poll, seconds later, brings the Mac's own save back.
+        try await pair.syncMac()
+        // The posts arrive, and the marker that waited is placed.
+        try await pair.mac.insert(items)
+        #expect(try await pair.mac.lastReadMarker(viewID: "all")?.mergeKey == "post:c")
+        try await pair.syncMac()
+
+        // The iPad opens while the phone is away.
+        try await SyncCoordinator(store: pad, server: pair.server).sync()
+        #expect(try await pad.lastReadMarker(viewID: "all")?.mergeKey == "post:c")
+
+        // Read past it, and the Mac's marker is the shared one again.
+        #expect(try await pair.mac.moveLastReadMarker(viewID: "all", to: (rows[3].sortDate, rows[3].mergeKey), at: t0 + 300))
+        try await pair.syncMac()
+        try await pair.syncPhone()
+        #expect(try await pair.phone.lastReadMarker(viewID: "all")?.mergeKey == "post:d")
+    }
+
     /// A marker whose row is further back than this device has fetched
     /// still says how far back to fetch, so the row can arrive.
     @Test func aMarkerWaitingForItsRowSetsHowFarBackToFetch() async throws {
