@@ -307,12 +307,39 @@ final class HeldSleeps: @unchecked Sendable {
         #expect(rig.server.gets == 0)
     }
 
-    @Test func aServerThatServesEveryReaderShowsNoPriceAndAsksTheAppStoreNothing() async {
+    /// The plan is sold, and a purchase tried from TestFlight, before the
+    /// server requires it.
+    @Test func aServerThatServesEveryReaderStillTakesAPurchase() async throws {
         let rig = Rig()
         rig.server.required = false
         await rig.purchases.refresh()
-        #expect(rig.store.calls == 0)
-        #expect(await rig.panel() == nil)
+        #expect(await rig.panel()?.actions == [.subscribe, .restore])
+        #expect(await rig.panel(links: false)?.actions == [.restore])
+        #expect(await rig.purchases.subscribe() == .served)
+        #expect(rig.server.posts.count == 1)
+        #expect(await rig.purchases.status.subscription?.active == true)
+        #expect(await rig.panel()?.actions == [.manage])
+    }
+
+    /// Being served says nothing of a purchase waiting for approval when
+    /// the server serves everyone.
+    @Test func aPurchaseWaitsForApprovalOnAServerThatServesEveryReader() async throws {
+        let disk = PendingApproval.inMemory()
+        let rig = Rig(pendingApproval: disk)
+        rig.server.required = false
+        rig.store.purchaseGives(.success(.pending))
+        #expect(await rig.purchases.subscribe() == .notBought)
+        let next = rig.relaunched(pendingApproval: disk)
+        await next.refresh()
+        #expect(await next.status.waitingForApproval)
+        #expect(await next.status.approvedAndServed == 0)
+
+        let approved = rig.store.transaction(token: FakeSubscriptionServer.token, purchased: Self.t0, expires: Self.t0.addingTimeInterval(86_400))
+        rig.store.entitlement = AppStoreEntitlement(transaction: approved, willAutoRenew: true)
+        await next.refresh()
+        #expect(rig.server.posts == [approved.signedTransaction])
+        #expect(await next.status.approvedAndServed == 1)
+        #expect(await !next.status.waitingForApproval)
     }
 
     @Test func aReaderWhoNeverSubscribedSeesTheOfferWithSubscribe() async throws {

@@ -67,7 +67,7 @@ final class SyncServiceTests: XCTestCase {
         XCTAssertTrue(signOut.waitForExistence(timeout: 5))
         XCTAssertTrue(status.label.hasPrefix("This iPhone is signed in."), status.label)
         XCTAssertFalse(toggle.exists)
-        // A server that serves every reader shows no price and sells nothing.
+        // A build that names no product shows no price and sells nothing.
         XCTAssertFalse(app.staticTexts["sync-subscription-terms"].exists)
         XCTAssertFalse(app.buttons["sync-subscription-restore"].exists)
 

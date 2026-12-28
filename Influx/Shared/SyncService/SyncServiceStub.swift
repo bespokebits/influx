@@ -34,25 +34,31 @@ enum SyncServiceStub {
 
     /// The reader's subscription on the stand-in server.
     enum Subscription: String {
-        /// The server serves every reader: no price, no button.
+        /// The server serves every reader, and the stand-in build names no
+        /// product: no price, no button.
         case notRequired
+        /// The server serves every reader, and the build sells the plan.
+        case offered
         /// Required, and never bought.
         case required
         /// Required, and ended a day ago.
         case lapsed
     }
 
-    /// `-InfluxSyncServiceStubSubscription required` (or `lapsed`); by
-    /// default the stand-in serves every reader.
+    /// `-InfluxSyncServiceStubSubscription required` (or `lapsed`, or
+    /// `offered`); by default the stand-in serves every reader and sells
+    /// nothing.
     static var subscription: Subscription {
         UserDefaults.standard.string(forKey: "InfluxSyncServiceStubSubscription").flatMap(Subscription.init) ?? .notRequired
     }
 
-    /// The product, pages and App Store of the stand-in. With
+    /// The product, pages and App Store of the stand-in, or nil when it
+    /// sells nothing. With
     /// `-InfluxSyncServiceStubPurchase pending` (or `cancelled`) a purchase
     /// ends that way; with `-InfluxSyncServiceStubRestorable YES` the App
     /// Store holds a subscription that only Restore Purchases finds.
-    static var selling: SyncService.Selling {
+    static var selling: SyncService.Selling? {
+        guard subscription != .notRequired else { return nil }
         let defaults = UserDefaults.standard
         let store = StubAppStore(purchase: defaults.string(forKey: "InfluxSyncServiceStubPurchase"),
                                  restorable: defaults.bool(forKey: "InfluxSyncServiceStubRestorable"),
@@ -183,7 +189,7 @@ final class StubSyncServer: HTTPClient, @unchecked Sendable {
     private var expiresAt: Date?
 
     init(subscription: SyncServiceStub.Subscription = .notRequired) {
-        required = subscription != .notRequired
+        required = subscription == .required || subscription == .lapsed
         expiresAt = subscription == .lapsed ? Date().addingTimeInterval(-86_400) : nil
     }
     /// When set, every request after it fails as unreachable.

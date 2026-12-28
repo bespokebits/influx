@@ -121,10 +121,14 @@ import InfluxKit
         #expect(try await service.feeds.isOn())
     }
 
-    @Test func aServerThatServesEveryReaderShowsNothing() async throws {
-        let (service, _) = try await Self.service(.notRequired)
-        try await SyncServiceTests.eventually { service.subscription.subscription != nil }
-        #expect(service.subscriptionPanel == nil)
+    /// The plan can be bought before the server requires it.
+    @Test func aServerThatServesEveryReaderStillTakesAPurchase() async throws {
+        let (service, server) = try await Self.service(.offered)
+        try await SyncServiceTests.eventually { service.subscriptionPanel?.actions == [.startTrial, .restore] }
+        await service.subscribe()
+        #expect(server.purchases.count == 1)
+        try await SyncServiceTests.eventually { service.subscriptionPanel?.actions == [.manage] }
+        #expect(service.servesReader)
     }
 
     /// The system's Sign in with Apple button comes from InfluxWebSignIn,

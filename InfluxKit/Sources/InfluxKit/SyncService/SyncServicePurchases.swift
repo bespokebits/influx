@@ -269,9 +269,10 @@ public struct PendingApproval: Sendable {
 /// the server, so a reader who paid is always served.
 ///
 /// - The device asks the server (`GET /v1/subscription`) when it starts
-///   after the first screen, when the section opens, and after a sign-in;
-///   only when the server requires a subscription does it ask the App Store
-///   anything.
+///   after the first screen, when the section opens, and after a sign-in,
+///   and then the App Store for the product and what it holds. A server
+///   that doesn't require a subscription yet still takes one, so a build
+///   that names the product sells it before the server requires it.
 /// - Every transaction of the product goes to the server
 ///   (`POST /v1/subscription`): a purchase made here, a restored one, the
 ///   entitlement found at start or when the section opens while the server
@@ -387,9 +388,9 @@ public actor SyncServicePurchases {
 
     // MARK: Reading
 
-    /// Reads the subscription from the server; when the server requires
-    /// one, the product and what the App Store holds too, and hands the
-    /// entitlement over when the server doesn't know it. A purchase waiting
+    /// Reads the subscription from the server, then the product and what
+    /// the App Store holds, and hands the entitlement over when the server
+    /// doesn't know it. A purchase waiting
     /// to be handed over goes first. With no session it forgets everything.
     public func refresh() async {
         guard await sessions.session() != nil else {
@@ -427,7 +428,6 @@ public actor SyncServicePurchases {
         status.server = .answered(answer)
         noteApproval(answer)
         publish()
-        guard answer.required else { return }
         // Read again each time: the account's right to the free trial ends
         // once it is used, here or on another device, and a price can change.
         await loadProduct()
@@ -437,7 +437,7 @@ public actor SyncServicePurchases {
         // waits until StoreKit holds the subscription, for as long as
         // Apple keeps the request.
         let asked = pendingApproval.read()
-        status.waitingForApproval = entitlement == nil && !answer.serves
+        status.waitingForApproval = entitlement == nil && !answer.active
             && asked.map { now().timeIntervalSince($0) < Self.approvalWindow } == true
         publish()
         if let entitlement, shouldHandOver(entitlement.transaction, given: answer) {
@@ -500,7 +500,7 @@ public actor SyncServicePurchases {
             status.entitlement = AppStoreEntitlement(transaction: transaction, willAutoRenew: true)
             publish()
             await handOver(transaction)
-            return status.subscription?.serves == true ? .served : .bought
+            return status.subscription?.active == true ? .served : .bought
         case .pending:
             status.waitingForApproval = true
             pendingApproval.write(now())
@@ -624,10 +624,11 @@ public actor SyncServicePurchases {
         publish()
     }
 
-    /// A purchase made here waited for approval and the server now serves
-    /// the reader, whichever way it heard: counted once, for the app.
+    /// A purchase made here waited for approval and the server now knows
+    /// it, whichever way it heard: counted once, for the app. A server that
+    /// serves every reader served this one before, so that says nothing.
     private func noteApproval(_ answer: SyncSubscription) {
-        guard pendingApproval.read() != nil, answer.serves else { return }
+        guard pendingApproval.read() != nil, answer.active else { return }
         pendingApproval.write(nil)
         status.approvedAndServed += 1
     }
@@ -700,8 +701,7 @@ public struct SubscriptionPanel: Sendable, Hashable {
     }
 
     /// The panel for `status`, or nil when there is nothing to show: this
-    /// device isn't signed in or hasn't heard yet, or the server serves
-    /// every reader. `links` is whether the build names both the terms of
+    /// device isn't signed in or hasn't heard yet. `links` is whether the build names both the terms of
     /// use and the privacy policy: without them there is no Subscribe.
     /// `device` is "iPhone" or "Mac"; `date` writes a date.
     public static func make(_ status: SyncSubscriptionStatus, links: Bool, device: String,
@@ -714,7 +714,6 @@ public struct SubscriptionPanel: Sendable, Hashable {
         case .unreachable:
             panel = SubscriptionPanel(lines: [unreachable] + (status.handOverWaiting ? [paidWaiting] : []), actions: [.tryAgain])
         case .answered(let answer):
-            guard answer.required else { return nil }
             if answer.active {
                 panel = SubscriptionPanel(lines: [active(answer, status, date: date)], actions: [.manage])
             } else {

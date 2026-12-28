@@ -268,7 +268,7 @@ The app is free. A server may serve a reader's feeds only while the reader pays 
 ```
 
 - `accountToken` is the token a purchase must carry: the app passes it to StoreKit as `Product.PurchaseOption.appAccountToken(_:)`. It is a UUID in lower case, the same on every device of the reader and in both apps, and the same again for the same Apple account after the reader is deleted and signs in anew. A purchase without it, or with another reader's, doesn't count for this reader.
-- `required` is false on a server that serves every reader.
+- `required` is false on a server that serves every reader. It takes and checks purchases all the same.
 - `active` is whether the subscription is active now, by the App Store's account of it: a paid period, or Apple's billing grace period. A refund or a revocation ends it.
 - `expiresAt` is the end of the paid period the server knows of; it is left out when the server knows of no purchase.
 - The server serves the reader's feeds and places when `active` is true or `required` is false.
