@@ -77,7 +77,7 @@ enum JSONFeedMapper {
         let dated = feed.items.enumerated().map { (index: $0.offset, entry: $0.element, date: $0.element.datePublished ?? $0.element.dateModified ?? fetchedAt) }
         let kept = ArticleMapper.newest(RSSConnector.entryLimit, of: dated.filter {
             Refresher.keeps(.article, from: Item.retainedFrom(publishedAt: $0.date, fetchedAt: fetchedAt), notBefore: notBefore, now: fetchedAt)
-        })
+        }) { $0.id?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty }
         return await withTaskGroup(of: (Int, Item).self) { group in
             for (index, entry, _) in kept {
                 guard let mapped = item(from: entry, feed: feed, source: source, fetchedAt: fetchedAt) else { continue }

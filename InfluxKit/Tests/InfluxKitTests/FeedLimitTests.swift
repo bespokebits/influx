@@ -184,6 +184,46 @@ final class PiecewiseProtocol: URLProtocol, @unchecked Sendable {
 /// One page of a feed gives a bounded number of entries, lookups and
 /// pictures, however much it lists.
 @Suite struct FeedPageLimits {
+    @Test func repeatedEntriesCannotCrowdOutADistinctArticle() async throws {
+        // One repeated item puts the feed just over the limit. Even
+        // matching titles can belong to different articles.
+        func entry(_ id: Int) -> String {
+            "<item><guid isPermaLink=\"false\">e\(id)</guid><title>Update</title></item>"
+        }
+        let count = RSSConnector.entryLimit
+        let page = rss(entry(0) + (0..<count).map(entry).joined())
+        let kept = try await items(page, notBefore: t0 - 30 * day)
+        #expect(kept.count == count)
+        #expect(Set(kept.map(\.remoteID)).count == count)
+        #expect(kept.first?.remoteID == "e0")
+        #expect(kept.last?.remoteID == "e\(count - 1)")
+    }
+
+    @Test func aRepeatedFullArticleAfterAShortRevisionStillOpensInReader() async throws {
+        let short = "<item><guid isPermaLink=\"false\">story</guid><title>News</title></item>"
+        let full = short.replacingOccurrences(of: "</item>", with: "<content:encoded><![CDATA[<p>Full article text.</p>]]></content:encoded></item>")
+        let rest = (0..<RSSConnector.entryLimit).map { "<item><guid>e\($0)</guid><title>Update</title></item>" }.joined()
+        let xml = rss(full + short + full + rest).replacingOccurrences(of: "<rss ", with: "<rss xmlns:content=\"http://purl.org/rss/1.0/modules/content/\" ")
+        let feed = try FeedParser.parse(Data(xml.utf8))
+        let response = HTTPURLResponse(url: URL(string: feedSource.url!)!, statusCode: 200, httpVersion: nil, headerFields: [:])!
+        let http = FakeHTTPClient(routes: [:])
+        let page = await RSSConnector(client: http, resolver: .testing(http))
+            .page(feed, response: response, from: feedSource, fetchedAt: t0)
+        #expect(page.feedArticles["story"] != nil)
+    }
+
+    @Test func repeatedSammyEntriesLeaveRoomForAnotherArticle() async throws {
+        let one = #"{"id":"urn:uuid:one","title":"News"}"#
+        let two = #"{"id":"urn:uuid:two","title":"News"}"#
+        let feed = try sammyFeed(title: "Example", items: [one, two] + Array(repeating: one, count: RSSConnector.entryLimit))
+        let source = Source(id: "sammy:feed", kind: .sammyFeed, title: "Example", url: "https://example.com/feed", colorIndex: 0)
+        let kept = await JSONFeedMapper.items(from: feed, source: source, fetchedAt: t0, stored: [],
+                                              resolver: .testing(FakeHTTPClient(routes: [:])))
+        #expect(kept.count == 2)
+        #expect(kept.first?.remoteID == "urn:uuid:one")
+        #expect(kept.last?.remoteID == "urn:uuid:two")
+    }
+
     @Test func aLongPageKeepsItsNewestEntries() async throws {
         // Oldest first, a minute apart, with the undated one in the middle.
         let extra = 25

@@ -217,7 +217,10 @@ enum ArticleMapper {
         let dated = feed.entries.enumerated().map { (index: $0.offset, entry: $0.element, date: date(of: $0.element, daylight: daylight, fetchedAt: fetchedAt)) }
         let kept = newest(RSSConnector.entryLimit, of: dated.filter {
             Refresher.keeps(.article, from: Item.retainedFrom(publishedAt: $0.date, fetchedAt: fetchedAt), notBefore: notBefore, now: fetchedAt)
-        })
+        }) { entry in
+            entry.id?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+                ?? entry.link.flatMap { resolve($0, against: feedURL)?.absoluteString } ?? fallbackID(entry)
+        }
         return await withTaskGroup(of: (Int, Item, ReaderArticle?).self) { group in
             for (index, entry, _) in kept {
                 guard let item = item(from: entry, feed: feed, feedURL: feedURL, source: source, fetchedAt: fetchedAt,
@@ -244,9 +247,21 @@ enum ArticleMapper {
 
     /// The `limit` newest of `entries`, in the order they came in. An
     /// entry with no date of its own has the fetch's, so it counts as new.
-    static func newest<Entry>(_ limit: Int, of entries: [(index: Int, entry: Entry, date: Date)]) -> [(index: Int, entry: Entry, date: Date)] {
+    /// Compare each article with its previous appearance in feed order.
+    /// An exact repeat takes no extra slot, but a return to an earlier
+    /// revision matters: the last copy supplies the inline Reader text.
+    static func newest<Entry: Equatable>(_ limit: Int, of entries: [(index: Int, entry: Entry, date: Date)],
+                                         id: (Entry) -> String?) -> [(index: Int, entry: Entry, date: Date)] {
         guard entries.count > limit else { return entries }
-        return entries.sorted { ($1.date, $0.index) < ($0.date, $1.index) }.prefix(limit).sorted { $0.index < $1.index }
+        var previous = [String: Int]()
+        let distinct = entries.indices.filter { index in
+            let entry = entries[index].entry
+            guard let key = id(entry), let last = previous.updateValue(index, forKey: key) else { return true }
+            return entries[last].entry != entry
+        }
+        return distinct.sorted {
+            (entries[$1].date, $0) < (entries[$0].date, $1)
+        }.prefix(limit).sorted().map { entries[$0] }
     }
 
     /// When `entry` says it was published, else updated, else `fetchedAt`.
