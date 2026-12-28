@@ -175,15 +175,25 @@ public struct Refresher: Sendable {
     @discardableResult
     public func fillGap(of source: Source, with connector: any Connector, backTo date: Date, maxPages: Int = 10, now: Date = Date()) async throws -> Int {
         let notBefore = now.addingTimeInterval(-Self.retention(for: source))
+        let target = max(date, notBefore)
         var pages = 0
+        var seenCursors: Set<Cursor> = []
         while pages < maxPages, !Task.isCancelled {
-            guard let oldest = try await store.oldestItemDate(sourceID: source.id, notBefore: notBefore), oldest > max(date, notBefore) else { break }
+            let oldest = try await store.oldestItemDate(sourceID: source.id, notBefore: notBefore)
+            if let oldest, oldest <= target { break }
+            let beforeState = try await store.fetchState(sourceID: source.id)
+            if oldest == nil, beforeState?.olderCursor == nil { break }
+            if let cursor = beforeState?.olderCursor {
+                seenCursors.insert(cursor)
+            }
             guard case .fetched = try await refresh(source, with: connector, direction: .older, now: now) else { break }
             pages += 1
-            // A page that reached no further back has nothing more to give.
-            // (Its new-item count can't tell: a bookmark copy it turns into
-            // a timeline row isn't new.)
-            guard let reached = try await store.oldestItemDate(sourceID: source.id, notBefore: notBefore), reached < oldest else { break }
+            // Stop when the service has nothing older or returns a cursor we
+            // have already requested. A page whose items were all filtered or
+            // share `oldest` still makes progress while its older cursor moves.
+            guard let afterState = try await store.fetchState(sourceID: source.id),
+                  let nextCursor = afterState.olderCursor,
+                  !seenCursors.contains(nextCursor) else { break }
         }
         return pages
     }

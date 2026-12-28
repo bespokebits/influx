@@ -363,6 +363,13 @@ private let homeLink = #"<https://example.social/api/v1/timelines/home?limit=40&
         #expect(past.older == nil)
     }
 
+    @Test func olderPagingUsesTheLinkHeaderCursor() async throws {
+        let link = #"<https://example.social/api/v1/timelines/home?limit=40&max_id=113399999999999900>; rel="next""#
+        let http = replay(["/api/v1/timelines/home": .init(headers: ["Link": link], body: try fixture("home-timeline"))])
+        let page = try await connector(http).fetch(request(.older, "113400000000000006"), from: home)
+        #expect(page.older == Cursor(rawValue: "113399999999999900"))
+    }
+
     @Test func fetchFillsInSizesAndCards() async throws {
         let http = FakeHTTPClient { request in
             if request.url!.path() == "/api/v1/timelines/home" {
@@ -717,6 +724,23 @@ private func json(_ value: Any) -> FakeHTTPClient.Response {
 
     @Test func nonWebAnchorsAreNotLinks() {
         #expect(MastodonHTML.textAndLinks("<a href=\"mailto:a@b\">mail</a>").links.isEmpty)
+    }
+
+    @Test func attributesHandleCaseSingleQuotesAndPrefixedNames() {
+        let prefixed = #"<p><a data-href="https://wrong.example" href="https://right.example">read</a></p>"#
+        #expect(MastodonHTML.textAndLinks(prefixed).links == [Item.Link(start: 0, length: 4, url: "https://right.example")])
+        #expect(MastodonHTML.links(prefixed) == ["https://right.example"])
+
+        let singleQuoted = "<p><a data-class='mention' href='https://single.example'>one</a></p>"
+        #expect(MastodonHTML.textAndLinks(singleQuoted).links == [Item.Link(start: 0, length: 3, url: "https://single.example")])
+        #expect(MastodonHTML.links(singleQuoted) == ["https://single.example"])
+
+        let upper = #"<p><A HREF="https://upper.example/page">two</A></p>"#
+        #expect(MastodonHTML.textAndLinks(upper).links == [Item.Link(start: 0, length: 3, url: "https://upper.example/page")])
+        #expect(MastodonHTML.links(upper) == ["https://upper.example/page"])
+
+        let spans = #"<p><span data-class="invisible">kept</span><span class='invisible'>gone</span></p>"#
+        #expect(MastodonHTML.text(spans) == "kept")
     }
 }
 

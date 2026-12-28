@@ -62,8 +62,8 @@ public struct MastodonConnector: Connector {
 
         let newer = newest.map(Cursor.init) ?? (request.direction == .newer ? request.cursor : nil)
         var older: Cursor?
-        if let oldest, result.older != nil, oldest.createdAt >= request.notBefore {
-            older = Cursor(rawValue: oldest.id)
+        if let oldest, case .before(let nextMaxID) = result.older, oldest.createdAt >= request.notBefore {
+            older = Cursor(rawValue: nextMaxID)
         }
 
         let items = await self.items(from: result.statuses, sourceID: source.id, fetchedAt: request.now, stored: request.storedRemoteIDs)

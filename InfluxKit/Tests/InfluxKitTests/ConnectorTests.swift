@@ -467,6 +467,61 @@ private func store() async throws -> InfluxStore {
         _ = try await refresher.refresh(home, with: connector, now: t0)
         #expect(try await refresher.fillGap(of: home, with: connector, backTo: t0 - 9_000, now: t0) == 2)
     }
+
+    @Test func anEmptyOrHiddenOlderPageDoesNotStopGapFill() async throws {
+        let store = try await store()
+        let connector = ScriptedConnector([
+            .success(FetchedPage(items: [post("5", at: t0 - 60)], newer: Cursor(rawValue: "5"), older: Cursor(rawValue: "5"))),
+            .success(FetchedPage(items: [], newer: nil, older: Cursor(rawValue: "4"))),
+            .success(FetchedPage(items: [post("3", at: t0 - 7_200)], newer: nil, older: Cursor(rawValue: "3"))),
+        ])
+        let refresher = Refresher(store: store)
+        _ = try await refresher.refresh(home, with: connector, now: t0)
+        let pages = try await refresher.fillGap(of: home, with: connector, backTo: t0 - 5_000, now: t0)
+        #expect(pages == 2)
+        #expect(try await store.rows().map(\.mergeKey) == ["post:3", "post:5"])
+    }
+
+    @Test func aTiedTimestampOlderPageDoesNotStopGapFill() async throws {
+        let store = try await store()
+        let connector = ScriptedConnector([
+            .success(FetchedPage(items: [post("5", at: t0 - 60)], newer: Cursor(rawValue: "5"), older: Cursor(rawValue: "5"))),
+            .success(FetchedPage(items: [post("4", at: t0 - 60)], newer: nil, older: Cursor(rawValue: "4"))),
+            .success(FetchedPage(items: [post("3", at: t0 - 7_200)], newer: nil, older: Cursor(rawValue: "3"))),
+        ])
+        let refresher = Refresher(store: store)
+        _ = try await refresher.refresh(home, with: connector, now: t0)
+        let pages = try await refresher.fillGap(of: home, with: connector, backTo: t0 - 5_000, now: t0)
+        #expect(pages == 2)
+        #expect(try await store.rows().map(\.mergeKey) == ["post:3", "post:4", "post:5"])
+    }
+
+    @Test func anAllHiddenFirstPageStillFillsTheGap() async throws {
+        let store = try await store()
+        let connector = ScriptedConnector([
+            .success(FetchedPage(items: [], newer: Cursor(rawValue: "5"), older: Cursor(rawValue: "5"))),
+            .success(FetchedPage(items: [post("4", at: t0 - 3_600)], newer: nil, older: Cursor(rawValue: "4"))),
+            .success(FetchedPage(items: [post("3", at: t0 - 7_200)], newer: nil, older: Cursor(rawValue: "3"))),
+        ])
+        let refresher = Refresher(store: store)
+        _ = try await refresher.refresh(home, with: connector, now: t0)
+        let pages = try await refresher.fillGap(of: home, with: connector, backTo: t0 - 5_000, now: t0)
+        #expect(pages == 2)
+        #expect(try await store.rows().map(\.mergeKey) == ["post:3", "post:4"])
+    }
+
+    @Test func aRepeatedOlderCursorStopsGapFill() async throws {
+        let store = try await store()
+        let connector = ScriptedConnector([
+            .success(FetchedPage(items: [post("5", at: t0 - 60)], newer: Cursor(rawValue: "5"), older: Cursor(rawValue: "5"))),
+            .success(FetchedPage(items: [], newer: nil, older: Cursor(rawValue: "5"))),
+            .success(FetchedPage(items: [post("3", at: t0 - 7_200)], newer: nil, older: Cursor(rawValue: "3"))),
+        ])
+        let refresher = Refresher(store: store)
+        _ = try await refresher.refresh(home, with: connector, now: t0)
+        let pages = try await refresher.fillGap(of: home, with: connector, backTo: t0 - 5_000, now: t0)
+        #expect(pages == 1)
+    }
 }
 
 @Suite struct Actions {

@@ -61,7 +61,7 @@ enum MastodonHTML {
                 case ("p", _), ("blockquote", _), ("li", _):
                     newlines(2)
                 case ("span", false):
-                    let classes = attribute("class", in: tag)?.split(separator: " ") ?? []
+                    let classes = attribute("class", in: tag)?.split(whereSeparator: \.isWhitespace) ?? []
                     let span = (hidden: classes.contains("invisible"), ellipsis: classes.contains("ellipsis"))
                     spans.append(span)
                     if span.hidden { hiding += 1 }
@@ -71,8 +71,7 @@ enum MastodonHTML {
                         if span.ellipsis, !hidden { write("…") }
                     }
                 case ("a", false):
-                    if let href = attribute("href", in: tag).map({ text(String($0)) }),
-                       href.hasPrefix("https://") || href.hasPrefix("http://") {
+                    if let href = attribute("href", in: tag).map({ text(String($0)) }), isWebURL(href) {
                         anchor = (length, href)
                     }
                 case ("a", true):
@@ -114,28 +113,79 @@ enum MastodonHTML {
         // is left can cost that text's length each time, whatever it finds.
         while let open = html[index...].firstIndex(of: "<") {
             let name = html[html.index(after: open)...].prefix(2)
-            guard name.count == 2, name.first == "a" || name.first == "A", name.last == " " else {
+            guard name.count == 2, name.first == "a" || name.first == "A", name.last?.isWhitespace == true else {
                 index = html.index(after: open)
                 continue
             }
             guard let close = html[open...].firstIndex(of: ">") else { break }
-            let tag = html[open..<close]
+            let tag = html[html.index(after: open)..<close]
             index = close
-            let classes = attribute("class", in: tag)?.split(separator: " ") ?? []
-            let rel = attribute("rel", in: tag)?.split(separator: " ") ?? []
+            let classes = attribute("class", in: tag)?.split(whereSeparator: \.isWhitespace) ?? []
+            let rel = attribute("rel", in: tag)?.split(whereSeparator: \.isWhitespace) ?? []
             guard !classes.contains(where: { ["mention", "hashtag", "u-url", "quote-inline"].contains($0) }),
                   !rel.contains("tag"),
                   let href = attribute("href", in: tag).map({ text(String($0)) }),
-                  href.hasPrefix("https://") || href.hasPrefix("http://") else { continue }
+                  isWebURL(href) else { continue }
             if listed.insert(href).inserted { links.append(href) }
         }
         return links
     }
 
+    private static func isWebURL(_ href: String) -> Bool {
+        let lower = href.prefix(8).lowercased()
+        return lower.hasPrefix("https://") || lower.hasPrefix("http://")
+    }
+
+    /// Reads the value of HTML attribute `name` (lowercase) from `tag` (the
+    /// contents between `<` and `>`), in a single pass. Matches whole
+    /// attribute names case-insensitively and accepts double-quoted,
+    /// single-quoted, or unquoted values.
     private static func attribute(_ name: String, in tag: Substring) -> Substring? {
-        guard let range = tag.range(of: "\(name)=\"") else { return nil }
-        let rest = tag[range.upperBound...]
-        return rest.prefix { $0 != "\"" }
+        var i = tag.startIndex
+        while i < tag.endIndex, !tag[i].isWhitespace {
+            i = tag.index(after: i)
+        }
+        while i < tag.endIndex {
+            while i < tag.endIndex, tag[i].isWhitespace {
+                i = tag.index(after: i)
+            }
+            if i == tag.endIndex || tag[i] == "/" { break }
+            let nameStart = i
+            while i < tag.endIndex, !tag[i].isWhitespace, tag[i] != "=", tag[i] != "/" {
+                i = tag.index(after: i)
+            }
+            let attrName = tag[nameStart..<i]
+            while i < tag.endIndex, tag[i].isWhitespace {
+                i = tag.index(after: i)
+            }
+            guard i < tag.endIndex, tag[i] == "=" else { continue }
+            i = tag.index(after: i)
+            while i < tag.endIndex, tag[i].isWhitespace {
+                i = tag.index(after: i)
+            }
+            guard i < tag.endIndex else { break }
+            let value: Substring
+            let quote = tag[i]
+            if quote == "\"" || quote == "'" {
+                i = tag.index(after: i)
+                let valStart = i
+                while i < tag.endIndex, tag[i] != quote {
+                    i = tag.index(after: i)
+                }
+                value = tag[valStart..<i]
+                if i < tag.endIndex { i = tag.index(after: i) }
+            } else {
+                let valStart = i
+                while i < tag.endIndex, !tag[i].isWhitespace {
+                    i = tag.index(after: i)
+                }
+                value = tag[valStart..<i]
+            }
+            if attrName.lowercased() == name {
+                return value
+            }
+        }
+        return nil
     }
 
     private static func entity(_ name: Substring) -> String? {
