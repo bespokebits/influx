@@ -685,6 +685,146 @@ import Testing
     }
 }
 
+/// Many pictures to size at once over one thin line, as on a first refresh
+/// or after a night away.
+@Suite struct PicturesOnAThinLine {
+    /// A line that brings one lookup's bytes every `each` seconds, shared
+    /// evenly by the lookups under way. The feed itself comes at once, and
+    /// a host in `silent` never answers.
+    private final class ThinLine: HTTPClient, @unchecked Sendable {
+        private let lock = NSLock()
+        private var underWay = 0
+        let feed: String
+        let each = 0.02
+        let silent: Set<String>
+
+        init(feed: String, silent: Set<String>) {
+            self.feed = feed
+            self.silent = silent
+        }
+
+        func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+            (Data(feed.utf8), HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: [:])!)
+        }
+
+        func send(_ request: URLRequest, followingRedirectsOnlyTo allowed: @escaping @Sendable (URL) -> Bool) async throws -> (Data, HTTPURLResponse) {
+            try await send(request)
+        }
+
+        func sendNotingMove(_ request: URLRequest, upTo limit: Int, following allowed: @escaping @Sendable (_ from: URL, _ to: URL) async throws -> Bool) async throws -> (data: Data, response: HTTPURLResponse, movedTo: URL?) {
+            let (data, response) = try await send(request)
+            return (data, response, nil)
+        }
+
+        func send(_ request: URLRequest, upTo limit: Int, at address: [UInt8]) async throws -> (Data, HTTPURLResponse) {
+            if silent.contains(request.url!.host()!) { try await Task.sleep(for: .seconds(60)) }
+            lock.withLock { underWay += 1 }
+            defer { lock.withLock { underWay -= 1 } }
+            var left = 1.0
+            var last = ContinuousClock.now
+            while left > 0 {
+                try await Task.sleep(for: .milliseconds(5))
+                let now = ContinuousClock.now
+                left -= (now - last).seconds / each / Double(lock.withLock { underWay })
+                last = now
+            }
+            return (MediaFixtures.png(width: 800, height: 600),
+                    HTTPURLResponse(url: request.url!, statusCode: 206, httpVersion: nil, headerFields: [:])!)
+        }
+    }
+
+    private let source = Source(id: "rss:https://feed.example.com/rss", kind: .rss, title: "Example",
+                                url: "https://feed.example.com/rss", colorIndex: 0)
+
+    /// Whether each article of a feed fetched over the line has a picture,
+    /// when article `n`'s is on `hosts[n]`.
+    private func pictures(on hosts: [String], silent: Set<String> = [], timeout: Duration) async throws -> [Bool] {
+        let entries = hosts.enumerated().map { index, host in
+            """
+            <item><guid isPermaLink="false">\(index)</guid><title>Article \(index)</title>
+            <description>&lt;img src="https://\(host)/\(index).png"&gt; Text</description></item>
+            """
+        }
+        let line = ThinLine(feed: """
+            <rss><channel><title>E</title><image><url>https://feed.example.com/icon.png</url></image>\(entries.joined())</channel></rss>
+            """, silent: silent)
+        let connector = RSSConnector(client: line, resolver: .testing(line, timeout: timeout))
+        let page = try await connector.fetch(Refresher.request(for: source, direction: .newer, cursor: nil, now: Date()), from: source)
+        return page.items.map { !$0.media.isEmpty }
+    }
+
+    /// The line can bring all 70 in a second and a half. Asked for all together,
+    /// none is whole within its own second, and the store keeps an article
+    /// as it first came, so each would be without its picture for good.
+    @Test func manyNewArticlesStillGetTheirPictures() async throws {
+        let found = try await pictures(on: Array(repeating: "cdn.example.com", count: 70), timeout: .seconds(1))
+        #expect(found.count == 70)
+        #expect(found.filter { $0 }.count == 70)
+    }
+
+    /// Pages that come at once, each naming a picture without its size, and
+    /// pictures that take `each` seconds, or for ever on a silent host.
+    private struct SlowPictures: HTTPClient {
+        let each: Double
+
+        func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) { throw URLError(.badURL) }
+
+        func send(_ request: URLRequest, followingRedirectsOnlyTo allowed: @escaping @Sendable (URL) -> Bool) async throws -> (Data, HTTPURLResponse) {
+            try await send(request)
+        }
+
+        func sendNotingMove(_ request: URLRequest, upTo limit: Int, following allowed: @escaping @Sendable (_ from: URL, _ to: URL) async throws -> Bool) async throws -> (data: Data, response: HTTPURLResponse, movedTo: URL?) {
+            throw URLError(.badURL)
+        }
+
+        func send(_ request: URLRequest, upTo limit: Int, at address: [UInt8]) async throws -> (Data, HTTPURLResponse) {
+            let url = request.url!
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: [:])!
+            guard url.pathExtension == "png" else {
+                let picture = "https://\(url.host()!)\(url.path()).png"
+                return (Data("<meta property=\"og:title\" content=\"T\"><meta property=\"og:image\" content=\"\(picture)\">".utf8), response)
+            }
+            try await Task.sleep(for: .seconds(url.host() == "silent.example.com" ? 60 : each))
+            return (MediaFixtures.png(width: 800, height: 600), response)
+        }
+    }
+
+    private func cards(_ urls: [String], timeout: Duration) async -> [Item.LinkCard?] {
+        let resolver = MediaResolver.testing(SlowPictures(each: 0.4), timeout: timeout)
+        return await withTaskGroup(of: (Int, Item.LinkCard?).self) { group in
+            for (index, url) in urls.enumerated() { group.addTask { (index, await resolver.card(for: url)) } }
+            var cards = [Item.LinkCard?](repeating: nil, count: urls.count)
+            for await (index, card) in group { cards[index] = card }
+            return cards
+        }
+    }
+
+    /// The fourth lot of eight begins after a second, which is all a card
+    /// waits for its picture once the lookup has its turn.
+    @Test func manyLinkCardsStillGetTheirPictures() async {
+        let found = await cards((0..<32).map { "https://site.example.com/\($0)" }, timeout: .seconds(1))
+        #expect(found.filter { $0?.image != nil }.count == 32)
+    }
+
+    @Test func aSilentPictureStillLeavesTheCardItsTitle() async {
+        let start = ContinuousClock.now
+        let found = await cards((0..<20).map { "https://silent.example.com/\($0)" }, timeout: .milliseconds(200))
+        #expect(found.allSatisfy { $0?.title == "T" && $0?.image == nil })
+        #expect(ContinuousClock.now - start < .seconds(3))
+    }
+
+    /// Pictures on a server that never answers take every turn for a while,
+    /// but don't hold the feed up for long, nor cost another its picture.
+    @Test func aServerThatNeverAnswersDoesNotHoldUpTheRest() async throws {
+        let start = ContinuousClock.now
+        let found = try await pictures(on: Array(repeating: "silent.example.com", count: 200) + ["cdn.example.com"],
+                                       silent: ["silent.example.com"], timeout: .milliseconds(200))
+        #expect(found.last == true)
+        #expect(found.filter { $0 }.count == 1)
+        #expect(ContinuousClock.now - start < .seconds(3))
+    }
+}
+
 @Suite struct ReadingResponses {
     private func read(_ text: String, limit: Int = 1_000, in pieces: Int = 1) throws -> HTTPResponseReader {
         var reader = HTTPResponseReader(limit: limit)

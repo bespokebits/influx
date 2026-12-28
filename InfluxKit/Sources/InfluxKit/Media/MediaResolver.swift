@@ -19,6 +19,10 @@ public actor MediaResolver {
     static let pageLimit = 256 * 1024
     /// Lookups remembered, so a link shared by many posts is fetched once.
     static let cacheLimit = 2_000
+    /// Pictures sized at once. A refresh can bring a hundred that need it,
+    /// and on a thin line they share it: asked for all together, none is
+    /// whole by its deadline, and each row is stored without its picture.
+    static let sizesAtOnce = 8
     /// Redirects followed before a lookup gives up.
     static let redirectLimit = 5
 
@@ -40,6 +44,12 @@ public actor MediaResolver {
     private let cards = Cache<Item.LinkCard>()
     private let plainCards = Cache<Item.LinkCard>()
     private let icons = Cache<String>()
+    /// Size lookups under way, and those waiting for a turn, first come first.
+    private var sizing = 0
+    private var waitingToSize: [(id: Int, turn: CheckedContinuation<Void, Never>)] = []
+    private var lastWaiter = 0
+    /// When each picture being sized got its turn.
+    private var turnBegan: [String: ContinuousClock.Instant] = [:]
 
     private struct Fetched: Sendable {
         var data: Data
@@ -115,10 +125,67 @@ public actor MediaResolver {
     }
 
     private func sizeLookup(_ url: String) async -> Metadata<Size> {
-        let timeout = timeout
-        return await cached(url, in: sizes) {
-            await withDeadline(timeout) { await self.fetchSize(url) } ?? Metadata(retry: true)
+        await cached(url, in: sizes) { await self.sizeInTurn(url) }
+    }
+
+    /// The deadline starts with the lookup's turn, not while it waits.
+    private func sizeInTurn(_ url: String) async -> Metadata<Size> {
+        await takeTurn()
+        turnBegan[url] = .now
+        defer {
+            turnBegan[url] = nil
+            endTurn()
         }
+        return await withDeadline(timeout) { await self.fetchSize(url) } ?? Metadata(retry: true)
+    }
+
+    /// The size of a card's picture, or nil once `budget` is spent. Only time
+    /// since the lookup's turn came counts, so a card in a long queue isn't
+    /// kept without its picture.
+    private func cardSize(at url: String, within budget: Duration) async -> Metadata<Size>? {
+        guard budget > .zero else { return nil }
+        var wait = budget
+        while wait > .zero {
+            if let answer = await withDeadline(wait, { await self.sizeLookup(url) }) { return answer }
+            if Task.isCancelled { return nil }
+            // Still waiting: the budget hasn't started.
+            guard let began = turnBegan[url] else {
+                wait = max(budget, .milliseconds(100))
+                continue
+            }
+            wait = ContinuousClock.now.duration(to: began.advanced(by: budget))
+        }
+        return nil
+    }
+
+    /// Waits for one of the `sizesAtOnce` turns, for at most two deadlines:
+    /// a host that never answers must not hold up everyone's rows, so a
+    /// lookup that has waited that long goes ahead with the others.
+    private func takeTurn() async {
+        guard sizing >= Self.sizesAtOnce else {
+            sizing += 1
+            return
+        }
+        lastWaiter += 1
+        let id = lastWaiter, longest = timeout * 2
+        await withCheckedContinuation { turn in
+            waitingToSize.append((id, turn))
+            Task {
+                try? await Task.sleep(for: longest)
+                guard let index = waitingToSize.firstIndex(where: { $0.id == id }) else { return }
+                startWaiter(at: index)
+            }
+        }
+    }
+
+    private func endTurn() {
+        sizing -= 1
+        if sizing < Self.sizesAtOnce, !waitingToSize.isEmpty { startWaiter(at: 0) }
+    }
+
+    private func startWaiter(at index: Int) {
+        sizing += 1
+        waitingToSize.remove(at: index).turn.resume()
     }
 
     /// The first `limit` bytes of `url`, held to the same rules as every
@@ -231,7 +298,8 @@ public actor MediaResolver {
     }
 
     private func fetchCard(_ url: String, sizingPicture: Bool = true) async -> Metadata<Item.LinkCard> {
-        // The page and its image share one budget. Stop waiting for the
+        // The page and its image share one budget, which stands still while
+        // the image waits for its turn. Stop waiting for the
         // size without cancelling a lookup another caller may be using.
         let timeout = timeout
         let deadline = ContinuousClock.now.advanced(by: timeout)
@@ -252,7 +320,7 @@ public actor MediaResolver {
                 image = Item.Media(kind: .image, url: imageURL, width: width, height: height, altText: page.imageAlt)
             } else if sizingPicture {
                 let remaining = ContinuousClock.now.duration(to: deadline)
-                let answer = remaining > .zero ? await withDeadline(remaining) { await self.sizeLookup(imageURL) } : nil
+                let answer = await cardSize(at: imageURL, within: remaining)
                 retry = answer?.retry ?? true
                 if let size = answer?.value {
                     image = Item.Media(kind: .image, url: imageURL, width: size.width, height: size.height, altText: page.imageAlt)
