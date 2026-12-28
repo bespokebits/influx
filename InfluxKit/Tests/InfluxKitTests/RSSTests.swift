@@ -593,6 +593,39 @@ private let feedSource = Source(id: "rss:https://sixcolors.com/feed/", kind: .rs
         await #expect(throws: ConnectorError.notFound) { try await subscriptions.add("missing.example.com", now: t0) }
     }
 
+    @Test func aTruncatedOPMLFileDoesNotPartlySubscribe() async throws {
+        let xml = """
+        <opml version="2.0"><body>
+          <outline text="One" xmlUrl="https://example.com/news"/>
+          <outline text="Two" xmlUrl="https://example.com
+        """
+        let client = FakeHTTPClient(routes: [:])
+        let store = try InfluxStore.inMemory()
+        let subscriptions = RSSSubscriptions(store: store, connector: RSSConnector(client: client))
+        await #expect(throws: OPML.Failure.notOPML) { try await subscriptions.importOPML(Data(xml.utf8), now: t0) }
+        #expect(try await store.sources().isEmpty)
+        #expect(client.requests.isEmpty)
+    }
+
+    @Test func opmlDefaultHTTPSPortDoesNotSubscribeTwice() async throws {
+        let xml = """
+        <opml version="2.0"><body>
+          <outline text="First" xmlUrl="https://example.com:443/news"/>
+          <outline text="Again" xmlUrl="https://example.com/news"/>
+          <outline text="Other" xmlUrl="https://example.com:8443/news"/>
+        </body></opml>
+        """
+        let client = FakeHTTPClient { _ in .init(text: "<rss><channel><title>News</title></channel></rss>") }
+        let store = try InfluxStore.inMemory()
+        let subscriptions = RSSSubscriptions(store: store, connector: RSSConnector(client: client, resolver: .testing(client)))
+        let added = try await subscriptions.importOPML(Data(xml.utf8), now: t0)
+        #expect(added.map(\.url) == ["https://example.com/news", "https://example.com:8443/news"])
+        #expect(try await subscriptions.importOPML(Data(xml.utf8), now: t0).isEmpty)
+        // Each site can also get its own icon lookup.
+        let loads = client.requests.compactMap(\.url).filter { $0.path == "/news" }
+        #expect(loads.map(\.absoluteString).sorted() == ["https://example.com/news", "https://example.com:8443/news"])
+    }
+
     @Test func addressesNormalise() {
         #expect(RSSSubscriptions.normalize("feed://example.com/rss")?.absoluteString == "https://example.com/rss")
         #expect(RSSSubscriptions.normalize("feed:https://example.com/rss")?.absoluteString == "https://example.com/rss")

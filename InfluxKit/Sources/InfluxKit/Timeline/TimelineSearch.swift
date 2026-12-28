@@ -21,8 +21,7 @@ public struct TimelineSearch: Sendable, Hashable {
     public init(_ query: String) {
         var words: [String] = []
         for piece in query.split(whereSeparator: { $0.isWhitespace }) {
-            let trimmed = piece.trimmingCharacters(in: Self.droppedPunctuation)
-            let folded = TimelineFilter.fold(trimmed)
+            let folded = TimelineFilter.fold(String(piece)).trimmingCharacters(in: Self.droppedPunctuation)
             if !folded.isEmpty, !words.contains(folded) { words.append(folded) }
         }
         self.words = words
@@ -55,8 +54,9 @@ public struct TimelineSearch: Sendable, Hashable {
 
     /// Punctuation dropped from either end of a query word, in any
     /// script: an ellipsis or a full-width comma as well as a full stop.
-    /// `#` and `@` aren't in it, since they start tags and handles.
-    private static let droppedPunctuation = CharacterSet.punctuationCharacters.subtracting(CharacterSet(charactersIn: "#@"))
+    /// Keep tag and handle prefixes and the underscore, which the whole
+    /// word matcher treats as part of the word.
+    private static let droppedPunctuation = CharacterSet.punctuationCharacters.subtracting(CharacterSet(charactersIn: "#@_"))
 }
 
 /// A view's rows made ready to search: each row's words are folded once,

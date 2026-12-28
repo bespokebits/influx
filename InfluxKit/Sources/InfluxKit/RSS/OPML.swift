@@ -22,7 +22,8 @@ public enum OPML {
         let delegate = Delegate()
         parser.delegate = delegate
         parser.shouldResolveExternalEntities = false
-        guard parser.parse(), delegate.isOPML else {
+        // FoundationXML can return true after reporting a truncated file.
+        guard parser.parse(), parser.parserError == nil, delegate.isOPML else {
             throw Failure.notOPML
         }
         var seen = Set<String>()

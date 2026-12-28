@@ -57,6 +57,18 @@ private func finds(_ query: String, in row: TimelineRow) -> Bool {
         #expect(!finds("#swift", in: row(body: "Loving #SwiftUI today")))
     }
 
+    @Test func anUnderscoreIsPartOfAHandleOrWord() throws {
+        let tagged = row("tagged", body: "Read #daily_ and _news", handle: "@ana_@example.social")
+        let plain = row("plain", body: "Read #daily and news", handle: "@ana@example.social")
+        let rows = SearchableRows([tagged, plain])
+        for query in ["@ana_", "#daily_,", "«_news»", "＠ana＿", "＃daily＿"] {
+            let search = TimelineSearch(query)
+            #expect(search.matches(tagged))
+            #expect(!search.matches(plain))
+            #expect(try rows.results(for: search).map(\.mergeKey) == ["tagged"])
+        }
+    }
+
     @Test func anEmptyQueryFindsNothing() throws {
         #expect(TimelineSearch("").isEmpty)
         #expect(TimelineSearch("   ").isEmpty)

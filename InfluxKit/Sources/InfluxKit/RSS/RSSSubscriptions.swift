@@ -117,8 +117,8 @@ public struct RSSSubscriptions: Sendable {
             return nil
         }
         components.scheme = components.scheme?.lowercased()
-        // Port 80 was http's default; an upgraded address uses https's.
-        if upgraded, components.port == 80 { components.port = nil }
+        // The default port adds no identity, including before an HTTP upgrade.
+        if components.port == 443 || (upgraded && components.port == 80) { components.port = nil }
         components.host = host.lowercased()
         components.fragment = nil
         if components.path.isEmpty { components.path = "/" }
