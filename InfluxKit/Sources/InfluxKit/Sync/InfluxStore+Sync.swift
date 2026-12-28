@@ -519,6 +519,13 @@ enum SyncMerge {
         var state = try SyncRecordState.fetchOne(db, key: record.name)
         // Whether a change made here waits to go up through either carrier.
         let pendingHere = try state?.pending != nil || SyncServiceLog.isPending(db, name: record.name)
+        if pendingHere, let removed = state, removed.isDeleted,
+           try replaysRemovedPlace(record, removedAt: removed.modifiedAt, db) {
+            // The queued delete needs no server tag. An older build may
+            // have put this copy aside until it could read it.
+            if carrier == .iCloud { try UnreadSyncRecord.deleteOne(db, key: record.name) }
+            return
+        }
         // What this device held before, for the outboxes and the journal.
         let before = try Position.held(record.type, key: record.key, db)
 
@@ -714,7 +721,11 @@ enum SyncMerge {
             return
         }
         try removeLocal(state.type, key: state.key, db, at: now)
-        try state.delete(db)
+        if state.isDeleted {
+            try SyncWork.didDelete([name], db)
+        } else {
+            try state.delete(db)
+        }
         result.changed.insert(state.type)
     }
 
@@ -806,6 +817,25 @@ enum SyncMerge {
         // date so an appearance edit cannot win over a newer listing.
         resend = !keep && source != payload.source
         return keep ? .keptLocal : .tookRemote(modifiedAt: payload.modifiedAt)
+    }
+
+    /// A concurrent move can tie after a clock correction and arrive
+    /// before its restored view. This install's own moves necessarily
+    /// predate its pending deletion, even if the clock has since changed.
+    private static func replaysRemovedPlace(_ record: SyncRecord, removedAt: Date, _ db: Database) throws -> Bool {
+        guard SyncServiceLog.carried.contains(record.type),
+              SyncCoding.version(of: record.payload) <= record.type.payloadVersion else { return false }
+        let viewName = SyncRecord.name(type: .savedView, key: record.key)
+        guard let view = try SyncRecordState.fetchOne(db, key: viewName), view.isDeleted else { return false }
+        if record.type == .readingPlace {
+            guard let place = SyncCoding.decode(ReadingPlacePayload.self, from: record.payload),
+                  (0...ReadingPlace.largestMove).contains(place.move ?? 0) else { return false }
+            guard place.viewID == record.key else { return false }
+            if let device = place.device, device == (try SyncLog.device(db)) { return true }
+            return place.updatedAt < removedAt
+        }
+        guard let marker = SyncCoding.decode(LastReadMarkerPayload.self, from: record.payload) else { return false }
+        return marker.viewID == record.key && marker.updatedAt < removedAt
     }
 
     /// The furthest marker wins, by this device's order of rows. Two
@@ -1184,7 +1214,18 @@ enum SyncWork {
     }
 
     static func didDelete(_ names: [String], _ db: Database) throws {
-        _ = try SyncRecordState.filter(keys: names).filter(Column("isDeleted") == true).deleteAll(db)
+        guard !names.isEmpty else { return }
+        let removed = SyncRecordState.filter(keys: names).filter(Column("isDeleted") == true)
+        // Keep the individual deletion clock until both carriers finish.
+        // After a clock correction it can be ahead of the view tombstone.
+        if try SyncServiceLog.isOn(db) {
+            let waiting = "SELECT recordName FROM syncServiceRecord WHERE isDeleted AND pending IS NOT NULL"
+            try removed.filter(sql: "recordName IN (\(waiting))")
+                .updateAll(db, Column("pending").set(to: nil), Column("systemFields").set(to: nil))
+            try removed.filter(sql: "recordName NOT IN (\(waiting))").deleteAll(db)
+        } else {
+            try removed.deleteAll(db)
+        }
         // A copy kept of a record iCloud no longer has would bring it back.
         _ = try UnreadSyncRecord.filter(keys: names).deleteAll(db)
     }

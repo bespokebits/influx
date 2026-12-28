@@ -421,6 +421,133 @@ private struct Pair {
         SyncServicePlaces(store: store, client: server.client(sessions), keys: .test())
     }
 
+    @Test(arguments: [false, true], [false, true])
+    func deletingAViewAfterAnInterruptedSaveSurvivesTheNextFetch(cloudFirst: Bool, clockReset: Bool) async throws {
+        let server = FakePlaceServer()
+        let store = try InfluxStore.inMemory()
+        let source = Source(id: "rss:example", kind: .rss, title: "Example", url: "https://example.com/feed", colorIndex: 0)
+        try await store.save(sources: [source])
+        try await store.insert([Item(sourceID: source.id, remoteID: "1", kind: .article, mergeKey: "post:001",
+                                     authorName: "", authorHandle: "", body: "One", publishedAt: simStart, fetchedAt: simStart)])
+        try await Self.carrier(server, store: store).sync()
+        let view = SavedView(id: "gone", name: "Reading", sourceIDs: [source.id], sortIndex: 0)
+        try await store.save(view: view)
+        let moved = Date() + (clockReset ? 3_600 : 0)
+        try await store.moveReadingPlace(viewID: view.id, to: (simStart, "post:001"), at: moved)
+        try #require(try await store.moveLastReadMarker(viewID: view.id, to: (simStart, "post:001"), at: moved))
+
+        // The server commits both, but the app closes before storing the reply.
+        let outgoing = try await store.syncServiceOutgoing()
+        let saves = try outgoing.saving.map { change in
+            let place = try SyncServicePlaceSeal.seal(change.record, key: .test(), cipher: .fake())
+            return SealedPlaceSave(id: place.id, sealed: place.sealed, tag: nil)
+        }
+        _ = try await server.client(FakeSyncSessions()).putPlaces(SealedPlaceChanges(save: saves, delete: []))
+        try #require(server.held.count == 2)
+
+        // Remove the view offline. The restarted carrier reads those old
+        // saves before it can send either deletion.
+        try await store.deleteView(id: view.id)
+        try #require(try await store.syncServiceOutgoing().deleting.count == 2)
+        let names = outgoing.saving.map(\.record.name)
+        if cloudFirst {
+            // iCloud can deliver the old saves too, then confirm its own
+            // deletions while the other carrier is still offline.
+            let copies = outgoing.saving.map { FetchedSyncRecord(record: $0.record, systemFields: Data([1])) }
+            _ = try await store.mergeSyncRecords(copies)
+            #expect(try await store.readingPlace(viewID: view.id) == nil)
+            #expect(try await store.lastReadMarker(viewID: view.id) == nil)
+            let deletes = try await store.pendingSyncChanges().filter { $0.isDeletion && names.contains($0.name) }
+            #expect(deletes.count == 2)
+            try await store.didDeleteSyncRecords(named: deletes.map(\.name))
+            #expect(try await !store.pendingSyncChanges().contains { names.contains($0.name) })
+        }
+        try await Self.carrier(server, store: store).sync()
+        #expect(try await store.readingPlace(viewID: view.id) == nil)
+        #expect(try await store.lastReadMarker(viewID: view.id) == nil)
+        #expect(server.held.count == 0)
+        #expect(try await store.syncServiceOutgoing().deleting.isEmpty)
+        if !cloudFirst {
+            #expect(try await store.pendingSyncChanges().filter { $0.isDeletion && names.contains($0.name) }.count == 2)
+            _ = try await store.mergeSyncRecords([], deletions: names)
+        }
+        let remaining = try await store.writer.read { try SyncRecordState.filter(keys: names).fetchCount($0) }
+        #expect(remaining == 0)
+    }
+
+    @Test func aNewerPlaceVersionStillProtectsTheRecordOfARemovedView() async throws {
+        let store = try InfluxStore.inMemory()
+        let view = SavedView(id: "gone", name: "Reading", sourceIDs: [], sortIndex: 0)
+        try await store.save(view: view)
+        try await store.moveReadingPlace(viewID: view.id, to: (simStart, "post:001"))
+        let name = SyncRecord.name(type: .readingPlace, key: view.id)
+        let copy = try #require(try await store.syncRecordToSend(named: name)).record
+        try await store.deleteView(id: view.id)
+        var future = copy
+        var fields = try #require(try JSONSerialization.jsonObject(with: copy.payload) as? [String: Any])
+        fields["v"] = 99
+        future.payload = try JSONSerialization.data(withJSONObject: fields)
+        let result = try await store.mergeSyncRecords([FetchedSyncRecord(record: future, systemFields: Data([1]))])
+        #expect(result.unread == 1)
+        #expect(try await !store.pendingSyncChanges().contains { $0.name == name })
+
+        _ = try await store.mergeSyncRecords([FetchedSyncRecord(record: copy, systemFields: Data([2]))])
+        #expect(try await store.pendingSyncChanges().contains { $0.name == name && $0.isDeletion })
+        #expect(try await store.readingPlace(viewID: view.id) == nil)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func aNewerPlaceCanArriveBeforeItsRestoredView(placeFirst: Bool, clockReset: Bool) async throws {
+        let store = try InfluxStore.inMemory()
+        let other = try InfluxStore.inMemory()
+        let view = SavedView(id: "gone", name: "Reading", sourceIDs: [], sortIndex: 0)
+        try await store.save(view: view)
+        let now = Date() + 60
+        let first = now + (clockReset ? 3_600 : -10)
+        try await store.moveReadingPlace(viewID: view.id, to: (simStart, "post:001"), at: first)
+        let name = SyncRecord.name(type: .readingPlace, key: view.id)
+        let initial = try #require(try await store.syncRecordToSend(named: name)).record
+        _ = try await other.mergeSyncRecords([FetchedSyncRecord(record: initial, systemFields: Data([1]))])
+        // After a clock reset, each device advances the same old clock
+        // by one tick, one for the removal and one for the second move.
+        try await store.deleteView(id: view.id, at: now)
+        try await other.moveReadingPlace(viewID: view.id, to: (simStart + 5, "post:002"), at: now + 60)
+        let edited = SavedViewPayload(view: view, modifiedAt: now + 30)
+        let saved = SyncRecord(type: .savedView, key: view.id, payload: try SyncCoding.encode(edited, for: .savedView))
+        let place = try #require(try await other.syncRecordToSend(named: name)).record
+        let records = placeFirst ? [place, saved] : [saved, place]
+        _ = try await store.mergeSyncRecords(records.map { FetchedSyncRecord(record: $0, systemFields: Data([1])) })
+        #expect(try await store.readingPlace(viewID: view.id)?.mergeKey == "post:002")
+        #expect(try await !store.pendingSyncChanges().contains { $0.name == place.name && $0.isDeletion })
+    }
+
+    @Test func aReplayedMoveFromThisDeviceCannotTieItsOwnRemoval() async throws {
+        let store = try InfluxStore.inMemory()
+        try await store.startSyncServiceCarrier(server: "example", readerID: "one", keyID: "k")
+        let other = try InfluxStore.inMemory()
+        let view = SavedView(id: "gone", name: "Reading", sourceIDs: [], sortIndex: 0)
+        try await store.save(view: view)
+        let name = SyncRecord.name(type: .readingPlace, key: view.id)
+        let now = Date()
+        try await store.moveReadingPlace(viewID: view.id, to: (simStart, "one"), at: now + 3_600)
+        let initial = try #require(try await store.syncRecordToSend(named: name)).record
+        _ = try await other.mergeSyncRecords([FetchedSyncRecord(record: initial, systemFields: Data([1]))])
+        // Both clocks go back. This device moves twice and loses the
+        // receipt. The other moves once, farther along, and wins.
+        try await store.moveReadingPlace(viewID: view.id, to: (simStart + 1, "two"), at: now)
+        try await store.moveReadingPlace(viewID: view.id, to: (simStart + 2, "three"), at: now)
+        let lost = try #require(try await store.syncServiceOutgoing().saving.first).record
+        try await other.moveReadingPlace(viewID: view.id, to: (simStart + 3, "four"), at: now)
+        let fresh = try #require(try await other.syncRecordToSend(named: name)).record
+        _ = try await store.mergeSyncRecords([FetchedSyncRecord(record: fresh, systemFields: Data([2]))])
+        try #require(try await store.readingPlace(viewID: view.id)?.mergeKey == "four")
+        try await store.deleteView(id: view.id, at: now)
+        let replay = FetchedSyncRecord(record: lost, systemFields: Data([3]))
+        _ = try await store.mergeSyncServiceRecords([replay], deletions: [], cursor: "1")
+        #expect(try await store.readingPlace(viewID: view.id) == nil)
+        #expect(try await store.syncServiceOutgoing().deleting.count == 1)
+    }
+
     enum Interruption: CaseIterable, Sendable {
         case anotherDevice, newerSave, changedReader, changedServer, changedKey, failedWrite
     }

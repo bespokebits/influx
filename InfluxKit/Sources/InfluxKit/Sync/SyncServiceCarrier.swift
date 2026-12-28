@@ -142,6 +142,7 @@ enum SyncServiceWork {
            state.server == server, state.readerID == readerID, state.keyID == keyID {
             return false
         }
+        try forgetConfirmedRemovals(db)
         try SyncServiceRecordState.deleteAll(db)
         try db.execute(sql: "DELETE FROM syncServiceHistory")
         try SyncServiceCarrierState(server: server, readerID: readerID, keyID: keyID, cursor: nil).upsert(db)
@@ -154,6 +155,7 @@ enum SyncServiceWork {
     /// Stops carrying places: forgets the carrier's state and outbox.
     static func stop(_ db: Database, at now: Date) throws {
         guard try SyncServiceLog.isOn(db) else { return }
+        try forgetConfirmedRemovals(db)
         try SyncServiceRecordState.deleteAll(db)
         try db.execute(sql: "DELETE FROM syncServiceHistory")
         try SyncServiceCarrierState.deleteAll(db)
@@ -251,7 +253,17 @@ enum SyncServiceWork {
 
     /// Deletions the server confirmed. A record changed here since stays.
     static func didDelete(_ names: [String], _ db: Database) throws {
+        guard !names.isEmpty else { return }
+        try forgetConfirmedRemovals(db, names: names)
         _ = try SyncServiceRecordState.filter(keys: names).filter(Column("isDeleted") == true).deleteAll(db)
+    }
+
+    /// A place deletion that iCloud already confirmed kept its clock
+    /// only for this carrier's outstanding deletion.
+    private static func forgetConfirmedRemovals(_ db: Database, names: [String]? = nil) throws {
+        let removed = SyncRecordState.filter(Column("isDeleted") == true && Column("pending") == nil)
+            .filter(sql: "recordName IN (SELECT recordName FROM syncServiceRecord WHERE isDeleted)")
+        try (names.map { removed.filter(keys: $0) } ?? removed).deleteAll(db)
     }
 
     /// Records the server no longer has: sent again as new.
@@ -292,6 +304,7 @@ enum SyncServiceWork {
                 try row.upsert(db)
                 result.toSend.append(PendingSyncChange(name: name, type: row.type, isDeletion: false))
             } else {
+                if row.isDeleted { try forgetConfirmedRemovals(db, names: [name]) }
                 try row.delete(db)
             }
         }
