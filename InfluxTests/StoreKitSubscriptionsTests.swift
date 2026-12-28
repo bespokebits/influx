@@ -45,9 +45,9 @@ struct StoreKitSubscriptionsTests {
         FileHandle.standardError.write(Data("INFLUX-STEP \(name)\n".utf8))
     }
 
-    /// Polls `condition` until it holds, for at most `seconds`.
-    static func eventually(_ seconds: Int = 15, _ condition: () async -> Bool) async -> Bool {
-        for _ in 0..<(seconds * 20) {
+    /// Polls `condition` until it holds, for up to 15 seconds.
+    static func eventually(_ condition: () async -> Bool) async -> Bool {
+        for _ in 0..<300 {
             if await condition() { return true }
             try? await Task.sleep(for: .milliseconds(50))
         }

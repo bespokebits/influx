@@ -32,12 +32,12 @@ import InfluxKit
         let feeds: Feeds
     }
 
-    static func rig(apple: StubAppleSignIn = StubAppleSignIn()) async throws -> Rig {
+    static func rig() async throws -> Rig {
         let store = try InfluxStore.inMemory()
         try await store.save(sources: [feed])
         let server = StubSyncServer()
         let service = SyncService(server: SyncServiceStub.server, store: store, credentials: InMemoryCredentialStore(),
-                                  placeKeys: SyncServiceStub.placeKeys(), http: server, apple: apple, transport: nil)
+                                  placeKeys: SyncServiceStub.placeKeys(), http: server, apple: StubAppleSignIn(), transport: nil)
         service.start()
         let direct = Direct()
         let feeds = Feeds(store: store, isSample: false, syncFeeds: service.feeds, direct: direct)

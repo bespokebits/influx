@@ -25,17 +25,6 @@ import InfluxKit
         func take(_ request: TimelineItems.Request) { taken.append(request) }
     }
 
-    /// Runs `body` with the remembered view put back after, since `Views`
-    /// keeps its choice in the defaults.
-    private func keepingSelection(_ body: () async throws -> Void) async rethrows {
-        let key = "InfluxSelectedView"
-        let before = UserDefaults.standard.string(forKey: key)
-        defer {
-            if let before { UserDefaults.standard.set(before, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
-        }
-        try await body()
-    }
-
     @Test func thisBuildRegistersItsOwnScheme() throws {
         let types = try #require(Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]])
         let schemes = types.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }

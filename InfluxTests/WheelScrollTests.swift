@@ -64,70 +64,67 @@ struct WheelScrollTests {
     @Test func aDirectScrollCancelsAnInFlightAnimatedScroll() async throws {
         UserDefaults.standard.register(defaults: ["InfluxShowScrollDiagnostics": true])
         defer { UserDefaults.standard.register(defaults: ["InfluxShowScrollDiagnostics": false]) }
-        let controller = TimelineViewController(app: .sample(count: 200), viewID: "all",
-                                                jumps: TimelineJumps(), items: TimelineItems())
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 900),
-                              styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentViewController = controller
-        window.makeKeyAndOrderFront(nil)
-        defer {
-            controller.tearDown()
-            window.close()
-        }
-        let scrollView = controller.scrollView
-        try await wait("the sample timeline to load") {
-            (scrollView.documentView?.frame.height ?? 0) > scrollView.contentSize.height * 5
-        }
-        let start: CGFloat = 1_000
-        let animatedTarget: CGFloat = 1_400
-        let directTarget: CGFloat = 3_000
-        controller.setViewportTop(start, animated: false)
-        #expect(abs(controller.viewportTop - start) < 1)
+        try await withTimeline(visible: true) { controller in
+            let scrollView = controller.scrollView
+            let start: CGFloat = 1_000
+            let animatedTarget: CGFloat = 1_400
+            let directTarget: CGFloat = 3_000
+            controller.setViewportTop(start, animated: false)
+            #expect(abs(controller.viewportTop - start) < 1)
 
-        // Start a real AppKit clip-view animation directly so the test still
-        // exercises cancellation on headless runners whose windows report
-        // occluded.
-        let clip = scrollView.contentView
-        let targetOrigin = NSPoint(x: 0, y: animatedTarget - scrollView.contentInsets.top)
-        NSAnimationContext.runAnimationGroup({ context in
-            context.duration = 0.25
-            clip.animator().setBoundsOrigin(targetOrigin)
-        }, completionHandler: nil)
-        try await Task.sleep(for: .milliseconds(40))
-        #expect(abs(controller.viewportTop - animatedTarget) > 1)
-        controller.setViewportTop(directTarget, animated: false)
-        #expect(abs(controller.viewportTop - directTarget) < 1)
+            // Start a real AppKit clip-view animation directly so the test still
+            // exercises cancellation on headless runners whose windows report
+            // occluded.
+            let clip = scrollView.contentView
+            let targetOrigin = NSPoint(x: 0, y: animatedTarget - scrollView.contentInsets.top)
+            NSAnimationContext.runAnimationGroup({ context in
+                context.duration = 0.25
+                clip.animator().setBoundsOrigin(targetOrigin)
+            }, completionHandler: nil)
+            try await Task.sleep(for: .milliseconds(40))
+            #expect(abs(controller.viewportTop - animatedTarget) > 1)
+            controller.setViewportTop(directTarget, animated: false)
+            #expect(abs(controller.viewportTop - directTarget) < 1)
 
-        // Wait past the 0.25 s animation duration: the cancelled animation must
-        // not snap the viewport back to `animatedTarget`.
-        try await Task.sleep(for: .milliseconds(400))
-        #expect(abs(controller.viewportTop - directTarget) < 1)
+            // Wait past the 0.25 s animation duration: the cancelled animation must
+            // not snap the viewport back to `animatedTarget`.
+            try await Task.sleep(for: .milliseconds(400))
+            #expect(abs(controller.viewportTop - directTarget) < 1)
 
-        // Exercise real input on the same timeline. The cancelled animation
-        // and any late row updates must leave the reader where they scrolled.
-        controller.resetDiagnostics()
-        let beforeWheel = controller.viewportTop
-        for _ in 0..<5 {
-            scrollView.scrollWheel(with: try wheel(lines: -3))
-            try await Task.sleep(for: .milliseconds(66))
+            // Exercise real input on the same timeline. The cancelled animation
+            // and any late row updates must leave the reader where they scrolled.
+            controller.resetDiagnostics()
+            let beforeWheel = controller.viewportTop
+            for _ in 0..<5 {
+                scrollView.scrollWheel(with: try wheel(lines: -3))
+                try await Task.sleep(for: .milliseconds(66))
+            }
+            try await Task.sleep(for: .milliseconds(500))
+            #expect(controller.viewportTop - beforeWheel >= 15 * TimelineScrollView.wheelLineScroll * 0.9)
+            let beforeTrackpad = controller.viewportTop
+            scrollView.scrollWheel(with: try pixels(-120))
+            try await wait("the trackpad to move the timeline") { controller.viewportTop > beforeTrackpad }
+            #expect(controller.viewportTop > beforeTrackpad)
+            #expect(controller.diagnosticsText?.contains("hitch") == true)
         }
-        try await Task.sleep(for: .milliseconds(500))
-        #expect(controller.viewportTop - beforeWheel >= 15 * TimelineScrollView.wheelLineScroll * 0.9)
-        let beforeTrackpad = controller.viewportTop
-        scrollView.scrollWheel(with: try pixels(-120))
-        try await wait("the trackpad to move the timeline") { controller.viewportTop > beforeTrackpad }
-        #expect(controller.viewportTop > beforeTrackpad)
-        #expect(controller.diagnosticsText?.contains("hitch") == true)
     }
 
     @Test func anOffScreenWindowMovesImmediatelyWhenAskedToAnimate() async throws {
+        try await withTimeline(visible: false) { controller in
+            let target: CGFloat = 1_500
+            controller.setViewportTop(target, animated: true)
+            #expect(abs(controller.viewportTop - target) < 1)
+        }
+    }
+
+    private func withTimeline(visible: Bool, _ check: @MainActor (TimelineViewController) async throws -> Void) async throws {
         let controller = TimelineViewController(app: .sample(count: 200), viewID: "all",
                                                 jumps: TimelineJumps(), items: TimelineItems())
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 720, height: 900),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentViewController = controller
+        if visible { window.makeKeyAndOrderFront(nil) }
         defer {
             controller.tearDown()
             window.close()
@@ -136,9 +133,7 @@ struct WheelScrollTests {
         try await wait("the sample timeline to load") {
             (scrollView.documentView?.frame.height ?? 0) > scrollView.contentSize.height * 5
         }
-        let target: CGFloat = 1_500
-        controller.setViewportTop(target, animated: true)
-        #expect(abs(controller.viewportTop - target) < 1)
+        try await check(controller)
     }
 
     // MARK: -
