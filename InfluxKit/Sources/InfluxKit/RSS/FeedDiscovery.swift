@@ -24,8 +24,8 @@ enum FeedDiscovery {
                 base = url.absoluteURL
                 continue
             }
-            let rel = Set((attributes["rel"] ?? "").lowercased().split(separator: " ").map(String.init))
-            let type = (attributes["type"] ?? "").lowercased()
+            let rel = (attributes["rel"] ?? "").lowercased().split(whereSeparator: \.isWhitespace)
+            let type = FeedParser.mimeType(attributes["type"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard rel.contains("alternate"), feedTypes.contains(type),
                   let href = attributes["href"].map(HTMLText.decodeEntities),
                   let url = URL(string: href.trimmingCharacters(in: .whitespaces), relativeTo: base)?.absoluteURL,

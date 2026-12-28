@@ -456,6 +456,32 @@ private let feedSource = Source(id: "rss:https://sixcolors.com/feed/", kind: .rs
 }
 
 @Suite struct Discovery {
+    @Test(arguments: [
+        #"rel="alternate" type="Application/RSS+XML; charset=utf-8""#,
+        "rel=\"alternate\t\" type=\"application/rss+xml\"",
+        "rel=\"alternate\" type=\"\n application/rss+xml\n; charset=utf-8\"",
+    ])
+    func aMovedSiteCanAdvertiseItsFeedWithParametersOrWhitespace(attributes: String) async throws {
+        let html = """
+        <head>
+        <link rel="alternate" type="application/json; charset=utf-8" href="api">
+        <link \(attributes) href="news/daily">
+        </head>
+        """
+        let feed = "https://example.com/new/news/daily"
+        let client = FakeHTTPClient(routes: [
+            "https://example.com/old": .init(status: 301, headers: ["Location": "/new/"]),
+            "https://example.com/new/": .init(text: html),
+            feed: .init(text: "<rss><channel><title>Daily</title><item><title>One</title></item></channel></rss>"),
+        ])
+        let store = try InfluxStore.inMemory()
+        let subscriptions = RSSSubscriptions(store: store, connector: RSSConnector(client: client, resolver: .testing(client)))
+        let source = try await subscriptions.add("https://example.com/old", now: t0)
+        #expect(source.url == feed)
+        #expect(try await store.rows().count == 1)
+        #expect(!client.requests.contains { $0.url?.path == "/new/api" })
+    }
+
     @Test func linkTagsInTheHeadAreFound() {
         let html = """
         <!doctype html><html><head>
