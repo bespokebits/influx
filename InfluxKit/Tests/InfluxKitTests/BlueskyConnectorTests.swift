@@ -71,13 +71,16 @@ private func query(_ request: URLRequest, _ name: String) -> String? {
 }
 
 /// A feed page of posts at the given minutes before `now`, newest first.
-private func feedPage(_ minutesAgo: [Int], cursor: String?) -> Data {
+private func feedPage(_ minutesAgo: [Int], cursor: String?, muted: Set<Int> = []) -> Data {
     let feed = minutesAgo.map { minutes -> [String: Any] in
+        let name = muted.contains(minutes) ? "muted" : "ana"
+        var author: [String: Any] = ["did": "did:plc:\(name)", "handle": "\(name).test"]
+        if muted.contains(minutes) { author["viewer"] = ["muted": true] }
         let date = ATDate.format(now.addingTimeInterval(TimeInterval(-60 * minutes)))
         return [
             "post": [
-                "uri": "at://did:plc:ana/app.bsky.feed.post/m\(minutes)", "cid": "c\(minutes)",
-                "author": ["did": "did:plc:ana", "handle": "ana.test"],
+                "uri": "at://did:plc:\(name)/app.bsky.feed.post/m\(minutes)", "cid": "c\(minutes)",
+                "author": author,
                 "record": ["text": "\(minutes) minutes ago", "createdAt": date],
                 "indexedAt": date,
             ],
@@ -632,6 +635,87 @@ private func fetchRequest(_ direction: FetchDirection, cursor: String? = nil) ->
         #expect(page.newer == Cursor(rawValue: ATDate.format(now.addingTimeInterval(-60))))
     }
 
+    @Test func rankedFeedStartsAfterMutedAndExpiredPosts() async throws {
+        let http = FakeHTTPClient { request in
+            switch query(request, "cursor") {
+            case nil: .init(body: feedPage([1, 8 * 24 * 60], cursor: "p2", muted: [1]))
+            case "p2": .init(body: feedPage([2], cursor: "p3"))
+            default: .init(status: 500)
+            }
+        }
+        let store = try InfluxStore.inMemory()
+        try await store.save(sources: [cats])
+        let result = try await Refresher(store: store).refresh(cats, with: makeConnector(http), now: now)
+        #expect(result == .fetched(newItems: 1))
+        #expect(try await store.rows().map(\.body) == ["2 minutes ago"])
+        #expect(try await store.fetchState(sourceID: cats.id)?.olderCursor == Cursor(rawValue: "p3"))
+        #expect(http.requests.count == 2)
+    }
+
+    @Test func aMutedPageCannotStrandTheFirstVisiblePost() async throws {
+        for source in [following, cats] {
+            let http = FakeHTTPClient { request in
+                switch query(request, "cursor") {
+                case nil: .init(body: feedPage([1], cursor: "p2", muted: [1]))
+                case "p2": .init(body: feedPage([2], cursor: "p3"))
+                case "p3": .init(body: feedPage([3], cursor: "p4", muted: [3]))
+                case "p4": .init(body: feedPage([4], cursor: nil))
+                default: .init(status: 500)
+                }
+            }
+            let connector = try makeConnector(http)
+            let first = try await connector.fetch(fetchRequest(.newer), from: source)
+            #expect(first.items.map(\.body) == ["2 minutes ago"])
+            #expect(first.older == Cursor(rawValue: "p3"))
+            let older = try await connector.fetch(fetchRequest(.older, cursor: "p3"), from: source)
+            #expect(older.items.map(\.body) == ["4 minutes ago"])
+            #expect(older.older == nil)
+            #expect(http.requests.count == 4)
+        }
+    }
+
+    @Test func mutedPagesStillStopAtRetentionAndRepeatedCursors() async throws {
+        let http = FakeHTTPClient { _ in .init(body: feedPage([8 * 24 * 60], cursor: "old", muted: [8 * 24 * 60])) }
+        let expired = try await makeConnector(http).fetch(fetchRequest(.newer), from: following)
+        #expect(expired.items.isEmpty)
+        #expect(expired.older == nil)
+        #expect(http.requests.count == 1)
+        let loop = FakeHTTPClient { _ in .init(body: feedPage([1], cursor: "again", muted: [1])) }
+        let older = try await makeConnector(loop).fetch(fetchRequest(.older, cursor: "again"), from: following)
+        #expect(older.older == nil)
+        #expect(loop.requests.count == 1)
+    }
+
+    @Test func followingCrossesAnEmptyPageAndATieAtTheOldCursor() async throws {
+        let since = ATDate.format(now.addingTimeInterval(-60 * 5))
+        let http = FakeHTTPClient { request in
+            switch query(request, "cursor") {
+            case nil: return .init(body: feedPage([1], cursor: "p2"))
+            case "p2": return .init(body: feedPage([], cursor: "p3"))
+            case "p3": return .init(body: feedPage([3, 5], cursor: "p4"))
+            case "p4":
+                // Another post at the same time as the last one we held.
+                let page = String(decoding: feedPage([5, 6], cursor: "p5"), as: UTF8.self)
+                return .init(text: page.replacingOccurrences(of: "m5", with: "tied"))
+            default: return .init(status: 500)
+            }
+        }
+        let page = try await makeConnector(http).fetch(fetchRequest(.newer, cursor: since), from: following)
+        #expect(page.items.contains { $0.remoteID.hasSuffix("/m3") })
+        #expect(page.items.contains { $0.remoteID.hasSuffix("/tied") })
+        #expect(http.requests.count == 4)
+        #expect(page.newer == Cursor(rawValue: ATDate.format(now.addingTimeInterval(-60))))
+    }
+
+    @Test func anEmptyPageWithARepeatedCursorStops() async throws {
+        let http = FakeHTTPClient { _ in .init(body: feedPage([], cursor: "same")) }
+        let since = ATDate.format(now.addingTimeInterval(-60 * 5))
+        let page = try await makeConnector(http).fetch(fetchRequest(.newer, cursor: since), from: following)
+        #expect(page.items.isEmpty)
+        #expect(page.newer == Cursor(rawValue: since))
+        #expect(http.requests.count == 2)
+    }
+
     @Test func nothingNewKeepsTheCursor() async throws {
         let http = FakeHTTPClient { _ in .init(body: feedPage([], cursor: nil)) }
         let page = try await makeConnector(http).fetch(fetchRequest(.newer, cursor: "2026-10-24T00:00:00.000Z"), from: following)
@@ -672,9 +756,18 @@ private func fetchRequest(_ direction: FetchDirection, cursor: String? = nil) ->
         #expect(try await connector.fetch(fetchRequest(.older), from: cats).older == Cursor(rawValue: "p2"))
         #expect(try await connector.fetch(fetchRequest(.older), from: following).older == nil)
 
-        // Even a page of nothing but old posts keeps a ranked feed's cursor.
-        let allOld = FakeHTTPClient { _ in .init(body: feedPage([eightDays, eightDays + 1], cursor: "p9")) }
-        #expect(try await makeConnector(allOld).fetch(fetchRequest(.older), from: cats).older == Cursor(rawValue: "p9"))
+        // The server's cursor leads past a ranked page of nothing but old posts.
+        let allOld = FakeHTTPClient { request in
+            switch query(request, "cursor") {
+            case nil: .init(body: feedPage([eightDays, eightDays + 1], cursor: "p8"))
+            case "p8": .init(body: feedPage([4], cursor: "p9"))
+            default: .init(status: 500)
+            }
+        }
+        let older = try await makeConnector(allOld).fetch(fetchRequest(.older), from: cats)
+        #expect(older.older == Cursor(rawValue: "p9"))
+        #expect(older.items.map(\.body) == ["4 minutes ago"])
+        #expect(allOld.requests.count == 2)
     }
 
     @Test func imagesWithoutASizeAreSizedBeforeTheyAreStored() async throws {

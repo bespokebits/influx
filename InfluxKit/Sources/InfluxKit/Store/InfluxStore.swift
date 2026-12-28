@@ -1143,7 +1143,7 @@ public final class InfluxStore: Sendable {
                     SELECT id, ? FROM item WHERE sourceID = ? AND remoteID = ? AND kind = ?
                     """, arguments: [body, sourceID, remoteID, Item.Kind.article.rawValue])
             }
-            let next = state.recording(page, direction: request.direction, at: request.now)
+            let next = state.recording(page, direction: request.direction, at: request.now, isStream: request.isStream)
             // A state that moved only its times is left for a while, so a
             // page of posts already stored wakes nothing that observes it.
             if state.needsRecording(next, at: request.now) {

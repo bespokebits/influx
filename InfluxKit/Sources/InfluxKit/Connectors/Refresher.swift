@@ -140,9 +140,9 @@ public struct Refresher: Sendable {
     /// Whether storing `page` would change nothing but the state's times,
     /// and those were recorded recently enough
     /// (`SourceFetchState.needsRecording`).
-    static func isUnchanged(_ page: FetchedPage, state: SourceFetchState, direction: FetchDirection, now: Date) -> Bool {
+    static func isUnchanged(_ page: FetchedPage, state: SourceFetchState, direction: FetchDirection, now: Date, isStream: Bool = false) -> Bool {
         guard page.items.isEmpty, page.movedTo == nil, page.articleIcon == nil, page.feedTitle == nil else { return false }
-        return !state.needsRecording(state.recording(page, direction: direction, at: now), at: now)
+        return !state.needsRecording(state.recording(page, direction: direction, at: now, isStream: isStream), at: now)
     }
 
     /// Fetches `sources` a few at a time and returns each one's outcome by
@@ -312,7 +312,7 @@ public struct Refresher: Sendable {
         request.isStream = true
         var page = Self.inWindow(FetchedPage(items: items, newer: advancing(state.newerCursor), older: state.olderCursor), for: source, request: request)
         page.isBeforeFirstFetch = !state.hasFetchedItems
-        if Self.isUnchanged(page, state: state, direction: .newer, now: now) {
+        if Self.isUnchanged(page, state: state, direction: .newer, now: now, isStream: true) {
             return .stored(newItems: 0)
         }
         return .stored(newItems: try await store.record(page, for: request, sourceID: source.id))

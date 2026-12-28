@@ -320,6 +320,29 @@ private let homeLink = #"<https://example.social/api/v1/timelines/home?limit=40&
         #expect(page.items.map(\.boostedBy) == ["Cy :blobcat:"])
     }
 
+    @Test func aShortPageWithANewerLinkDoesNotEndReconnectEarly() async throws {
+        let http = FakeHTTPClient { request in
+            switch query(request)["min_id"] {
+            case nil: return json([statusJSON("10")])
+            case "10":
+                // A small instance page, or the one post left after filtering.
+                let link = #"<https://example.social/api/v1/timelines/home?min_id=11>; rel="prev""#
+                return .init(headers: ["Link": link], body: json([statusJSON("11")]).body)
+            case "11": return json([statusJSON("12")])
+            default: return .init(status: 500)
+            }
+        }
+        let store = try InfluxStore.inMemory()
+        try await store.save(sources: [home])
+        let refresher = Refresher(store: store)
+        _ = try await refresher.refresh(home, with: connector(http), now: fetchedAt)
+        let reconnect = try await refresher.refresh(home, with: connector(http), now: fetchedAt + 60)
+        #expect(reconnect == .fetched(newItems: 2))
+        #expect(try await store.remoteIDs(sourceID: home.id) == ["10", "11", "12"])
+        #expect(try await store.fetchState(sourceID: home.id)?.newerCursor == Cursor(rawValue: "12"))
+        #expect(http.requests.count == 3)
+    }
+
     @Test func emptyNewerPageKeepsTheCursor() async throws {
         let http = replay(["/api/v1/timelines/home": .init(text: "[]")])
         let page = try await connector(http).fetch(request(.newer, "500"), from: home)

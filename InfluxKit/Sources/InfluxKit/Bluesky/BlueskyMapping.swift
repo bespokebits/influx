@@ -13,7 +13,26 @@ enum BlueskyMapping {
     /// stored: sizes the app view didn't give.
     static func mapped(_ page: FeedPage, sourceID: String, fetchedAt: Date) -> [Mapped] {
         page.feed.compactMap { entry in
-            item(entry, sourceID: sourceID, fetchedAt: fetchedAt).map { Mapped(item: $0, lookups: Media.of(entry.post.embed).lookups) }
+            guard !isMuted(entry) else { return nil }
+            return item(entry, sourceID: sourceID, fetchedAt: fetchedAt).map { Mapped(item: $0, lookups: Media.of(entry.post.embed).lookups) }
+        }
+    }
+
+    /// A scoped mute belongs to the account doing the quoting or reposting.
+    /// Apply it to feeds, leaving explicitly opened or saved posts available.
+    private static func isMuted(_ entry: FeedViewPost) -> Bool {
+        if case .repost(let by, _, _) = entry.reason,
+           by.viewer?.muted == true || by.viewer?.mutedOnlyReposts == true { return true }
+        let viewer = entry.post.author.viewer
+        if viewer?.muted == true { return true }
+        return viewer?.mutedOnlyQuoteposts == true && entry.post.embed.map(isQuote) == true
+    }
+
+    private static func isQuote(_ embed: Embed) -> Bool {
+        switch embed {
+        case .record(.post), .record(.unavailablePost),
+             .recordWithMedia(.post, _), .recordWithMedia(.unavailablePost, _): return true
+        default: return false
         }
     }
 
@@ -289,7 +308,8 @@ enum BlueskyMapping {
                 guard uri.hasPrefix("at://") else { return nil }
                 return .unavailable(url: BlueskyMapping.webURL(postURI: uri))
             }
-            guard case .post(let uri, let author, let quoted, _) = record else { return nil }
+            guard case .post(let uri, let author, let quoted, let embeds) = record, author.viewer?.muted != true else { return nil }
+            if author.viewer?.mutedOnlyQuoteposts == true, embeds.contains(where: isQuote) { return nil }
             return Item.Quote(
                 mergeKey: uri, url: BlueskyMapping.webURL(postURI: uri),
                 authorName: author.name, authorHandle: "@" + author.handle, body: quoted.text

@@ -42,9 +42,16 @@ struct FeedViewPost: Decodable, Sendable {
 
 /// `app.bsky.actor.defs#profileViewBasic`
 struct ProfileBasic: Decodable, Sendable, Hashable {
+    struct Viewer: Decodable, Sendable, Hashable {
+        var muted: Bool?
+        var mutedOnlyReposts: Bool?
+        var mutedOnlyQuoteposts: Bool?
+    }
+
     var did: String
     var handle: String
     var displayName: String?
+    var viewer: Viewer?
     /// The profile picture's address on the app view's CDN.
     var avatar: String?
 

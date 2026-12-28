@@ -69,11 +69,11 @@ public struct MastodonConnector: Connector {
         let items = await self.items(from: result.statuses, sourceID: source.id, fetchedAt: request.now, stored: request.storedRemoteIDs)
         var fetched = FetchedPage(items: items, newer: newer, older: older)
         if request.direction == .newer, let cursor = request.cursor, let newest {
-            // A quarter of a page, not a full one: some instances send at most
-            // 20, and drop deleted statuses after they cut the page. The newest
-            // must be past the cursor, or an instance that ignores `min_id`
-            // would be asked the same thing over and over.
-            fetched.hasNewer = ids.count * 4 >= MastodonClient.pageSize && Self.isOrdered(cursor.rawValue, newest)
+            // A filtered page can be short even while the instance offers
+            // a newer page. Keep the size fallback for missing links and
+            // always require progress if the instance ignores min_id.
+            fetched.hasNewer = (result.newer != nil || ids.count * 4 >= MastodonClient.pageSize)
+                && Self.isOrdered(cursor.rawValue, newest)
         }
         return fetched
     }

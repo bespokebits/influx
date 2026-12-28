@@ -22,6 +22,85 @@ private func date(_ text: String) -> Date {
 }
 
 @Suite struct BlueskyMapping_ {
+    @Test func accountMutesRespectPostKindAndHideQuotedMedia() throws {
+        func actor(_ name: String, _ flag: String? = nil) -> [String: Any] {
+            var profile: [String: Any] = ["did": "did:plc:\(name)", "handle": "\(name).example.com"]
+            if let flag { profile["viewer"] = [flag: true] }
+            return profile
+        }
+        let date = ATDate.format(fetchedAt)
+        let hidden = actor("hidden", "muted")
+        let noReposts = actor("originals", "mutedOnlyReposts")
+        let noQuotes = actor("direct", "mutedOnlyQuoteposts")
+        let visible = actor("visible")
+        enum Nested { case missing, withMedia }
+        func entry(_ key: String, _ author: [String: Any], repostedBy: [String: Any]? = nil,
+                   quoting: [String: Any]? = nil, nested: Nested? = nil) -> [String: Any] {
+            var post: [String: Any] = [
+                "uri": "at://\(author["did"]!)/app.bsky.feed.post/\(key)", "cid": key, "author": author,
+                "record": ["text": key], "indexedAt": date,
+            ]
+            if let quoting {
+                let image = ["fullsize": "https://example.com/image.jpg", "alt": "Picture"]
+                let media: [String: Any] = ["$type": "app.bsky.embed.images#view", "images": [image]]
+                let embeds: [[String: Any]]
+                switch nested {
+                case .missing:
+                    embeds = [["$type": "app.bsky.embed.record#view",
+                               "record": ["$type": "app.bsky.embed.record#viewNotFound", "uri": "at://did:plc:z/app.bsky.feed.post/z"]]]
+                case .withMedia:
+                    let inner: [String: Any] = ["$type": "app.bsky.embed.record#viewRecord", "uri": "at://did:plc:z/app.bsky.feed.post/z",
+                                                "author": visible, "value": ["text": "Inner"]]
+                    embeds = [["$type": "app.bsky.embed.recordWithMedia#view", "media": media,
+                               "record": ["$type": "app.bsky.embed.record#view", "record": inner]]]
+                case nil:
+                    embeds = [media]
+                }
+                let record: [String: Any] = [
+                    "$type": "app.bsky.embed.record#viewRecord", "uri": "at://did:plc:q/app.bsky.feed.post/q",
+                    "author": quoting, "value": ["text": "Quote"],
+                    "embeds": embeds,
+                ]
+                post["embed"] = ["$type": "app.bsky.embed.record#view", "record": record]
+            }
+            var result: [String: Any] = ["post": post]
+            if let repostedBy {
+                result["reason"] = ["$type": "app.bsky.feed.defs#reasonRepost", "by": repostedBy, "indexedAt": date]
+            }
+            return result
+        }
+        let feed = [
+            entry("hidden", hidden), entry("via", hidden, repostedBy: visible),
+            entry("boost", visible, repostedBy: hidden), entry("scoped", visible, repostedBy: noReposts),
+            entry("quoted", noQuotes, quoting: visible), entry("reply", visible, quoting: hidden),
+            entry("direct", noQuotes), entry("own", noReposts, quoting: visible),
+            entry("allowed", visible, repostedBy: noQuotes),
+            entry("outer", visible, quoting: noQuotes, nested: .missing),
+            entry("photo", visible, quoting: noQuotes, nested: .withMedia),
+            entry("simple", visible, quoting: noQuotes),
+        ]
+        let page = try JSONDecoder().decode(FeedPage.self, from: JSONSerialization.data(withJSONObject: ["feed": feed]))
+        #expect(page.feed.count == feed.count)
+        let mapped = BlueskyMapping.mapped(page, sourceID: sourceID, fetchedAt: fetchedAt)
+        #expect(mapped.map(\.item.body) == ["reply", "direct", "own", "allowed", "outer", "photo", "simple"])
+        let photo = try #require(mapped.first { $0.item.body == "photo" })
+        #expect(photo.item.quote == nil)
+        #expect(photo.lookups.quoteImage == nil)
+        let outer = try #require(mapped.first { $0.item.body == "outer" })
+        #expect(outer.item.quote == nil)
+        #expect(outer.lookups.quoteImage == nil)
+        #expect(mapped.first { $0.item.body == "simple" }?.item.quote?.body == "Quote")
+        let reply = try #require(mapped.first { $0.item.body == "reply" })
+        #expect(reply.item.quote == nil)
+        #expect(reply.lookups.quoteImage == nil)
+        let own = try #require(mapped.first { $0.item.body == "own" })
+        #expect(own.item.quote?.body == "Quote")
+        #expect(own.lookups.quoteImage != nil)
+        // An explicitly fetched saved post is still available.
+        let saved = try #require(page.feed.first?.post)
+        #expect(BlueskyMapping.mapped(saved, sourceID: sourceID, fetchedAt: fetchedAt)?.item.body == "hidden")
+    }
+
     @Test func plainPostWithLinkCard() throws {
         let item = try #require(try timeline().first)
         #expect(item.kind == .post)

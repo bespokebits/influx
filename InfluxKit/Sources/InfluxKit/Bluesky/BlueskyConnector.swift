@@ -8,8 +8,7 @@ import FoundationNetworking
 public struct BlueskyConnector: Connector {
     public let account: BlueskyAccount
     private let resolver: MediaResolver
-    /// How many pages a `.newer` fetch reads back to reach what it already
-    /// has. Posts beyond that, after a long time away, are not fetched.
+    /// Bound catch-up and skipping pages with no visible entries.
     static let maxNewerPages = 10
 
     /// `resolver` sizes the images the app view gives no size for; by
@@ -51,7 +50,7 @@ public struct BlueskyConnector: Connector {
     /// `.older` follows the app view's own cursor. The app view can't page
     /// forward, so `.newer` reads the Following feed from the top until it
     /// reaches the newest post it fetched before (its cursor is that post's
-    /// date), and reads a custom feed's first page.
+    /// date), and reads a custom feed's first visible page.
     public func fetch(_ request: FetchRequest, from source: Source) async throws -> FetchedPage {
         let load: @Sendable (String?) async throws -> FeedPage
         switch source.kind {
@@ -64,39 +63,44 @@ public struct BlueskyConnector: Connector {
             throw ConnectorError.unsupported
         }
 
-        switch request.direction {
-        case .older:
-            let page = try await load(request.cursor?.rawValue)
+        let ordered = source.kind == .blueskyFollowing
+        let since = request.direction == .newer ? request.cursor.flatMap { ATDate.parse($0.rawValue) } : nil
+        var cursor = request.direction == .older ? request.cursor?.rawValue : nil
+        var visited = Set<String>()
+        var all: [BlueskyMapping.Mapped] = []
+        var older: Cursor?
+        for _ in 0..<Self.maxNewerPages {
+            if let cursor { visited.insert(cursor) }
+            let page = try await load(cursor)
             let mapped = BlueskyMapping.mapped(page, sourceID: source.id, fetchedAt: request.now)
-            let older = Self.older(page, mapped.map(\.item), request, ordered: source.kind == .blueskyFollowing)
-            return FetchedPage(items: await complete(mapped, request), newer: nil, older: older)
-
-        case .newer:
-            let since = request.cursor.flatMap { ATDate.parse($0.rawValue) }
-            var all: [BlueskyMapping.Mapped] = []
-            var cursor: String?
-            var last: (page: FeedPage, items: [Item])?
-            for _ in 0..<Self.maxNewerPages {
-                let page = try await load(cursor)
-                let pageMapped = BlueskyMapping.mapped(page, sourceID: source.id, fetchedAt: request.now)
-                let mapped = pageMapped.map(\.item)
-                all += pageMapped
-                last = (page, mapped)
-                // Only the Following feed is in date order. A custom feed
-                // can rank old posts above new ones, so it reads one page.
-                guard source.kind == .blueskyFollowing, let since, let next = page.cursor,
-                      let oldest = mapped.map(\.sortDate).min(), oldest > since, oldest >= request.notBefore else {
-                    break
-                }
-                cursor = next
+            // A ranked page can mix expired posts with muted recent ones.
+            // Skip pages that would leave no row to start paging back from.
+            if ordered || mapped.contains(where: {
+                Refresher.keeps(.post, from: $0.item.retainedFrom, notBefore: request.notBefore, now: request.now)
+            }) {
+                all += mapped
             }
-            // A page can come back older than the cursor (the newest post
-            // was deleted), and the cursor must not move back for it.
-            let newestDate = (all.map(\.item.sortDate) + [since].compactMap { $0 }).max()
-            let newest = newestDate.map { $0 == since ? request.cursor : Cursor(rawValue: ATDate.format($0)) } ?? request.cursor
-            let older = last.flatMap { Self.older($0.page, $0.items, request, ordered: source.kind == .blueskyFollowing) }
-            return FetchedPage(items: await complete(all, request), newer: newest, older: older)
+            older = nil
+            guard let next = page.cursor, !next.isEmpty, !visited.contains(next) else { break }
+            // Only Following is ordered. Hidden posts still count toward
+            // retention, and a repost is dated when it was shared.
+            let oldest = ordered ? Self.oldestDate(page, mapped) : nil
+            if let oldest, oldest < request.notBefore { break }
+            older = Cursor(rawValue: next)
+            if ordered, let since {
+                // Entries tied at the old cursor can straddle two pages.
+                if let oldest, oldest < since { break }
+            } else if !all.isEmpty {
+                break
+            }
+            cursor = next
         }
+        let items = await complete(all, request)
+        if request.direction == .older { return FetchedPage(items: items, newer: nil, older: older) }
+        // A deletion can leave a page older than the saved cursor.
+        let newestDate = (all.map(\.item.sortDate) + [since].compactMap { $0 }).max()
+        let newest = newestDate.map { $0 == since ? request.cursor : Cursor(rawValue: ATDate.format($0)) } ?? request.cursor
+        return FetchedPage(items: items, newer: newest, older: older)
     }
 
     public var supportedActions: Set<ConnectorAction> { Set(ConnectorAction.allCases) }
@@ -242,15 +246,12 @@ public struct BlueskyConnector: Connector {
         }
     }
 
-    /// Where paging back continues after `page`: nowhere once the feed ends,
-    /// or, for a feed in date order, once its oldest post is past the
-    /// retention window. A ranked custom feed can put recent posts after a
-    /// page of old ones, so it keeps the server's cursor until the server
-    /// stops giving one; `Refresher` drops the posts that are too old.
-    private static func older(_ page: FeedPage, _ items: [Item], _ request: FetchRequest, ordered: Bool) -> Cursor? {
-        guard let next = page.cursor else { return nil }
-        if ordered, let oldest = items.map(\.sortDate).min(), oldest < request.notBefore { return nil }
-        return Cursor(rawValue: next)
+    private static func oldestDate(_ page: FeedPage, _ mapped: [BlueskyMapping.Mapped]) -> Date? {
+        if page.feed.count == mapped.count { return mapped.map(\.item.sortDate).min() }
+        return page.feed.compactMap { entry in
+            if case .repost(_, _, let date) = entry.reason, let reposted = ATDate.parse(date) { return reposted }
+            return ATDate.parse(entry.post.indexedAt)
+        }.min()
     }
 }
 

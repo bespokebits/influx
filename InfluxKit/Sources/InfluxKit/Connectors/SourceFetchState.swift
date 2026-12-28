@@ -59,10 +59,10 @@ public struct SourceFetchState: Codable, Sendable, Hashable, FetchableRecord, Pe
     }
 
     /// The state after `page` was stored: the cursors move on and any
-    /// problem clears. A `.newer` page only sets the older cursor until the
+    /// problem clears on a successful fetch. A `.newer` page only sets the older cursor until the
     /// source first returns items: that page fixes where paging back
     /// starts, so a source that was empty at first can still be paged back.
-    func recording(_ page: FetchedPage, direction: FetchDirection, at now: Date) -> SourceFetchState {
+    func recording(_ page: FetchedPage, direction: FetchDirection, at now: Date, isStream: Bool = false) -> SourceFetchState {
         var next = self
         switch direction {
         case .newer where page.isBeforeFirstFetch:
@@ -78,6 +78,9 @@ public struct SourceFetchState: Codable, Sendable, Hashable, FetchableRecord, Pe
             next.reachedOldest = page.older == nil
         }
         next.hasFetchedItems = hasFetchedItems || !(page.items.isEmpty || page.isBeforeFirstFetch)
+        // An open stream can still deliver posts after the timeline request
+        // was refused. Only a successful request can clear that refusal.
+        if isStream, problem == .signedOut || problem == .rateLimited { return next }
         next.lastAttemptAt = now
         next.lastSuccessAt = now
         next.problem = nil

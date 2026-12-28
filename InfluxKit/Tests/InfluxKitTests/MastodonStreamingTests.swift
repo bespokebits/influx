@@ -421,6 +421,40 @@ private func message(_ event: String, payload: String) throws -> String {
         #expect(await running.value == .unavailable)
     }
 
+    @Test(arguments: [false, true])
+    func aLivePostDoesNotUndoARefusedFetch(rateLimited: Bool) async throws {
+        let store = try InfluxStore.inMemory()
+        try await store.save(sources: [home])
+        let refresher = Refresher(store: store)
+        let start = Refresher.request(for: home, direction: .newer, cursor: nil, now: fetchedAt)
+        let cursor = Cursor(rawValue: "100")
+        let page = FetchedPage(items: [], newer: cursor, older: nil)
+        try await store.record(page, for: start, sourceID: home.id)
+        let until = fetchedAt.addingTimeInterval(300)
+        let error: ConnectorError = rateLimited ? .rateLimited(retryAfter: until) : .unauthorized
+        let failedAt = fetchedAt.addingTimeInterval(1)
+        try await store.recordFailure(error, sourceID: home.id, at: failedAt)
+
+        // The stream is connected but the catch-up fetch failed.
+        let item = try #require(MastodonMapper.item(from: try Mastodon.decoder().decode(Mastodon.Status.self, from: Data(try statusJSON()[0].utf8)),
+                                                    source: home.id, instanceHost: "example.social", fetchedAt: fetchedAt))
+        let result = try await refresher.recordStreamed([item], for: home, now: fetchedAt.addingTimeInterval(2)) { $0 }
+        #expect(result == .stored(newItems: 1))
+        let state = try #require(try await store.fetchState(sourceID: home.id))
+        #expect(state.problem == (rateLimited ? .rateLimited : .signedOut))
+        #expect(state.problemSince == failedAt)
+        #expect(state.retryAfter == (rateLimited ? until : nil))
+        #expect(state.lastSuccessAt == fetchedAt)
+        #expect(state.newerCursor == cursor)
+
+        let retry = Refresher.request(for: home, direction: .newer, cursor: cursor, now: until)
+        try await store.record(page, for: retry, sourceID: home.id)
+        let recovered = try #require(try await store.fetchState(sourceID: home.id))
+        #expect(recovered.problem == nil)
+        #expect(recovered.retryAfter == nil)
+        #expect(recovered.lastSuccessAt == until)
+    }
+
     @Test func aStreamBeforeTheFirstFetchStoresNothing() async throws {
         let store = try InfluxStore.inMemory()
         try await store.save(sources: [home])
