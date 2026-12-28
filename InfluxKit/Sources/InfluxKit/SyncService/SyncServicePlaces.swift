@@ -142,8 +142,10 @@ public actor SyncServicePlaces {
         let limit = SyncServiceContract.PlaceLimit.changes
         var start = 0
         while start < saves.count + deletes.count {
-            let saveSlice = Array(saves.dropFirst(start).prefix(limit))
-            let deleteSlice = Array(deletes.dropFirst(max(0, start - saves.count)).prefix(limit - saveSlice.count))
+            // The server checks the quota after each request. Make room
+            // first so a rejected save can't strand the deletes behind it.
+            let deleteSlice = Array(deletes.dropFirst(start).prefix(limit))
+            let saveSlice = Array(saves.dropFirst(max(0, start - deletes.count)).prefix(limit - deleteSlice.count))
             start += saveSlice.count + deleteSlice.count
             let answer = try await client.putPlaces(SealedPlaceChanges(save: saveSlice, delete: deleteSlice), as: session)
             try await stillSignedIn(as: session)

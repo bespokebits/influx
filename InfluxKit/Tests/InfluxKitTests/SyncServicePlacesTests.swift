@@ -486,6 +486,42 @@ private struct Pair {
         #expect(try await store.syncServiceCarrierCursor() == "a")
     }
 
+    @Test func replacingPlacesNearTheLimitFitsEveryUpload() async throws {
+        let server = FakePlaceServer()
+        let store = try InfluxStore.inMemory()
+        let places = Self.carrier(server, store: store)
+        let old = SavedView(id: "old", name: "Old", sourceIDs: [], sortIndex: 0)
+        try await store.save(view: old)
+        try await store.moveReadingPlace(viewID: old.id, to: (simStart, "post:old"))
+        try await places.sync()
+        var live = Set(server.held.keys)
+        try #require(live.count == 1)
+        let before = server.bodies.count
+
+        // Other devices already occupy all but one batch of the quota.
+        // Removing the old view makes room for exactly that many places.
+        let count = SyncServiceContract.PlaceLimit.changes
+        let others = SyncServiceContract.PlaceLimit.perReader - count
+        try await store.deleteView(id: old.id)
+        for n in 0..<count {
+            try await store.moveReadingPlace(viewID: "view-\(n)", to: (simStart, "post:\(n)"))
+        }
+        try await places.sync()
+        // The actual server checks the live count at every transaction.
+        // One oversized intermediate set would reject the whole request.
+        let uploads = server.bodies.dropFirst(before).compactMap {
+            try? SyncServiceCoding.decoder().decode(SealedPlaceChanges.self, from: $0)
+        }
+        #expect(uploads.count == 2)
+        for upload in uploads {
+            live.formUnion(upload.save.map(\.id))
+            live.subtract(upload.delete)
+            #expect(others + live.count <= SyncServiceContract.PlaceLimit.perReader)
+        }
+        #expect(live.count == count)
+        #expect(live == Set(server.held.keys))
+    }
+
     @Test func signedOutSendsNothing() async throws {
         let server = FakePlaceServer()
         let store = try InfluxStore.inMemory()
