@@ -319,6 +319,25 @@ private func status(_ id: String, account: String, content: String = "<p>Hi</p>"
         }
     }
 
+    /// The site's page is busy at the first refresh and answers by the
+    /// next, with the app open throughout.
+    @Test func aSiteThatWasBusyGivesItsIconAtALaterRefresh() async throws {
+        let xml = feed
+        let http = FakeHTTPClient { $0.url?.path == "/rss" ? .init(text: xml) : .init(status: 503) }
+        let connector = RSSConnector(client: http, resolver: .testing(http))
+        let store = try InfluxStore.inMemory()
+        try await store.save(sources: [source])
+        func refresh() async throws -> [String?] {
+            let request = Refresher.request(for: source, direction: .newer, cursor: nil, now: fetchedAt)
+            _ = try await store.record(try await connector.fetch(request, from: source), for: request, sourceID: source.id)
+            return try await store.rows().map(\.authorAvatar)
+        }
+        let guess = "https://www.example.com/apple-touch-icon.png", icon = "https://www.example.com/icon-512.png"
+        #expect(try await refresh() == [guess, guess])
+        http.respond { $0.url?.path == "/rss" ? .init(text: xml) : .init(text: #"<link rel="apple-touch-icon" href="/icon-512.png">"#) }
+        #expect(try await refresh() == [icon, icon])
+    }
+
     @Test func theStoreGivesTheDeclaredIconToEveryStoredArticle() async throws {
         let store = try InfluxStore.inMemory()
         try await store.save(sources: [source, Source(id: "other", kind: .rss, title: "Other", url: "https://other.example/rss", colorIndex: 1)])

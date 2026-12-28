@@ -89,6 +89,41 @@ import Testing
         #expect(await resolver.siteIcon(for: site) == "https://site.example/icon.png")
     }
 
+    /// A server that is busy, or a body cut off as the line dropped, says
+    /// nothing about the page, so the next post or refresh asks again.
+    @Test(arguments: [408, 429, 500, 502, 503, 504, nil] as [Int?])
+    func aPassingRefusalIsNotKept(status: Int?) async {
+        let http = FakeHTTPClient { _ in
+            guard let status else { throw HTTPResponseReader.Malformed() }
+            return .init(status: status)
+        }
+        let resolver = MediaResolver.testing(http)
+        let picture = "https://site.example/photo.png", post = "https://site.example/post", site = "https://site.example/"
+        #expect(await resolver.imageSize(at: picture) == nil)
+        #expect(await resolver.card(for: post) == nil)
+        #expect(await resolver.siteIcon(for: site) == nil)
+
+        http.respond { request in
+            switch request.url?.path {
+            case "/photo.png": .init(body: MediaFixtures.png(width: 800, height: 600))
+            case "/": .init(text: #"<link rel="apple-touch-icon" href="/icon.png">"#)
+            default: .init(text: "<title>Back</title>")
+            }
+        }
+        #expect(await resolver.imageSize(at: picture)?.width == 800)
+        #expect(await resolver.card(for: post)?.title == "Back")
+        #expect(await resolver.siteIcon(for: site) == "https://site.example/icon.png")
+    }
+
+    @Test func aPageThatIsGoneIsStillAskedForOnce() async {
+        for status in [401, 403, 404, 410] {
+            let http = FakeHTTPClient { _ in .init(status: status) }
+            let resolver = MediaResolver.testing(http)
+            for _ in 0..<3 { #expect(await resolver.card(for: "https://site.example/post") == nil) }
+            #expect(http.requests.count == 1)
+        }
+    }
+
     @Test func aSiteThatAnsweredWithoutAnIconIsStillReadOnce() async {
         let http = FakeHTTPClient { _ in .init(text: "<title>No icon declared</title>") }
         let resolver = MediaResolver.testing(http)

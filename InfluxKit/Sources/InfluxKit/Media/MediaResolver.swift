@@ -30,7 +30,8 @@ public actor MediaResolver {
     private let addresses: AddressLookup
     private let timeout: Duration
     // A page that declares no icon is a useful answer. A page we couldn't
-    // reach isn't, and a card missing its picture can still show its title.
+    // reach, or whose server was busy, isn't, and a card missing its picture
+    // can still show its title.
     private struct Metadata<Value: Sendable>: Sendable {
         var value: Value?
         var retry = false
@@ -112,7 +113,7 @@ public actor MediaResolver {
     func siteIcon(for url: String) async -> String? {
         await cached(url, in: icons) {
             switch await self.html(url) {
-            case .unanswered: return Metadata(retry: true)
+            case .unanswered, .busy: return Metadata(retry: true)
             case .refused: return Metadata()
             case .fetched(let page):
                 return Metadata(value: SiteIcon.parse(String(decoding: page.data, as: UTF8.self), at: page.url))
@@ -267,7 +268,7 @@ public actor MediaResolver {
         await withDeadline(timeout) { () async -> PageAnswer? in
             switch await self.lookup(url, limit: limit, headers: headers, timeout: timeout) {
             case .fetched(let fetched): return .answered(fetched.data, fetched.response)
-            case .refused: return .refused
+            case .refused, .busy: return .refused
             case .unanswered: return .unanswered
             }
         } ?? .unanswered
@@ -277,7 +278,7 @@ public actor MediaResolver {
         guard let target = URL(string: url) else { return Metadata() }
         for length in [ImageSize.firstPrefixLength, ImageSize.prefixLength] {
             switch await lookup(target, limit: length, headers: ["Range": "bytes=0-\(length - 1)"]) {
-            case .unanswered: return Metadata(retry: true)
+            case .unanswered, .busy: return Metadata(retry: true)
             case .refused: return Metadata()
             case .fetched(let prefix):
                 if let parsed = ImageSize.parse(prefix.data) {
@@ -305,7 +306,7 @@ public actor MediaResolver {
         let deadline = ContinuousClock.now.advanced(by: timeout)
         let fetched: Fetched
         switch await html(url) {
-        case .unanswered: return Metadata(retry: true)
+        case .unanswered, .busy: return Metadata(retry: true)
         case .refused: return Metadata()
         case .fetched(let answer): fetched = answer
         }
@@ -346,6 +347,9 @@ public actor MediaResolver {
     private enum Lookup: Sendable {
         case fetched(Fetched)
         case refused
+        /// Refused for now: the server said it was busy or failing, or its
+        /// answer broke off. Not remembered, so the next post asks again.
+        case busy
         case unanswered
     }
 
@@ -373,6 +377,8 @@ public actor MediaResolver {
                 return .unanswered
             } catch is CancellationError {
                 return .unanswered
+            } catch is HTTPResponseReader.Malformed {
+                return .busy
             } catch {
                 return .refused
             }
@@ -383,6 +389,8 @@ public actor MediaResolver {
                 guard let location = response.value(forHTTPHeaderField: "Location"),
                       let next = URL(string: location, relativeTo: target)?.absoluteURL else { return .refused }
                 target = next
+            case 408, 429, 500...599:
+                return .busy
             default:
                 return .refused
             }
