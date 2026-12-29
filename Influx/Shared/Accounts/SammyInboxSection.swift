@@ -130,7 +130,7 @@ struct SammyInboxSection: View {
     private func note(count: Int, _ detail: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(count == 1 ? "1 bookmark wasn’t sent" : "\(count) bookmarks weren’t sent")
-                .foregroundStyle(SignInAlert.red)
+                .foregroundStyle(Color.paint(Broadsheet.alarm))
             Text(detail)
                 .font(.footnote)
                 .foregroundStyle(.secondary)

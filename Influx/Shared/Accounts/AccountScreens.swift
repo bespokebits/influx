@@ -18,7 +18,7 @@ struct AccountRow: View {
             } else {
                 Text(account.service.name)
                     .font(.footnote)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Color.paint(Broadsheet.ink2))
             }
         }
         .accessibilityElement(children: .combine)
@@ -73,7 +73,7 @@ struct AccountScreen: View {
                     HStack {
                         Text(SourceProblem.signedOut.message)
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(SignInAlert.red)
+                            .foregroundStyle(Color.paint(Broadsheet.alarm))
                         Spacer()
                         if accounts.signingInAgain.contains(account.id) {
                             ProgressView().controlSize(.small)

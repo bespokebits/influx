@@ -129,6 +129,7 @@ struct DeskSidebar: View {
             }
         }
         .accessibilityLabel(single?.choices.title ?? service.name)
+        .accessibilityValue(feeds.count > 1 ? (isOpen ? "Expanded" : "Collapsed") : "")
         .accessibilityIdentifier("sidebar-service-\(service.rawValue)")
         .accessibilityActions {
             if feeds.count > 1 {

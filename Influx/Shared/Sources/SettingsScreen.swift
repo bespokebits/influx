@@ -162,7 +162,7 @@ struct SettingsScreen: View {
                 // Which build this is, so the reader can tell an update arrived.
                 Text("Influx \(BuildInfo.versionLine)")
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Color.paint(Broadsheet.ink2))
                     .padding(.top, 18)
                     .listRowSeparator(.hidden)
                     .accessibilityIdentifier("version-line")
@@ -187,7 +187,7 @@ struct SettingsScreen: View {
                         .accessibilityLabel("Feed problems")
                 }
                 if let value { Text(value).foregroundStyle(.secondary) }
-                Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.secondary)
+                Image(systemName: "chevron.forward").font(.caption).foregroundStyle(.secondary).accessibilityHidden(true)
             }
             .padding(.horizontal, 6)
             .frame(minHeight: 44)
@@ -259,7 +259,7 @@ struct SettingsScreen: View {
             VStack(alignment: .leading, spacing: 8) {
                 feedsHeader
                 HStack {
-                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                    Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
                     TextField("Find a feed", text: $query)
                         .textFieldStyle(.plain)
                         .autocorrectionDisabled()
@@ -486,7 +486,7 @@ struct SourceRow: View {
                 } else if let address = source.url {
                     Text(Self.site(of: address))
                         .font(.footnote)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Color.paint(Broadsheet.ink2))
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }

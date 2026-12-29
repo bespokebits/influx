@@ -8,7 +8,8 @@ struct SectionLabel: View {
     let title: String
 
     var body: some View {
-        Text(title.uppercased())
+        Text(title)
+            .textCase(.uppercase)
             .foregroundStyle(.secondary)
             .font(.caption.weight(.semibold))
             .tracking(0.9)

@@ -192,7 +192,12 @@ struct FeedEditor: View {
                                 Circle().fill(Color.paint(Broadsheet.sourceColor(index)))
                                     .frame(width: 32, height: 32)
                                     .overlay {
-                                        if selected { Image(systemName: "checkmark").font(.body.bold()).foregroundStyle(.white) }
+                                        if selected {
+                                            Image(systemName: "checkmark")
+                                                .font(.system(size: 16, weight: .bold))
+                                                .foregroundStyle(.white)
+                                                .accessibilityHidden(true)
+                                        }
                                     }
                                     .frame(width: 44, height: 44).contentShape(Rectangle())
                             }
@@ -330,7 +335,7 @@ struct FeedEditor: View {
 
     @ViewBuilder
     private func headingContent(_ label: String, enabled: Bool, reset: @escaping () -> Void) -> some View {
-        Text(label.uppercased()).font(.caption.bold()).fixedSize(horizontal: true, vertical: false).accessibilityAddTraits(.isHeader)
+        Text(label).textCase(.uppercase).font(.caption.bold()).fixedSize(horizontal: true, vertical: false).accessibilityAddTraits(.isHeader)
         Spacer(minLength: 8)
         Button("Use original", action: reset)
             .font(.subheadline)

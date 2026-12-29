@@ -37,7 +37,7 @@ struct ViewEditorSheet: View {
                         HStack {
                             SectionLabel(title: "Sources")
                             Spacer()
-                            Image(systemName: "chevron.forward").foregroundStyle(.secondary)
+                            Image(systemName: "chevron.forward").foregroundStyle(.secondary).accessibilityHidden(true)
                         }
                         .frame(minHeight: 44)
                         .contentShape(Rectangle())

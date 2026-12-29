@@ -169,6 +169,14 @@ enum RowText {
         return item.altText.map { "\(kind): \($0)" } ?? kind
     }
 
+    /// "Play video: <alt text>", for a button that plays `item`; nil when
+    /// a tap doesn't play it.
+    static func playLabel(_ item: Item.Media) -> String? {
+        guard VideoPlayback.canPlay(item) else { return nil }
+        let action = item.kind == .gif ? "Play GIF" : "Play video"
+        return item.altText.map { "\(action): \($0)" } ?? action
+    }
+
     /// The badge's text, set on its tone's colour (`RowRenderer`).
     static func badge(_ row: TimelineRow, _ type: Typography) -> NSAttributedString? {
         guard let badge = row.badge else { return nil }

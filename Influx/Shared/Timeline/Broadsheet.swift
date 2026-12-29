@@ -32,8 +32,8 @@ enum Broadsheet {
     static let boosted = dynamic(light: (0.180, 0.522, 0.337), dark: (0.384, 0.749, 0.537))
     /// A score badge's colour for each tone (green, amber, red, as the
     /// glyph in the text); ink2 for a tone this build doesn't know.
-    static let favorable = dynamic(light: (0.196, 0.557, 0.243), dark: (0.400, 0.765, 0.420))
-    static let mixed = dynamic(light: (0.722, 0.533, 0.039), dark: (0.910, 0.737, 0.231))
+    static let favorable = dynamic(light: (0.145, 0.502, 0.196), dark: (0.400, 0.765, 0.420))
+    static let mixed = dynamic(light: (0.600, 0.420, 0.000), dark: (0.910, 0.737, 0.231))
     static let unfavorable = dynamic(light: (0.776, 0.192, 0.165), dark: (0.941, 0.439, 0.404))
 
     static func badgeColor(_ tone: Item.Badge.Tone) -> PlatformColor {

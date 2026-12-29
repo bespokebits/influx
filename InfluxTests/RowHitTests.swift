@@ -27,6 +27,22 @@ import InfluxKit
         RowHit.at(point, in: row, geometry: RowLayout.geometry(for: row, in: environment), typography: type)
     }
 
+    /// A thread hides its play icon from VoiceOver, so the button says what
+    /// it does, with the description after it.
+    @Test func aPlayButtonSaysWhatItDoesAndWhatItShows() throws {
+        func media(_ kind: Item.Media.Kind, _ url: String, alt: String? = nil) throws -> Item.Media {
+            try #require(Item.Media(kind: kind, url: url, width: 1600, height: 900, altText: alt))
+        }
+        #expect(RowText.playLabel(try media(.video, "https://example.com/fox.mp4", alt: "A fox in snow")) == "Play video: A fox in snow")
+        #expect(RowText.playLabel(try media(.video, "https://example.com/fox.mp4")) == "Play video")
+        #expect(RowText.playLabel(try media(.gif, "https://example.com/fox.mp4", alt: "A fox in snow")) == "Play GIF: A fox in snow")
+        // What a tap can't play doesn't say it does, but says what it is.
+        let still = try media(.gif, "https://example.com/fox.gif", alt: "A fox in snow")
+        #expect(RowText.playLabel(still) == nil)
+        #expect(RowText.mediaLabel(still) == "GIF: A fox in snow")
+        #expect(RowText.playLabel(try media(.image, "https://example.com/fox.jpg", alt: "A fox in snow")) == nil)
+    }
+
     @Test func postsHaveFourIconsInsideTheRow() async throws {
         let row = try await row(post())
         let geometry = RowLayout.geometry(for: row, in: environment)

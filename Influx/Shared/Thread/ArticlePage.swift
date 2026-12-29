@@ -84,6 +84,7 @@ struct ArticlePage: View {
                        let media = Item.Media(kind: .image, url: avatar, width: 40, height: 40) {
                         RemoteImage(media: media, maxHeight: 40, pixels: 120)
                             .frame(width: 40, height: 40).clipShape(Circle())
+                            .accessibilityHidden(true)
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         // The writer named on the page beats the feed's name, which stands in when
@@ -273,16 +274,20 @@ struct ReaderExternalLinks: View {
     var body: some View {
         HStack(spacing: 18) {
             switch app {
-            case .bluesky: Link("Open in Bluesky ↗", destination: url)
+            case .bluesky:
+                Link("Open in Bluesky ↗", destination: url)
+                    .accessibilityLabel("Open in Bluesky")
             case .claimingApp:
                 Button("Open in App ↗", action: openInApp)
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Open in App")
                     .accessibilityHint("Opens the post in the app for its link, or on the web if no app opens it.")
                     .accessibilityIdentifier("reader-open-in-app")
             case .none: EmptyView()
             }
             Button("Open in Web ↗", action: openWebsite)
                 .buttonStyle(.plain)
+                .accessibilityLabel("Open in Web")
         }
         .font(.callout.weight(.medium))
         #if os(iOS)

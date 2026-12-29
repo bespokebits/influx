@@ -385,7 +385,10 @@ private struct ThreadPostView: View {
                 ReaderLink(to: .article(ArticleDestination(card: card, url: url, longform: longform))) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(card.site.uppercased()).font(.caption2).foregroundStyle(Color.paint(Broadsheet.ink2))
-                        Text("\(card.title) ›").font(.system(.subheadline, design: .serif)).foregroundStyle(Color.paint(Broadsheet.ink))
+                        Text("\(card.title) ›")
+                            .font(.system(.subheadline, design: .serif))
+                            .foregroundStyle(Color.paint(Broadsheet.ink))
+                            .accessibilityLabel(card.title)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(10)
@@ -393,7 +396,7 @@ private struct ThreadPostView: View {
                 }
             }
             ForEach(Array(item.media.prefix(4).enumerated()), id: \.offset) { index, media in
-                Button { open(index) } label: { RemoteImage(media: media) }
+                Button { open(index) } label: { RemoteImage(media: media, label: RowText.playLabel(media)) }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("thread-media")
                     .keepingPictureSize(media)
@@ -445,6 +448,7 @@ private struct ThreadPostView: View {
                 Text(boost)
                     .font(.caption)
                     .foregroundStyle(Color.paint(Broadsheet.ink2))
+                    .accessibilityLabel(boost.replacingOccurrences(of: " · 🚀 ", with: ", boosted "))
                     .accessibilityIdentifier("reader-boost")
             }
             HStack(spacing: 6) {
@@ -611,14 +615,18 @@ struct RemoteImage: View {
     var contentMode: ContentMode = .fill
     /// The longest side to decode at; by default enough for `maxHeight`.
     var pixels: Int?
+    /// What VoiceOver reads in place of what the picture is, where a tap
+    /// does something with it.
+    var label: String?
     @State private var image: CGImage?
     @Environment(\.displayScale) private var scale
 
-    init(media: Item.Media, maxHeight: CGFloat = 420, contentMode: ContentMode = .fill, pixels: Int? = nil) {
+    init(media: Item.Media, maxHeight: CGFloat = 420, contentMode: ContentMode = .fill, pixels: Int? = nil, label: String? = nil) {
         self.media = media
         self.maxHeight = maxHeight
         self.contentMode = contentMode
         self.pixels = pixels
+        self.label = label
         // An image that is ready at a known size shows at once.
         if let pixels, media.kind == .image {
             _image = State(initialValue: MediaImages.shared.image(for: MediaRequest(url: media.url, pixels: pixels)))
@@ -645,12 +653,18 @@ struct RemoteImage: View {
             }
             .overlay {
                 if media.kind != .image {
-                    Image(systemName: "play.circle.fill").font(.largeTitle).foregroundStyle(.white.opacity(0.85))
+                    Image(systemName: "play.circle.fill")
+                        .font(.largeTitle)
+                        .foregroundStyle(.white.opacity(0.85))
+                        .accessibilityHidden(true)
                 }
             }
             .clipped()
             .frame(maxWidth: .infinity, maxHeight: maxHeight)
-            .accessibilityLabel(media.altText ?? (media.kind == .image ? "Image" : "Video"))
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(label ?? (media.kind == .image ? media.altText : nil) ?? RowText.mediaLabel(media))
+            // Without a description the label already says "Image".
+            .accessibilityAddTraits(media.kind == .image && media.altText != nil ? .isImage : [])
             .task(id: media.url) {
                 guard let url = media.kind == .image ? media.url : media.previewURL else { return }
                 let request = MediaRequest(url: url, pixels: pixels ?? Int((maxHeight * max(aspect, 1) * scale).rounded()))
