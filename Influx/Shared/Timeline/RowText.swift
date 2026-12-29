@@ -130,14 +130,16 @@ enum RowText {
         var parts = [row.feedTitle ?? row.authorName]
         if let context = contextLine(row) { parts.append(context) }
         if let badge = row.badge { parts.append(badge.spoken) }
-        if let title = row.title { parts.append(title) }
-        parts.append(row.body)
+        if let title = row.shownTitle { parts.append(title) }
+        parts.append(row.shownBody)
+        if let label = row.translation?.label { parts.append(label) }
         if let card = row.linkCard { parts.append("Link: \(card.title), \(card.site)") }
-        if let quote = row.quote, quote.isUnavailable {
+        if let quote = row.shownQuote, quote.isUnavailable {
             parts.append(quoteUnavailableLabel(quote))
-        } else if let quote = row.quote {
+        } else if let quote = row.shownQuote {
             let body = quote.excerpt
             parts.append(body.isEmpty ? "Quoting \(quote.authorName)" : "Quoting \(quote.authorName): \(body)")
+            if let label = row.quoteTranslation?.label { parts.append(label) }
             if let image = quote.image { parts.append(mediaLabel(image)) }
         }
         parts += row.media.map(mediaLabel)
@@ -157,6 +159,29 @@ enum RowText {
             if !state.isEmpty { parts.append(state.joined(separator: ", ")) }
         }
         return parts.joined(separator: ". ")
+    }
+
+    static func spokenLabel(_ row: TimelineRow) -> NSAttributedString {
+        let words = NSMutableAttributedString(string: accessibilityLabel(row))
+        #if os(iOS)
+        let attribute = NSAttributedString.Key.accessibilitySpeechLanguage
+        #else
+        let attribute = NSAttributedString.Key.accessibilityLanguage
+        #endif
+        var start = 0
+        func tag(_ text: String?, _ value: ReadingTranslation?) {
+            guard let value, let text, !text.isEmpty else { return }
+            let range = (words.string as NSString).range(of: text, options: .literal,
+                                                        range: NSRange(location: start, length: words.length - start))
+            if range.location != NSNotFound {
+                words.addAttribute(attribute, value: value.language, range: range)
+                start = NSMaxRange(range)
+            }
+        }
+        tag(row.shownTitle, row.translation)
+        tag(row.shownBody, row.translation)
+        tag(row.shownQuote?.excerpt, row.quoteTranslation)
+        return words
     }
 
     /// "Image: <alt text>", or just the kind when there is none.
@@ -184,8 +209,15 @@ enum RowText {
         return NSAttributedString(string: badge.text, attributes: attributes(font, Broadsheet.paper, singleLine: true))
     }
 
+    static func translation(_ text: String, _ type: Typography) -> NSAttributedString {
+        let result = NSMutableAttributedString(string: text, attributes: attributes(type.meta, Broadsheet.ink2))
+        result.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue,
+                            range: NSRange(location: 0, length: result.length))
+        return result
+    }
+
     static func title(_ row: TimelineRow, _ type: Typography) -> NSAttributedString? {
-        row.title.map { NSAttributedString(string: $0, attributes: attributes(type.title, Broadsheet.ink)) }
+        row.shownTitle.map { NSAttributedString(string: $0, attributes: attributes(type.title, Broadsheet.ink)) }
     }
 
     /// The body, with its links underlined. Underlines don't change the
@@ -193,8 +225,8 @@ enum RowText {
     /// An article's body is its excerpt, set a little smaller than a post.
     static func body(_ row: TimelineRow, _ type: Typography) -> NSAttributedString {
         let font = row.kind == .article ? type.excerpt : type.body
-        let string = NSMutableAttributedString(string: row.body, attributes: attributes(font, Broadsheet.ink, lineSpacing: (font.pointSize * 0.2).rounded()))
-        for link in row.links {
+        let string = NSMutableAttributedString(string: row.shownBody, attributes: attributes(font, Broadsheet.ink, lineSpacing: (font.pointSize * 0.2).rounded()))
+        for link in row.shownLinks {
             guard let range = range(of: link, in: string) else { continue }
             string.addAttributes([
                 .underlineStyle: NSUnderlineStyle.single.rawValue,
@@ -214,7 +246,7 @@ enum RowText {
     /// measured from the body's top left. Laid out again here, at tap time,
     /// with the same string and width as the row was measured with.
     static func link(at point: CGPoint, in row: TimelineRow, width: CGFloat, _ type: Typography) -> URL? {
-        guard !row.links.isEmpty else { return nil }
+        guard !row.shownLinks.isEmpty else { return nil }
         let string = body(row, type)
         let storage = NSTextStorage(attributedString: string)
         let layout = NSLayoutManager()
@@ -230,7 +262,7 @@ enum RowText {
             let bounds = layout.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
             guard bounds.insetBy(dx: -8, dy: -4).contains(probe) else { continue }
             let index = layout.characterIndexForGlyph(at: glyph)
-            for link in row.links {
+            for link in row.shownLinks {
                 if let range = range(of: link, in: string), NSLocationInRange(index, range) {
                     return URL(string: link.url)
                 }

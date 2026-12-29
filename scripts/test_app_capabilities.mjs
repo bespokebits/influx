@@ -99,3 +99,20 @@ test("it never enables Preview's app ID as a primary app ID: Preview is grouped 
   assert.equal(posts[0].body.data.relationships.bundleId.data.id, "A1");
   assert.ok(lines.some((l) => l.startsWith("dev.bespokebits.influx.preview: not enabled here.") && l.includes("group it")));
 });
+
+test("only development, tests and Preview enable on-device translation", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const enabled = [];
+  for (const name of ["project.yml", "project-direct.yml"]) {
+    const spec = await readFile(new URL("../" + name, import.meta.url), "utf8");
+    let section;
+    for (const line of spec.split("\n")) {
+      if (/^    \w+:$/.test(line)) section = line.trim().slice(0, -1);
+      if (line.includes("INFLUX_TRANSLATION")) {
+        assert.match(line, /^      SWIFT_ACTIVE_COMPILATION_CONDITIONS:/);
+        enabled.push([name, section]);
+      }
+    }
+  }
+  assert.deepEqual(enabled, ["Debug", "Test", "Preview"].map(config => ["project.yml", config]));
+});

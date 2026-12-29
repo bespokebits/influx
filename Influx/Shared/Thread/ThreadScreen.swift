@@ -120,7 +120,9 @@ struct ReaderPage: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text(quote.authorName).font(.headline)
                     Text(quote.authorHandle).font(.caption)
-                    Text(quote.body).font(.system(.title3, design: .serif)).textSelection(.enabled)
+                    ReaderTranslation(input: TranslatedText(body: quote.body)) { shown, language in
+                        Text.spoken(shown.body, language: language).font(.system(.title3, design: .serif)).textSelection(.enabled)
+                    }
                     if let image = quote.image { RemoteImage(media: image).keepingPictureSize(image) }
                     if let address = quote.url, let url = URL(string: address), ["https", "http"].contains(url.scheme?.lowercased()) {
                         Divider()
@@ -248,7 +250,7 @@ private struct ThreadPage: View {
         let opensThread = interactions.connector(forSource: item.sourceID)?.offersThread(of: ItemReference(item)) ?? false
         // The opened post keeps the boost that put its row in the feed: a
         // fetched thread holds only the original post.
-        return ThreadPostView(item: shown, depth: depth, isFocus: isFocus, boost: isFocus ? boost : nil,
+        return ThreadPostView(item: shown, store: interactions.translationStore, depth: depth, isFocus: isFocus, boost: isFocus ? boost : nil,
                               longform: article.map { ArticleDestination.Longform.article($0) },
                               opensThread: opensThread,
                               actions: ownBookmark ? [.bookmark] : [.boost, .like, .bookmark],
@@ -355,6 +357,7 @@ private struct ThreadPage: View {
 /// bookmark for a post whose bookmark Influx keeps.
 private struct ThreadPostView: View {
     let item: Item
+    let store: InfluxStore
     let depth: Int
     let isFocus: Bool
     /// "Boosted by …" above the opened post, when a boost put it in the feed.
@@ -376,10 +379,12 @@ private struct ThreadPostView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if isFocus || !opensThread {
-                postText
-            } else {
-                ReaderLink(to: .thread(item)) { postText }
+            ReaderTranslation(input: TranslatedText(body: item.body, links: item.links), owner: item, store: store) { shown, language in
+                if isFocus || !opensThread {
+                    postText(shown, language: language)
+                } else {
+                    ReaderLink(to: .thread(item)) { postText(shown, language: language) }
+                }
             }
             if let card = item.linkCard, let url = URL(string: card.url), ["https", "http"].contains(url.scheme?.lowercased()) {
                 ReaderLink(to: .article(ArticleDestination(card: card, url: url, longform: longform))) {
@@ -402,7 +407,7 @@ private struct ThreadPostView: View {
                     .keepingPictureSize(media)
             }
             if let quote = item.quote {
-                ThreadQuoteCard(quote: quote).padding(.top, 4)
+                ThreadQuoteCard(quote: quote, owner: item, store: store).padding(.top, 4)
             }
             if let viewer = item.viewer {
                 HStack(spacing: 28) {
@@ -442,7 +447,7 @@ private struct ThreadPostView: View {
         }
     }
 
-    private var postText: some View {
+    private func postText(_ shown: TranslatedText, language: String?) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if let boost {
                 Text(boost)
@@ -458,7 +463,7 @@ private struct ThreadPostView: View {
                     .lineLimit(1)
             }
             .font(.caption)
-            Text(Self.attributedBody(item))
+            Text(Self.attributedBody(shown, language: language))
                 .font(.system(isFocus ? .title3 : .body, design: .serif))
                 .foregroundStyle(Color.paint(Broadsheet.ink))
                 .tint(Color.paint(Broadsheet.ink))
@@ -468,13 +473,15 @@ private struct ThreadPostView: View {
     }
 
     /// The body with its links made tappable.
-    static func attributedBody(_ item: Item) -> AttributedString {
+    static func attributedBody(_ item: TranslatedText, language: String?) -> AttributedString {
         let string = NSMutableAttributedString(string: item.body)
         for link in item.links {
             guard link.start >= 0, link.start + link.length <= string.length, let url = URL(string: link.url) else { continue }
             string.addAttribute(.link, value: url, range: NSRange(location: link.start, length: link.length))
         }
-        return AttributedString(string)
+        var result = AttributedString(string)
+        result.languageIdentifier = language
+        return result
     }
 }
 
@@ -538,9 +545,49 @@ struct ThreadMissingNoteView: View {
 /// in one italic line over its site, each line cut short.
 struct ThreadQuoteCard: View {
     let quote: Item.Quote
+    var owner: Item?
+    var store: InfluxStore?
 
     var body: some View {
-        if !quote.isUnavailable {
+        if !quote.isUnavailable, TranslationPreferences.current != nil {
+            VStack(alignment: .leading, spacing: 0) {
+                if let image = quote.image {
+                    ReaderLink(to: .quote(quote)) {
+                        RemoteImage(media: image, maxHeight: 280).keepingPictureSize(image, maxHeight: 280)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 0) {
+                    ReaderTranslation(input: TranslatedText(body: quote.body), owner: owner, store: store, quote: true) { shown, language in
+                        ReaderLink(to: .quote(quote)) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("\(Text(quote.authorName).foregroundStyle(Color.paint(Broadsheet.ink)))  \(Text(quote.authorHandle).foregroundStyle(Color.paint(Broadsheet.ink2)))")
+                                    .font(.caption.weight(.medium))
+                                    .lineLimit(1)
+                                let body = shown.body.trimmingCharacters(in: .whitespacesAndNewlines)
+                                if !body.isEmpty {
+                                    Text.spoken(body, language: language)
+                                        .font(.system(.subheadline, design: .serif))
+                                        .foregroundStyle(Color.paint(Broadsheet.ink))
+                                        .fixedSize(horizontal: false, vertical: true)
+                                        .multilineTextAlignment(.leading)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .contentShape(Rectangle())
+                        }
+                        .accessibilityIdentifier("thread-quote")
+                    }
+                    if let site = RowText.site(of: quote) {
+                        ReaderLink(to: .quote(quote)) {
+                            Text(site).font(.caption).foregroundStyle(Color.paint(Broadsheet.ink2)).lineLimit(1)
+                        }
+                    }
+                }
+                .padding(10)
+            }
+            .frame(maxWidth: RowLayout.mediaMaxWidth, alignment: .leading)
+            .overlay { Rectangle().strokeBorder(Color.paint(Broadsheet.rule), lineWidth: 1) }
+        } else if !quote.isUnavailable {
             ReaderLink(to: .quote(quote)) { card }
         } else if let url = quote.url.flatMap({ URL(string: $0) }) {
             Link(destination: url) { card }

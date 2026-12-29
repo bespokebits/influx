@@ -20,7 +20,7 @@ final class TimelineModel {
     var count: Int { rows.count }
     var keys: [String] { rows.map(\.mergeKey) }
 
-    func replace(_ newRows: [TimelineRow], geometries newGeometries: [RowGeometry]) {
+    func replace(_ newRows: [TimelineRow], geometries newGeometries: [RowGeometry], keepingBottom bottom: CGFloat = 0) {
         precondition(newRows.count == newGeometries.count)
         rows = newRows
         geometries = newGeometries
@@ -34,6 +34,25 @@ final class TimelineModel {
             totalHeight += newGeometries[index].height
             indexByKey[row.mergeKey] = index
         }
+        bottomSpace = max(0, bottom - totalHeight)
+        onReplace?()
+    }
+
+    /// A shorter last row needs paper below it until the next layout,
+    /// otherwise the collection would clamp the viewport upwards.
+    private(set) var bottomSpace: CGFloat = 0
+    var contentHeight: CGFloat { totalHeight + bottomSpace }
+
+    func install(_ row: TimelineRow, geometry: RowGeometry, at index: Int, keepingBottom bottom: CGFloat) {
+        let delta = geometry.height - geometries[index].height
+        rows[index] = row
+        geometries[index] = geometry
+        totalHeight += delta
+        bottomSpace = max(0, bottom - totalHeight)
+        if delta != 0 {
+            for i in (index + 1)..<count { offsets[i] += delta }
+        }
+        version += 1
         onReplace?()
     }
 

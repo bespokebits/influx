@@ -322,7 +322,10 @@ final class TimelineController {
     }
     private let recentKey: RecentKey
 
-    init(store: InfluxStore, viewID: String = SavedView.allID, opening: TimelineOpening.Pending? = nil) {
+    init(store: InfluxStore, viewID: String = SavedView.allID, opening: TimelineOpening.Pending? = nil,
+         translationPreferences: TranslationPreferences? = TranslationPreferences.current, translator: PostTranslator? = PostTranslator.live) {
+        self.preferences = translationPreferences
+        self.translator = translator
         self.opening = opening
         self.store = store
         self.viewID = viewID
@@ -342,6 +345,137 @@ final class TimelineController {
                 Self.placesLoading.remove(id)
             }
         }
+    }
+
+    // One short batch after a pause, never on the scroll callback. Only
+    // display state lives here. GRDB owns the answers, including late ones.
+    private var translationWork: Task<Void, Never>?
+    private var translationTap: Task<Void, Never>?
+    private var preferences: TranslationPreferences?
+    private let translator: PostTranslator?
+    private var settingsChanged = false
+    private var translationPaused = false
+    private var translationRefresh = false
+    /// Only keys, so scrolling can release a frozen presentation once its
+    /// row has left the screen without queuing work on each change of offset.
+    private var waitingToLeave = Set<String>()
+    private var requestedSwitch: (TimelineRow, Bool, ReadingTranslation)?
+
+    static func translationActivity(_ active: Bool, store: InfluxStore) {
+        for timeline in started.allObjects where timeline.store === store && timeline.isOpen {
+            timeline.translationPaused = !active
+            if active { timeline.translateNearby() } else { timeline.cancelTranslations() }
+        }
+    }
+
+    static func translationSettingsChanged() {
+        for timeline in started.allObjects where timeline.isOpen {
+            timeline.cancelTranslations()
+            timeline.preferences = TranslationPreferences.current
+            timeline.settingsChanged = true
+            timeline.translationRefresh = true
+            Task {
+                await timeline.update()
+            }
+        }
+    }
+
+    private func cancelTranslations() {
+        translationWork?.cancel()
+        translationWork = nil
+        translationTap?.cancel()
+        translationTap = nil
+        requestedSwitch = nil
+    }
+
+    private func translateNearby() {
+        guard preferences != nil, let engine = translator, isOpen, !translationPaused,
+              ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue,
+              let surface, !surface.isScrolling, model.count > 0 else { return }
+        translationWork?.cancel()
+        let visible = model.rows(in: surface.viewportTop, height: surface.viewportHeight)
+        let end = min(model.count, visible.upperBound + 2)
+        let start = max(0, visible.lowerBound - 2)
+        // Open at the bottom as often as at a marker. Work just outside
+        // either edge first so a slow visible post cannot delay those rows.
+        let near = Array(model.rows[visible.upperBound..<end]) + Array(model.rows[start..<visible.lowerBound].reversed())
+        let batches = [near, Array(model.rows[visible])]
+        translationWork = Task(priority: .utility) { [weak self, store] in
+            do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
+            for batch in batches {
+                var results: [(TimelineRow, Bool, ReadingTranslation)] = []
+                for row in batch {
+                    for quote in [false, true] {
+                        guard !Task.isCancelled, self?.surface?.isScrolling == false else { return }
+                        guard let value = row[translatingQuote: quote], value.mode == .waiting, value.answer == nil,
+                              self?.waitingToLeave.contains(row.mergeKey) == false,
+                              let input = row.translationInput(quote: quote),
+                              let result = try? await engine.resolve(value, input: input) else { continue }
+                        results.append((row, quote, result))
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                if results.isEmpty { continue }
+                do { try await store.saveTranslations(results) } catch { return }
+                guard let self, self.isOpen, !Task.isCancelled, self.surface?.isScrolling == false else { return }
+                self.translationRefresh = true
+                await self.update()
+            }
+        }
+    }
+
+    func switchTranslation(_ row: TimelineRow, quote: Bool) {
+        guard let value = row[translatingQuote: quote], let input = row.translationInput(quote: quote),
+              let engine = translator, preferences != nil else { return }
+        cancelTranslations()
+        translationTap = Task { [weak self, store] in
+            var changed = value
+            if value.mode == .translated {
+                changed.mode = .original
+            } else if value.answer != nil {
+                changed.mode = .translated
+            } else if let cached = try? await store.translations(for: [row], target: value.target)[row.id]?[quote] {
+                changed = cached
+            } else {
+                guard let result = try? await engine.resolve(value, input: input), !Task.isCancelled else { return }
+                changed = result
+                try? await store.saveTranslations([(row, quote, result)])
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.requestedSwitch = (row, quote, changed)
+            await self.update()
+        }
+    }
+
+    /// A deliberate tap is the one exception to the visible-row freeze.
+    /// Serialize it with store updates and install the new bitmap, geometry
+    /// and hit regions in the same turn, preserving the tapped row's top.
+    private func installSwitch(_ row: TimelineRow, quote: Bool, value: ReadingTranslation,
+                               environment: RowEnvironment) async {
+        guard let index = model.index(of: row.mergeKey), model.rows[index].id == row.id,
+              model.rows[index].translationInput(quote: quote) == row.translationInput(quote: quote),
+              model.rows[index][translatingQuote: quote]?.source == value.source,
+              preferences?.target == value.target else { return }
+        var changed = model.rows[index]
+        changed[translatingQuote: quote] = value
+        let (geometry, bitmap) = await Task.detached(priority: .userInitiated) { [changed] in
+            let geometry = RowLayout.geometry(for: changed, in: environment)
+            return (geometry, RowRenderer.render(changed, geometry: geometry, in: environment))
+        }.value
+        guard !Task.isCancelled, self.environment == environment, isOpen, let bitmap, let surface,
+              !surface.isScrolling, visibleKeys().contains(row.mergeKey), !settingsChanged else { return }
+        let top = surface.viewportTop
+        let key = row.mergeKey
+        waitingToLeave.remove(key)
+        images.forget([key])
+        images.seed([bitmap], rows: [key: (changed, geometry)])
+        isPlacing = true
+        model.install(changed, geometry: geometry, at: index, keepingBottom: top + surface.viewportHeight)
+        await surface.show(model.keys, reload: false, reconfigure: [key])
+        surface.setViewportTop(top, animated: false)
+        isPlacing = false
+        prefetch()
+        translateNearby()
     }
 
     func start() {
@@ -373,6 +507,9 @@ final class TimelineController {
             }
             if let self, self.latest != nil { await self.update() }
             do {
+                #if DEBUG
+                if let loading = TranslationSample.loading { try await loading.value }
+                #endif
                 for try await value in rows {
                     guard let self else { return }
                     self.observedRows = true
@@ -382,6 +519,7 @@ final class TimelineController {
                     self.retry?.cancel()
                     self.latest = value
                     await self.update()
+                    self.translateNearby()
                 }
             } catch {
                 // The store only fails here if the database itself does;
@@ -438,6 +576,7 @@ final class TimelineController {
 
     /// Call when the timeline leaves the screen for good.
     func stop() {
+        cancelTranslations()
         revealWait?.cancel()
         revealWait = nil
         observation?.cancel()
@@ -479,10 +618,10 @@ final class TimelineController {
     /// The row's VoiceOver text, built only when something asks for it:
     /// formatting its dates on every cell a fling brings on screen costs
     /// main-thread time that nothing reads unless VoiceOver is on.
-    func accessibilityLabelSource(forRow index: Int) -> () -> String {
-        guard index < model.count else { return { "" } }
+    func accessibilityLabelSource(forRow index: Int) -> () -> NSAttributedString {
+        guard index < model.count else { return { NSAttributedString(string: "") } }
         let row = model.rows[index]
-        return { RowText.accessibilityLabel(row) }
+        return { RowText.spokenLabel(row) }
     }
 
     /// What a tap at `point`, in content coordinates, reaches. Rows are
@@ -541,6 +680,7 @@ final class TimelineController {
     /// a live drag. Stop an in-flight follow before the platform handles
     /// the event. Only a subsequent change of offset counts as reading.
     func readerWillScroll() {
+        if translationWork != nil || translationTap != nil { cancelTranslations() }
         guard animatingTo != nil, !SyncingGate.holdsTimeline, let surface else { return }
         tracker.interruptedFollow(on: Screen(timeline: self, surface: surface))
         move(surface, to: surface.viewportTop, animated: false)
@@ -885,6 +1025,14 @@ final class TimelineController {
             } else if let rows = latest {
                 latest = nil
                 await apply(rows, environment: environment)
+            } else if let (row, quote, value) = requestedSwitch {
+                requestedSwitch = nil
+                await installSwitch(row, quote: quote, value: value, environment: environment)
+            } else if translationRefresh {
+                translationRefresh = false
+                // Choose the snapshot here. A new store event may have been
+                // in flight while the language work finished.
+                await apply(heldBack ?? model.rows, environment: environment)
             } else {
                 return
             }
@@ -942,13 +1090,16 @@ final class TimelineController {
         // so only those wait on layout; the rest follow in the next pass,
         // held in place like any rows added above and below.
         var rows = allRows
+        let changing = settingsChanged
+        settingsChanged = false
+        if changing { heldBack = nil }
         var ahead: TimelineOpening.Prepared?
         if !didInitialScroll, model.count == 0, !allRows.isEmpty {
             let window = TimelineOpening.window(in: allRows, place: tracker.openingPlace, marker: openingMarker)
             rows = Array(allRows[window])
             if rows.count < allRows.count, latest == nil { latest = allRows }
             // Laid out ahead, if for these exact rows and this environment.
-            if let prepared, prepared.environment == environment, prepared.rows == rows {
+            if let prepared, prepared.environment == environment, prepared.originals == rows {
                 ahead = prepared
             } else if let prepared {
                 // Says why in the perf run's launch breakdown.
@@ -958,15 +1109,55 @@ final class TimelineController {
                     + "rows\(prepared.rows == rows)")
             }
         }
+        if let preferences {
+            if let ahead, ahead.translationPreferences == preferences {
+                rows = ahead.rows
+            } else {
+                ahead = nil
+                rows = await PostTranslator.project(rows, store: store, preferences: preferences,
+                                                    previous: changing ? [] : model.rows)
+            }
+        } else if changing || ahead?.translationPreferences != nil {
+            for index in rows.indices {
+                rows[index].translation = nil
+                rows[index].quoteTranslation = nil
+            }
+            ahead = nil
+        }
+        guard !settingsChanged else {
+            if latest == nil { latest = allRows }
+            return
+        }
         prepared = nil
         let fillsOpeningWindow = showsOpeningWindow
         // The store's rows, before rows on screen that sync moved are kept
         // where they are: what a retry starts from once the reader scrolls.
+        // Keep the visible presentation while accepting independent changes
+        // (a like, a bookmark). Find can use an answer as soon as it arrives.
+        waitingToLeave.removeAll(keepingCapacity: true)
+        if preferences != nil, !changing {
+            for key in visibleKeys() {
+                guard let oldIndex = model.index(of: key) else { continue }
+                let old = model.rows[oldIndex]
+                let index = rows.indices.contains(oldIndex) && rows[oldIndex].mergeKey == key
+                    ? oldIndex : rows.firstIndex { $0.mergeKey == key }
+                guard let index, rows[index].id == old.id else { continue }
+                for quote in [false, true] {
+                    guard var prior = old[translatingQuote: quote], prior.mode == .waiting,
+                          let next = rows[index][translatingQuote: quote], next.mode != .waiting,
+                          old.translationInput(quote: quote) == rows[index].translationInput(quote: quote) else { continue }
+                    prior.answer = next.answer
+                    rows[index][translatingQuote: quote] = prior
+                    waitingToLeave.insert(key)
+                }
+            }
+        }
         let storeRows = rows
         let keepsMoves = keepMovesOffScreen(&rows)
         let diff = TimelineDiff(from: model.rows, to: rows)
         guard !diff.isEmpty else {
             if keepsMoves { heldBack = storeRows }
+            if changing { translateNearby() }
             return
         }
         let jobs = (diff.inserted + diff.changed).map { rows[$0] }
@@ -1019,7 +1210,14 @@ final class TimelineController {
                     finalGeometries.append(oldGeometry)
                     continue
                 }
-                if geometry.height != oldGeometry.height, visible.contains(key) {
+                let old = model.rows[oldIndex]
+                let freezes = !changing && visible.contains(key)
+                if freezes, !row.hasSamePresentation(as: old) {
+                    // The row entered the viewport while layout was running.
+                    finalRows.append(old)
+                    finalGeometries.append(oldGeometry)
+                    didHoldBack = true
+                } else if freezes, geometry.height != oldGeometry.height {
                     finalRows.append(model.rows[oldIndex])
                     finalGeometries.append(oldGeometry)
                     didHoldBack = true
@@ -1035,7 +1233,8 @@ final class TimelineController {
         }
 
         let shown = didInitialScroll ? shownRows() : nil
-        model.replace(finalRows, geometries: finalGeometries)
+        model.replace(finalRows, geometries: finalGeometries,
+                      keepingBottom: model.bottomSpace > 0 ? surface.viewportTop + surface.viewportHeight : 0)
         let anchor = shown.map { rowToHold(from: $0, now: rows) }
         images.forget(diff.removed + diff.inserted.map { rows[$0].mergeKey })
         if let ahead {
@@ -1071,6 +1270,7 @@ final class TimelineController {
         revealPending()
         updateUnread(now: true)
         prefetch()
+        if changing { translateNearby() }
         // Retried from `scrolled()` once the reader scrolls and pauses.
         heldBack = didHoldBack || keepsMoves ? storeRows : nil
     }
@@ -1322,6 +1522,11 @@ final class TimelineController {
     /// row on screen again. Called 500 ms after the last scroll, and by
     /// tests in its stead.
     func scrollPaused() {
+        if !waitingToLeave.isEmpty, !waitingToLeave.isSubset(of: visibleKeys()) {
+            translationRefresh = true
+            Task { await update() }
+        }
+        translateNearby()
         readerIsMoving = false
         savePlace()
         saveReadingPosition()

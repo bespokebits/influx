@@ -31,6 +31,8 @@ struct RowGeometry: Sendable, Equatable {
     var badge: CGRect? = nil
     var title: CGRect?
     var body: CGRect
+    var translation: CGRect? = nil
+    var quoteTranslation: CGRect? = nil
     /// The whole link card.
     var link: CGRect?
     /// The link card's image: across its top on a large card, or a square
@@ -216,9 +218,19 @@ enum RowLayout {
         let body = CGRect(x: left, y: y, width: textWidth, height: bodyHeight)
         y += bodyHeight
 
+        // Reserve all three labels at the current type size before drawing.
+        func mark(_ value: ReadingTranslation?, x: CGFloat, width: CGFloat) -> CGRect? {
+            guard let value, value.label != nil else { return nil }
+            let labels = [value.credit, "Show translation", "Translate"]
+            let height = labels.reduce(minimumTarget) { max($0, measure(RowText.translation($1, type), width: width)) }
+            defer { y += height }
+            return CGRect(x: x, y: y, width: width, height: height)
+        }
+        let translation = mark(row.translation, x: left, width: textWidth)
+
         var link: CGRect?, linkImage: CGRect?, linkSite: CGRect?, linkTitle: CGRect?, linkSummary: CGRect?
         if let card = row.linkCard {
-            y += gap + 4
+            if translation?.maxY != y { y += gap + 4 }
             let padding = linkPadding
             let cardTop = y
             if let image = card.image, CGFloat(image.aspect) >= largeCardAspect, image.width >= MediaGrid.leastCardWidth,
@@ -261,7 +273,7 @@ enum RowLayout {
 
         var media: [CGRect] = []
         if !row.media.isEmpty {
-            y += gap + 4
+            if translation?.maxY != y { y += gap + 4 }
             let top = y
             let enlarging = MediaGrid.enlarging(row.media[0], inArticle: row.kind == .article)
             media = MediaGrid.frames(for: row.media, width: textWidth, enlarging: enlarging, maxHeight: mediaMaxHeight)
@@ -270,8 +282,9 @@ enum RowLayout {
         }
 
         var quote: CGRect?, quoteImage: CGRect?, quoteHeader: CGRect?, quoteBody: CGRect?, quoteSite: CGRect?
-        if let quoted = row.quote {
-            y += gap + 4
+        var quoteTranslation: CGRect?
+        if let quoted = row.shownQuote {
+            if translation?.maxY != y { y += gap + 4 }
             let padding = linkPadding
             let inner = textWidth - padding * 2
             let cardTop = y
@@ -296,11 +309,14 @@ enum RowLayout {
                 y += metaHeight
                 if let text = RowText.quoteBody(quoted, type) {
                     y += 4
-                    let height = lines(text, width: inner, font: type.linkSummary, max: quoteBodyLines)
+                    let height = row.quoteTranslation?.label == nil
+                        ? lines(text, width: inner, font: type.linkSummary, max: quoteBodyLines)
+                        : measure(text, width: inner)
                     quoteBody = CGRect(x: left + padding, y: y, width: inner, height: height)
                     y += height
                 }
             }
+            quoteTranslation = mark(row.quoteTranslation, x: left + padding, width: inner)
             if RowText.quoteSite(quoted, type) != nil {
                 y += 2
                 quoteSite = CGRect(x: left + padding, y: y, width: inner, height: metaHeight)
@@ -314,7 +330,11 @@ enum RowLayout {
         let available = RowAction.available(for: row)
         if !available.isEmpty {
             let side = actionIconSide(type)
-            y += actionGap
+            if let translation, translation.maxY == y {
+                y += max(0, (minimumTarget - side) / 2)
+            } else {
+                y += actionGap
+            }
             // Spread over the text column, as far apart as fits, up to a
             // comfortable thumb's reach.
             let step = min(actionSpacing * type.scale, (textWidth - side) / CGFloat(RowAction.allCases.count - 1))
@@ -329,7 +349,8 @@ enum RowLayout {
         y += bottom
         var geometry = RowGeometry(width: width, height: ceil(y), avatar: avatar, dot: dot, header: header, time: time,
                            handle: handle, context: context,
-                           boosterAvatar: boosterAvatar, badge: badge, title: title, body: body, link: link, linkImage: linkImage,
+                           boosterAvatar: boosterAvatar, badge: badge, title: title, body: body,
+                           translation: translation, quoteTranslation: quoteTranslation, link: link, linkImage: linkImage,
                            linkSite: linkSite, linkTitle: linkTitle, linkSummary: linkSummary, media: media,
                            quote: quote, quoteImage: quoteImage, quoteHeader: quoteHeader, quoteBody: quoteBody,
                            quoteSite: quoteSite, actions: actions)

@@ -354,7 +354,7 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
     func setViewportTop(_ y: CGFloat, animated: Bool) {
         let insets = scrollView.contentInsets
         let clip = scrollView.contentView
-        let maxOrigin = timeline.model.totalHeight - clip.bounds.height + insets.bottom
+        let maxOrigin = timeline.model.contentHeight - clip.bounds.height + insets.bottom
         let origin = NSPoint(x: 0, y: max(-insets.top, min(y - insets.top, maxOrigin)))
         // Only animate while the window can actually be seen: an occluded or
         // sleeping display stalls AppKit's clip-view animation.
@@ -488,6 +488,8 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
             interactions.markRead(row)
             openReader(.article(ArticleDestination(row: row, url: url)), from: row)
         case .reader(let destination): openReader(destination)
+        case .translation(let row, let quote):
+            timeline.switchTranslation(row, quote: quote)
         case .arrival(let row):
             presentSheet(ArrivalSheet(store: app.store, row: row) { [weak self] in self?.closeSheet() })
         }

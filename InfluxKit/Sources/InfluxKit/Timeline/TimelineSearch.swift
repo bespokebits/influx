@@ -47,7 +47,8 @@ public struct TimelineSearch: Sendable, Hashable {
 
     /// The words of a row that a search looks at.
     static func texts(of row: TimelineRow) -> [String] {
-        [row.title, row.body, row.linkCard?.title, row.quote?.body, row.authorName, row.authorHandle, row.sourceTitle]
+        [row.title, row.body, row.linkCard?.title, row.quote?.body, row.authorName, row.authorHandle, row.sourceTitle,
+         row.translation?.answer?.title, row.translation?.answer?.body, row.quoteTranslation?.answer?.body]
             .compactMap { $0 }
             .filter { !$0.isEmpty }
     }

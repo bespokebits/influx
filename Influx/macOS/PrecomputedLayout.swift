@@ -11,7 +11,7 @@ final class PrecomputedLayout: NSCollectionViewLayout {
     }
 
     override var collectionViewContentSize: NSSize {
-        NSSize(width: collectionView?.enclosingScrollView?.contentSize.width ?? 0, height: model?.totalHeight ?? 0)
+        NSSize(width: collectionView?.enclosingScrollView?.contentSize.width ?? 0, height: model?.contentHeight ?? 0)
     }
 
     override func layoutAttributesForElements(in rect: NSRect) -> [NSCollectionViewLayoutAttributes] {

@@ -82,6 +82,9 @@ public struct TimelineRow: Sendable, Hashable, Identifiable {
     /// Whether the copy that placed the row here is a rich feed's repost
     /// (#415): its arriving after the post is then what a repost does.
     public var placedByRepost: Bool = false
+    /// Display only. The original fields still feed filters and sharing.
+    public var translation: ReadingTranslation?
+    public var quoteTranslation: ReadingTranslation?
 }
 
 extension TimelineRow {

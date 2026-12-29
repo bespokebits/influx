@@ -623,6 +623,24 @@ enum Schema {
                 t.column("bytes", .blob).notNull()
             }
         }
+        migrator.registerMigration("v41: local post translations") { db in
+            try db.execute(sql: """
+                CREATE TABLE localTranslation (
+                    itemID INTEGER NOT NULL REFERENCES item(id) ON DELETE CASCADE,
+                    isQuote INTEGER NOT NULL,
+                    source TEXT NOT NULL,
+                    target TEXT NOT NULL,
+                    answer BLOB,
+                    PRIMARY KEY (itemID, isQuote, target)
+                );
+                CREATE TRIGGER discardTranslation AFTER UPDATE OF title, body, links, quote, sourceID, mergeKey ON item
+                WHEN OLD.title IS NOT NEW.title OR OLD.body IS NOT NEW.body OR OLD.links IS NOT NEW.links
+                  OR OLD.quote IS NOT NEW.quote OR OLD.sourceID IS NOT NEW.sourceID OR OLD.mergeKey IS NOT NEW.mergeKey
+                BEGIN
+                    DELETE FROM localTranslation WHERE itemID = OLD.id;
+                END;
+                """)
+        }
         return migrator
     }
 }

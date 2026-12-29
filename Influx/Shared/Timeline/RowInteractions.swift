@@ -9,6 +9,7 @@ import InfluxKit
 @MainActor
 final class RowInteractions {
     private let app: AppModel
+    var translationStore: InfluxStore { app.store }
     private static let log = Logger(subsystem: "dev.bespokebits.influx", category: "Actions")
 
     init(app: AppModel) {

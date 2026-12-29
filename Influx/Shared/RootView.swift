@@ -436,6 +436,7 @@ struct RootView: View {
             }
             #endif
             .onChange(of: scenePhase) { _, phase in
+                TimelineController.translationActivity(phase == .active, store: app.store)
                 if phase == .background {
                     wentAwayAt = .now
                     #if os(iOS)

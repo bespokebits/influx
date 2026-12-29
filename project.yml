@@ -56,6 +56,7 @@ settings:
     # includes, through which an Xcode Cloud build names the server.
   configs:
     Debug:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG INFLUX_TRANSLATION"
       INFLUX_BUNDLE_IDENTIFIER: dev.bespokebits.influx.dev
       INFLUX_PRODUCT_NAME: "Influx Dev"
       INFLUX_DISPLAY_NAME: "Influx Dev"
@@ -74,6 +75,7 @@ settings:
       # never sign in for real and carry none.
       INFLUX_APP_ATTEST_ENVIRONMENT: development
     Test:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG INFLUX_TRANSLATION"
       INFLUX_BUNDLE_IDENTIFIER: dev.bespokebits.influx.uitest
       INFLUX_PRODUCT_NAME: "Influx Test"
       INFLUX_DISPLAY_NAME: "Influx Test"
@@ -137,6 +139,7 @@ settings:
     #   Mastodon and Bluesky sign-ins local to this device in its own
     #   INFLUX_OWN_CREDENTIAL_SERVICE (ADR 0057).
     Preview:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) INFLUX_TRANSLATION"
       INFLUX_BUNDLE_IDENTIFIER: dev.bespokebits.influx.preview
       INFLUX_PRODUCT_NAME: "Influx Preview"
       INFLUX_DISPLAY_NAME: "Influx Preview"

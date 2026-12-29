@@ -40,11 +40,16 @@ final class TimelineCell: UICollectionViewCell {
     }
 
     /// Builds the VoiceOver text when it's read, not when the cell is shown.
-    private var label: (() -> String)?
+    private var label: (() -> NSAttributedString)?
     /// The same for the row's actions.
     private var actions: (() -> [UIAccessibilityCustomAction])?
 
     override var accessibilityLabel: String? {
+        get { label?().string }
+        set {}
+    }
+
+    override var accessibilityAttributedLabel: NSAttributedString? {
         get { label?() }
         set {}
     }
@@ -54,7 +59,7 @@ final class TimelineCell: UICollectionViewCell {
         set {}
     }
 
-    func show(_ image: CGImage?, scale: CGFloat, label: @escaping () -> String,
+    func show(_ image: CGImage?, scale: CGFloat, label: @escaping () -> NSAttributedString,
               actions: @escaping () -> [UIAccessibilityCustomAction] = { [] }) {
         self.label = label
         self.actions = actions

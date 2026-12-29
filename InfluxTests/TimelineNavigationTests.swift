@@ -1701,7 +1701,7 @@ private final class FakeSurface: TimelineSurface {
     private(set) var pendingAnimation: CGFloat?
 
     func setViewportTop(_ y: CGFloat, animated: Bool) {
-        let bottom = (timeline?.model.totalHeight ?? 0) - viewportHeight
+        let bottom = (timeline?.model.contentHeight ?? 0) - viewportHeight
         if animated, !animationsLand {
             pendingAnimation = max(0, min(y, bottom))
             return
@@ -1736,3 +1736,117 @@ private final class FakeSurface: TimelineSurface {
         setViewportTop(y, animated: false)
     }
 }
+
+#if INFLUX_TRANSLATION
+@MainActor
+@Suite struct TimelineTranslationTests {
+    private struct Quick: PostTranslationEngine {
+        let answer: String
+        func translate(_ text: String, from source: String, to target: String) async throws -> String { answer }
+    }
+
+    private func bridgeFeed() async throws -> InfluxStore {
+        let store = try InfluxStore.inMemory()
+        try await store.save(sources: SeedFeed.sources)
+        let items = (0..<24).map { index in
+            let date = Date(timeIntervalSince1970: 1_800_000_000 + Double(index) * 180)
+            return Item(sourceID: SeedFeed.sources[0].id, remoteID: String(index), kind: .post,
+                        mergeKey: "https://example.com/\(index)", authorName: "Rail", authorHandle: "@rail",
+                        body: "Le pont rouvrira lundi matin.", publishedAt: date, fetchedAt: date, viewer: .init())
+        }
+        try await store.insert(items)
+        return store
+    }
+
+    @MainActor private final class Slow: PostTranslationEngine {
+        var calls = 0
+        var cancelled = false
+
+        func translate(_ text: String, from source: String, to target: String) async throws -> String {
+            calls += 1
+            do { try await Task.sleep(for: .seconds(30)) } catch {
+                cancelled = true
+                throw error
+            }
+            return "The bridge reopens on Monday."
+        }
+    }
+
+    @Test func flingCancelsTheEngineAndScrollEventsDoNotRestartIt() async throws {
+        let store = try await bridgeFeed()
+        let slow = Slow()
+        let timeline = TimelineController(store: store, translationPreferences: .init(target: "en"),
+                                          translator: PostTranslator(engine: slow))
+        let surface = FakeSurface()
+        surface.timeline = timeline
+        timeline.surface = surface
+        timeline.start()
+        defer { timeline.stop() }
+        timeline.use(RowEnvironment(width: 390, scale: 2, dark: false, typography: Typography()))
+        try await waitFor { slow.calls == 1 }
+        surface.isScrolling = true
+        timeline.readerWillScroll()
+        for offset in 1...20 { surface.setViewportTop(CGFloat(offset * 5), animated: false) }
+        try await waitFor { slow.cancelled }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(slow.calls == 1)
+        #expect(try await store.translations(for: timeline.model.rows, target: "en").isEmpty)
+    }
+
+    @Test func prefetchStopsTwoRowsBeyondTheScreenAndReleasesOldRowsOnlyAfterTheyLeave() async throws {
+        let store = try await bridgeFeed()
+        let timeline = TimelineController(store: store, translationPreferences: .init(target: "en"),
+                                          translator: PostTranslator(engine: Quick(answer: "The bridge reopens Monday.")))
+        let surface = FakeSurface()
+        surface.timeline = timeline
+        timeline.surface = surface
+        timeline.start()
+        defer { timeline.stop() }
+        timeline.use(RowEnvironment(width: 390, scale: 2, dark: false, typography: Typography()))
+        let model = timeline.model
+        try await waitFor { model.rows.last?.translation?.answer != nil }
+        let first = model.rows(in: surface.viewportTop, height: surface.viewportHeight).lowerBound
+        try #require(first >= 3)
+        #expect(model.rows[first - 3].translation?.answer == nil)
+        #expect(model.rows[first - 1].translation?.mode == .translated)
+        #expect(model.rows.last?.translation?.mode == .waiting)
+        surface.scroll(to: 0)
+        timeline.scrollPaused()
+        try await waitFor { model.rows.last?.translation?.mode == .translated }
+        try await waitFor { model.rows.first?.translation?.answer != nil }
+        let end = model.rows(in: surface.viewportTop, height: surface.viewportHeight).upperBound
+        #expect(model.rows[end + 1].translation?.mode == .translated)
+        #expect(model.rows[end + 2].translation?.answer == nil)
+    }
+
+    @Test(arguments: ["The bridge reopens on Monday.", String(repeating: "The bridge reopens on Monday. ", count: 8)])
+    func lateAnswerWaitsForATapAndPreservesTheTop(_ answer: String) async throws {
+        let store = try await bridgeFeed()
+        let timeline = TimelineController(store: store, translationPreferences: .init(target: "en"),
+                                          translator: PostTranslator(engine: Quick(answer: answer)))
+        let surface = FakeSurface()
+        surface.timeline = timeline
+        timeline.surface = surface
+        timeline.start()
+        defer { timeline.stop() }
+        timeline.use(RowEnvironment(width: 390, scale: 2, dark: false, typography: Typography()))
+        let model = timeline.model
+        try await waitFor { model.count == 24 }
+        let index = model.count - 2
+        let original = model.rows[index]
+        let top = model.offsets[index] - surface.viewportTop
+        let geometry = model.geometries[index]
+        try await waitFor { model.rows[index].translation?.answer?.body == answer }
+        #expect(model.rows[index].shownBody == original.body)
+        #expect(model.geometries[index] == geometry)
+        #expect(model.rows.first?.translation?.answer == nil)
+        timeline.switchTranslation(model.rows[index], quote: false)
+        try await waitFor { model.rows[index].shownBody == answer }
+        #expect(isNear(model.offsets[index] - surface.viewportTop, top))
+        timeline.switchTranslation(model.rows[index], quote: false)
+        try await waitFor { model.rows[index].translation?.mode == .original }
+        #expect(model.rows[index].shownBody == original.body)
+        #expect(isNear(model.offsets[index] - surface.viewportTop, top))
+    }
+}
+#endif

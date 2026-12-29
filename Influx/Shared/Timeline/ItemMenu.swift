@@ -110,7 +110,7 @@ enum ItemMenu {
 
     /// The row's words: an article's title and summary, or a post's text.
     static func text(of row: TimelineRow) -> String {
-        [row.title, row.body]
+        [row.shownTitle, row.shownBody]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: "\n\n")

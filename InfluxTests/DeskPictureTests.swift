@@ -374,7 +374,7 @@ private final class Host {
     private let window: UIWindow
     private let controller: UIViewController
 
-    init(_ view: some View, size: CGSize, dark: Bool) {
+    init(_ view: some View, size: CGSize, dark: Bool, offscreen: Bool = false) {
         let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first!
         window = UIWindow(windowScene: scene)
         window.overrideUserInterfaceStyle = dark ? .dark : .light
@@ -417,14 +417,18 @@ private final class Host {
         return nil
     }
 
-    init(_ view: some View, size: CGSize, dark: Bool) {
+    init(_ view: some View, size: CGSize, dark: Bool, offscreen: Bool = false) {
         window = ActiveWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .resizable, .fullSizeContentView],
                           backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         window.contentViewController = NSHostingController(rootView: view)
         window.setContentSize(size)
-        window.orderFront(nil)
+        if offscreen {
+            window.contentView?.layoutSubtreeIfNeeded()
+        } else {
+            window.orderFront(nil)
+        }
     }
 
     func picture() -> CGImage? {
@@ -437,3 +441,95 @@ private final class Host {
     func close() { window.close() }
     #endif
 }
+
+#if INFLUX_TRANSLATION && DEBUG
+/// Run alone with the other picture tests' opt-in environment. The Mac
+/// host remains off screen, including while laying out its collection.
+@MainActor
+@Suite(.serialized) struct TranslationPictures {
+    @Test func draw() async throws {
+        guard Pictures.areKept else { return }
+        #if os(iOS)
+        let phone = UIDevice.current.userInterfaceIdiom == .phone
+        let device = phone ? "phone" : "ipad"
+        let size = phone ? CGSize(width: 393, height: 1050) : CGSize(width: 1024, height: 1120)
+        #else
+        let device = "mac"
+        let size = CGSize(width: 1120, height: 1000)
+        #endif
+        let defaults = UserDefaults.standard
+        let settings = ["InfluxTranslationSample", "InfluxTranslate", "InfluxTranslationTarget",
+                        "InfluxNeverTranslate", "InfluxLanguageSample", "InfluxShowScrollDiagnostics"]
+        let saved = settings.map { defaults.object(forKey: $0) }
+        defer { for (key, prior) in zip(settings, saved) { defaults.set(prior, forKey: key) } }
+        defaults.set(true, forKey: "InfluxTranslationSample")
+        defaults.set(true, forKey: "InfluxTranslate")
+        defaults.set("en", forKey: "InfluxTranslationTarget")
+        defaults.set("", forKey: "InfluxNeverTranslate")
+        defaults.set(false, forKey: "InfluxShowScrollDiagnostics")
+        let app = AppModel.sample(count: 0)
+        try await TranslationSample.load(app.store)
+        let rows = try await app.store.rows()
+        let french = try #require(rows.first { $0.quote != nil })
+        let post = try #require(try await app.store.item(id: french.id))
+        app.feeds.start()
+        await app.accounts.load()
+        for dark in [false, true] {
+            let prefix = "\(device)-\(dark ? "dark" : "light")-stand-in-"
+            let jumps = TimelineJumps()
+            #if os(iOS)
+            let timeline = TimelineScreen(app: app, viewID: SavedView.allID, jumps: jumps, items: TimelineItems())
+            #else
+            let timeline = TimelineScreen(app: app, viewID: SavedView.allID, jumps: jumps, items: TimelineItems(),
+                                          windowTimeline: WindowTimeline(), sourceVisit: 0)
+            #endif
+            let host = Host(timeline, size: size, dark: dark, offscreen: true)
+            defer { host.close() }
+            try await Task.sleep(for: .seconds(1))
+            let controller = try #require(jumps.timeline)
+            let model = controller.model
+            let index = try #require(model.index(of: french.mergeKey))
+            #expect(model.rows.compactMap { $0.translation?.shown }.count == 3)
+            let frame = try #require(model.geometries[index].translation)
+            try record(host.picture(), prefix + "timeline")
+            let top = model.offsets[index] - (controller.surface?.viewportTop ?? 0)
+            let point = CGPoint(x: frame.midX, y: model.offsets[index] + frame.midY)
+            guard case .translation(let row, false) = controller.hit(at: point) else {
+                Issue.record("The language control did not win the hit test")
+                return
+            }
+            controller.switchTranslation(row, quote: false)
+            try await Task.sleep(for: .milliseconds(600))
+            #expect(model.rows[index].translation?.mode == .original)
+            #expect(model.rows[index].quoteTranslation?.mode == .translated)
+            #expect(abs(model.offsets[index] - (controller.surface?.viewportTop ?? 0) - top) < 1)
+            try record(host.picture(), prefix + "original")
+
+            func draw(_ view: some View, _ suffix: String, size: CGSize) async throws {
+                let host = Host(view, size: size, dark: dark, offscreen: true)
+                defer { host.close() }
+                try await Task.sleep(for: .seconds(1))
+                try record(host.picture(), prefix + suffix)
+            }
+            let reader = NavigationStack {
+                ReaderPage(destination: .post(post), interactions: RowInteractions(app: app))
+            }
+            try await draw(reader, "opened", size: size)
+            #if os(iOS)
+            if phone && !dark {
+                try await draw(reader.dynamicTypeSize(.accessibility5), "largest", size: CGSize(width: 393, height: 2600))
+            }
+            #endif
+            let settingsSize = device == "phone" ? CGSize(width: 393, height: 1300) : size
+            defaults.set("de,it", forKey: "InfluxNeverTranslate")
+            for mode in ["on", "missing", "basic"] {
+                defaults.set(mode, forKey: "InfluxLanguageSample")
+                let settings = SettingsScreen(feeds: app.feeds, accounts: app.accounts, requests: SourcesRequests())
+                try await draw(settings, "settings-" + mode, size: settingsSize)
+            }
+            defaults.set("", forKey: "InfluxNeverTranslate")
+            defaults.removeObject(forKey: "InfluxLanguageSample")
+        }
+    }
+}
+#endif

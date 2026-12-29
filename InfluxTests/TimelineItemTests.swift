@@ -26,7 +26,7 @@ import Testing
         for row in [first, second] {
             item.show(nil, label: {
                 written += 1
-                return RowText.accessibilityLabel(row)
+                return RowText.spokenLabel(row)
             })
         }
         #expect(written == 0)

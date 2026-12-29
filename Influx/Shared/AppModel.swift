@@ -30,7 +30,11 @@ enum AppSettings {
     static var sampleFolder: String? { UserDefaults.standard.string(forKey: "InfluxSampleFolder") }
     #endif
     /// Show the hitch counter over the timeline.
-    static var showScrollDiagnostics: Bool { UserDefaults.standard.bool(forKey: "InfluxShowScrollDiagnostics") }
+    static var showScrollDiagnostics: Bool {
+        ProcessInfo.processInfo.environment["INFLUX_PICTURES"] == nil
+            && UserDefaults.standard.bool(forKey: "InfluxShowScrollDiagnostics")
+    }
+    static var mixedLanguages: Bool { UserDefaults.standard.bool(forKey: "InfluxMixedLanguages") }
     /// Run on a separate on-disk store filled with the sample timeline, so
     /// the launch test reads a cached timeline from disk the way a reader's
     /// launch does, without touching the reader's own library.
@@ -308,6 +312,12 @@ final class AppModel {
         ShortcutLibrary.store = nil
         if AppSettings.seedTimeline {
             #if DEBUG
+            if UserDefaults.standard.bool(forKey: "InfluxTranslationSample") {
+                let store = try! InfluxStore.inMemory()
+                let model = AppModel(store: store, addSampleRows: nil)
+                TranslationSample.loading = Task { try await TranslationSample.load(store) }
+                return model
+            }
             if let path = AppSettings.sampleFolder {
                 return sample(folder: try! SampleFolder(URL(fileURLWithPath: path, isDirectory: true)))
             }
@@ -317,13 +327,14 @@ final class AppModel {
         do {
             // A perf run never falls back to the reader's own library: if its
             // store can't open, it fails like any library that can't.
-            let store = try InfluxStore(path: try storePath(file: AppSettings.perfStore ? "Influx-perf.sqlite" : "Influx.sqlite"),
+            let sampleFile = AppSettings.mixedLanguages ? "Influx-mixed.sqlite" : "Influx-perf.sqlite"
+            let store = try InfluxStore(path: try storePath(file: AppSettings.perfStore ? sampleFile : "Influx.sqlite"),
                                         previewsPremium: !AppSettings.perfStore && PremiumPreview.isOffered)
             if AppSettings.perfStore {
                 // Filled once; every later launch reads it back from disk.
                 Task {
                     guard (try? await store.rows().isEmpty) ?? false else { return }
-                    try? await SeedFeed.load(into: store)
+                    try? await SeedFeed.load(into: store, mixedLanguages: AppSettings.mixedLanguages)
                 }
                 return AppModel(store: store, addSampleRows: nil, readsOpening: true)
             }
@@ -359,7 +370,7 @@ final class AppModel {
         }
         if AppSettings.sampleEmpty { return model }
         Task {
-            try? await SeedFeed.load(into: store, count: count)
+            try? await SeedFeed.load(into: store, count: count, mixedLanguages: AppSettings.mixedLanguages)
             guard ahead > 0, let rows = try? await store.rows(), rows.count > ahead else { return }
             let place = rows[rows.count - ahead - 1]
             _ = try? await store.moveLastReadMarker(viewID: SavedView.allID, to: (place.sortDate, place.mergeKey))

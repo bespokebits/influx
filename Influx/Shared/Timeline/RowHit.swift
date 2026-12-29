@@ -25,10 +25,13 @@ enum RowHit {
     /// A row's time when it shows when the row arrived: what this device
     /// knows about why (#415).
     case arrival(TimelineRow)
+    case translation(TimelineRow, quote: Bool)
 
     /// `point` is measured from the row's top left. The icons come first,
     /// since their tap targets reach a little past the icons themselves.
     static func at(_ point: CGPoint, in row: TimelineRow, geometry: RowGeometry, typography: Typography) -> RowHit? {
+        if geometry.translation?.contains(point) == true { return .translation(row, quote: false) }
+        if geometry.quoteTranslation?.contains(point) == true { return .translation(row, quote: true) }
         for (action, frame) in zip(RowAction.available(for: row), geometry.actions) where RowLayout.target(around: frame).contains(point) {
             return .action(action, row)
         }
@@ -101,6 +104,8 @@ enum RowHit {
     /// The row's actions as VoiceOver lists them.
     static func accessibilityActions(for row: TimelineRow) -> [(name: String, hit: RowHit)] {
         var actions: [(name: String, hit: RowHit)] = []
+        if let action = row.translation?.action { actions.append((action, .translation(row, quote: false))) }
+        if let action = row.quoteTranslation?.action { actions.append((action + " for quote", .translation(row, quote: true))) }
         let icons = RowAction.available(for: row)
         if let viewer = row.viewer {
             actions += icons.map { (RowText.actionName($0, viewer), .action($0, row)) }
@@ -118,9 +123,9 @@ enum RowHit {
         if let quote = row.quote, let hit = quoteHit(quote) {
             actions.append((quote.isUnavailable ? "Open quoted post's address" : "Open quoted post by \(quote.authorName)", hit))
         }
-        for link in row.links {
-            guard let url = URL(string: link.url), let range = Range(NSRange(location: link.start, length: link.length), in: row.body) else { continue }
-            actions.append(("Open \(row.body[range])", .link(url)))
+        for link in row.shownLinks {
+            guard let url = URL(string: link.url), let range = Range(NSRange(location: link.start, length: link.length), in: row.shownBody) else { continue }
+            actions.append(("Open \(row.shownBody[range])", .link(url)))
         }
         if let video = row.media.first(where: VideoPlayback.canPlay) {
             actions.append((video.kind == .gif ? "Play GIF" : "Play video", .video(video)))

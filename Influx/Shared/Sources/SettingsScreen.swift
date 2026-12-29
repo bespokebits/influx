@@ -157,6 +157,9 @@ struct SettingsScreen: View {
                 destination(.feeds, wide: wide, symbol: "dot.radiowaves.up.forward")
             }
             .flatSection()
+            #if INFLUX_TRANSLATION
+            TranslationSettings()
+            #endif
             Section {
                 PreviewPlaceTimingRow()
                 // Which build this is, so the reader can tell an update arrived.

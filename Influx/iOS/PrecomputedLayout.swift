@@ -11,7 +11,7 @@ final class PrecomputedLayout: UICollectionViewLayout {
     }
 
     override var collectionViewContentSize: CGSize {
-        CGSize(width: collectionView?.bounds.width ?? 0, height: model?.totalHeight ?? 0)
+        CGSize(width: collectionView?.bounds.width ?? 0, height: model?.contentHeight ?? 0)
     }
 
     override func layoutAttributesForElements(in rect: CGRect) -> [UICollectionViewLayoutAttributes]? {

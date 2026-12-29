@@ -463,6 +463,8 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
             interactions.markRead(row)
             openReader(.article(ArticleDestination(row: row, url: url)), from: row)
         case .reader(let destination): openReader(destination)
+        case .translation(let row, let quote):
+            timeline.switchTranslation(row, quote: quote)
         case .arrival(let row):
             let screen = ArrivalSheet(store: app.store, row: row) { [weak self] in self?.dismiss(animated: true) }
             let host = UIHostingController(rootView: screen)

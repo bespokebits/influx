@@ -24,6 +24,8 @@ struct TimelineOpening: Sendable {
         var rows: [TimelineRow]
         /// One per row in `rows`.
         var geometries: [RowGeometry]
+        var originals: [TimelineRow]
+        var translationPreferences: TranslationPreferences?
         var images: [RowImage]
     }
 
@@ -94,7 +96,7 @@ struct TimelineOpening: Sendable {
             }
             LaunchClock.mark("read")
             if case let (environment, screenHeight)? = expected, !opening.rows.isEmpty {
-                opening.prepared = await prepare(opening, environment: environment, screenHeight: screenHeight)
+                opening.prepared = await prepare(opening, store: store, environment: environment, screenHeight: screenHeight)
                 LaunchClock.mark("prepared")
             }
             let finished = opening
@@ -127,10 +129,17 @@ struct TimelineOpening: Sendable {
 
     /// Lays out the window and draws the rows the first screen will show:
     /// down from the opening row, or up from the newest at the bottom.
-    private static func prepare(_ opening: TimelineOpening, environment: RowEnvironment,
+    private static func prepare(_ opening: TimelineOpening, store: InfluxStore, environment: RowEnvironment,
                                 screenHeight: CGFloat) async -> Prepared {
         let window = window(in: opening.rows, place: opening.place, marker: opening.marker)
-        let rows = Array(opening.rows[window])
+        let originals = Array(opening.rows[window])
+        let preferences = TranslationPreferences.current
+        let rows: [TimelineRow]
+        if let preferences {
+            rows = await PostTranslator.project(originals, store: store, preferences: preferences)
+        } else {
+            rows = originals
+        }
         let geometries = await RowLayout.geometries(for: rows, in: environment)
         let start = ReadingPosition.openingRow(in: rows, place: opening.place, marker: opening.marker) ?? rows.count
         var first: [Int] = []
@@ -157,6 +166,7 @@ struct TimelineOpening: Sendable {
             for await image in group { if let image { images.append(image) } }
             return images
         }
-        return Prepared(environment: environment, rows: rows, geometries: geometries, images: images)
+        return Prepared(environment: environment, rows: rows, geometries: geometries,
+                        originals: originals, translationPreferences: preferences, images: images)
     }
 }

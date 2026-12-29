@@ -37,6 +37,11 @@ struct InfluxApp: App {
                     #endif
             }
         }
+        #if os(macOS)
+        // Unit and in-process picture tests supply their own views.
+        .defaultLaunchBehavior(AppSettings.isUnitTestHost ? .suppressed : .automatic)
+        .restorationBehavior(AppSettings.isUnitTestHost ? .disabled : .automatic)
+        #endif
         .commands {
             // Show and hide the Desk's sidebar (⌃⌘S).
             SidebarCommands()

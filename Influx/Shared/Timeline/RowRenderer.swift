@@ -125,7 +125,15 @@ enum RowRenderer {
             if let summary = geometry.linkSummary { text(RowText.linkSummary(link, type), in: summary) }
         }
 
-        if let quote = row.quote, let frame = geometry.quote {
+        func mark(_ value: ReadingTranslation?, in frame: CGRect?) {
+            guard let frame, let label = value?.label else { return }
+            let words = RowText.translation(label, type)
+            let height = RowLayout.measure(words, width: frame.width)
+            text(words, in: CGRect(x: frame.minX, y: frame.midY - height / 2, width: frame.width, height: height))
+        }
+        mark(row.translation, in: geometry.translation)
+        mark(row.quoteTranslation, in: geometry.quoteTranslation)
+        if let quote = row.shownQuote, let frame = geometry.quote {
             // A hairline box, like the rules between rows.
             context.setStrokeColor(Broadsheet.rule.cgColor)
             context.setLineWidth(hairline)

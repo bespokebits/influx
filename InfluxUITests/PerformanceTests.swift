@@ -34,7 +34,7 @@ final class PerformanceTests: XCTestCase {
     @MainActor
     func testColdLaunch() throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-InfluxPerfStore", "YES"]
+        app.launchArguments = ["-InfluxMixedLanguages", "YES", "-InfluxTranslate", "YES", "-InfluxPerfStore", "YES"]
         app.launch()
         XCTAssertTrue(app.collectionViews["timeline"].staticTexts.firstMatch.waitForExistence(timeout: 30))
         app.terminate()
@@ -73,7 +73,7 @@ final class PerformanceTests: XCTestCase {
     @MainActor
     private func flingAndCheck(name: String, seconds: TimeInterval, extraArguments: [String] = []) throws {
         let app = XCUIApplication()
-        app.launchArguments = ["-InfluxSeedTimeline", "YES", "-InfluxShowScrollDiagnostics", "YES"] + extraArguments
+        app.launchArguments = ["-InfluxMixedLanguages", "YES", "-InfluxTranslate", "YES", "-InfluxSeedTimeline", "YES", "-InfluxShowScrollDiagnostics", "YES"] + extraArguments
         app.launch()
         let timeline = app.collectionViews["timeline"]
         // A label that takes taps (to reset); XCUITest has reported it as a

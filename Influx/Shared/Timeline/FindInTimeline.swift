@@ -265,7 +265,8 @@ struct FindResultRow: View {
     /// The row's text on one line, starting a little before the first
     /// match when that is far in, else its link card title or quoted post.
     static func excerpt(of row: TimelineRow, words: [String]) -> String {
-        excerpt(of: [row.body, row.linkCard?.title, row.quote?.body].compactMap { $0 }, words: words)
+        excerpt(of: [row.body, row.linkCard?.title, row.quote?.body, row.translation?.answer?.title,
+                     row.translation?.answer?.body, row.quoteTranslation?.answer?.body].compactMap { $0 }, words: words)
     }
 
     /// The first of `texts` with a match, or the first, as `excerpt(of:words:)`.
