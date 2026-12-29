@@ -42,7 +42,7 @@ public enum OPML {
                 if !isOPML { parser.abortParsing() }
                 return
             }
-            guard name == "outline" else { return }
+            guard name.lowercased() == "outline" else { return }
             // Attribute names are case-sensitive in XML, but exporters
             // disagree on "xmlUrl" versus "xmlURL".
             let lowered = Dictionary(attributes.map { ($0.key.lowercased(), $0.value) }, uniquingKeysWith: { first, _ in first })

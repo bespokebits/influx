@@ -299,10 +299,11 @@ struct FindResultRow: View {
 
     /// The first place `word` appears in `text` as the search matches it:
     /// ignoring case and accents, and whole, so "cat" isn't found in
-    /// "category". An end that is itself punctuation, as in "#swift", needs
-    /// no boundary there.
+    /// "category". A leading `#` or `@` also requires a non-word boundary
+    /// before it, outside a web address, so tags and handles don't match URL
+    /// fragments, email addresses, or Mastodon instance domains.
     static func firstMatch(of word: String, in text: String, from start: String.Index? = nil) -> Range<String.Index>? {
-        let first = word.unicodeScalars.first.map(isWordScalar) ?? false
+        let first = word.unicodeScalars.first.map { isWordScalar($0) || $0 == "@" || $0 == "#" } ?? false
         let last = word.unicodeScalars.last.map(isWordScalar) ?? false
         var searchStart = start ?? text.startIndex
         while searchStart < text.endIndex,
@@ -312,7 +313,7 @@ struct FindResultRow: View {
             let after = found.upperBound == text.endIndex ? nil : text.unicodeScalars[found.upperBound]
             let startsClean = !first || before.map { !isWordScalar($0) } ?? true
             let endsClean = !last || after.map { !isWordScalar($0) } ?? true
-            if startsClean, endsClean { return found }
+            if startsClean, endsClean, !TimelineFilter.isTagInAddress(word, in: text, at: found.lowerBound) { return found }
             searchStart = text.index(after: found.lowerBound)
         }
         return nil

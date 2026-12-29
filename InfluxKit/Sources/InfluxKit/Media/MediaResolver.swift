@@ -354,7 +354,8 @@ public actor MediaResolver {
     }
 
     private func lookup(_ url: URL, limit: Int, headers: [String: String], timeout: Duration? = nil) async -> Lookup {
-        var target = url
+        // A pinned request takes only a lower-case scheme.
+        var target = url.withLowercaseScheme
         for _ in 0...Self.redirectLimit {
             let address: [UInt8]
             switch await publicAddress(of: target) {
@@ -388,7 +389,7 @@ public actor MediaResolver {
             case 300..<400:
                 guard let location = response.value(forHTTPHeaderField: "Location"),
                       let next = URL(string: location, relativeTo: target)?.absoluteURL else { return .refused }
-                target = next
+                target = next.withLowercaseScheme
             case 408, 429, 500...599:
                 return .busy
             default:
@@ -426,7 +427,7 @@ public actor MediaResolver {
     /// name whose every address is public. IPv4 is preferred, as the one
     /// most likely to be reachable.
     private func publicAddress(of url: URL) async -> Resolved {
-        guard url.scheme == "https", let host = url.host, PublicAddress.isPublicName(host) else { return .notPublic }
+        guard url.scheme?.lowercased() == "https", let host = url.host, PublicAddress.isPublicName(host) else { return .notPublic }
         guard let resolved = await addresses.resolve(host), let first = resolved.first else { return .unresolved }
         guard resolved.allSatisfy(PublicAddress.isPublic) else { return .notPublic }
         return .address(resolved.first { $0.count == 4 } ?? first)
@@ -530,14 +531,14 @@ enum SiteIcon {
                   attributes["type"]?.lowercased().contains("svg") != true,
                   let url = URL(string: href, relativeTo: base)?.absoluteURL,
                   // The app loads pictures over https only.
-                  url.scheme == "https", url.host != nil,
+                  url.scheme?.lowercased() == "https", url.host != nil,
                   !url.path.lowercased().hasSuffix(".svg") else { continue }
             let declared = largestSize(attributes["sizes"])
             let size = declared ?? (touch ? touchIconDefault : 0)
             guard touch || size >= smallest else { continue }
             let rank = (touch ? 1 : 0, size)
             if let current = best, (current.touch, current.size) > rank { continue }
-            best = (rank.0, rank.1, url.absoluteString)
+            best = (rank.0, rank.1, url.withLowercaseScheme.absoluteString)
         }
         return best?.url
     }
@@ -569,11 +570,13 @@ struct OpenGraph: Hashable {
     static func parse(_ html: String, at pageURL: URL) -> OpenGraph? {
         let head = html.range(of: "</head", options: .caseInsensitive).map { html[..<$0.lowerBound] } ?? html[...]
         var meta: [String: String] = [:]
+        var tags: [(key: String, value: String)] = []
         for tag in FeedDiscovery.tags(named: ["meta"], in: head) {
             let attributes = FeedDiscovery.attributes(of: tag.body)
             guard let key = (attributes["property"] ?? attributes["name"])?.lowercased(),
                   let content = attributes["content"] else { continue }
             let value = HTMLText.plainText(content)
+            tags.append((key, value))
             if meta[key] == nil, !value.isEmpty {
                 meta[key] = value
             }
@@ -583,22 +586,70 @@ struct OpenGraph: Hashable {
 
         func absolute(_ string: String?) -> String? {
             guard let string, let url = URL(string: string, relativeTo: pageURL)?.absoluteURL,
-                  url.scheme == "https" || url.scheme == "http" else { return nil }
-            return url.absoluteString
+                  let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return nil }
+            return url.withLowercaseScheme.absoluteString
         }
-        let imageKey = meta["og:image:secure_url"] != nil ? "og:image:secure_url" : "og:image"
+        // The app loads pictures over https only and can neither measure nor
+        // draw an SVG, so neither may stand in the way of one it can show.
+        func usable(_ picture: [String: String], _ addresses: [String]) -> String? {
+            guard picture["og:image:type"]?.lowercased().contains("svg") != true else { return nil }
+            return addresses.lazy.compactMap { absolute(picture[$0]) }.first {
+                $0.hasPrefix("https:") && URL(string: $0)?.path.lowercased().hasSuffix(".svg") == false
+            }
+        }
+        let ogAddresses = ["og:image:secure_url", "og:image", "og:image:url"]
+        let twitterAddresses = ["twitter:image", "twitter:image:src"]
+        let ogPictures = pictures(in: tags, named: "og:image", addresses: ogAddresses)
+        let twitterPictures = pictures(in: tags, named: "twitter:image", addresses: twitterAddresses)
+        let ogURL = ogPictures.lazy.compactMap { usable($0, ogAddresses) }.first
+        let imageURL = ogURL ?? twitterPictures.lazy.compactMap { usable($0, twitterAddresses) }.first
+        // What the page says of the picture chosen, wherever it names the same
+        // address, over http too, and first where the picture is usable. Two
+        // pictures at different addresses may show different things, so
+        // neither gets the other's size or description.
+        func said(by pictures: [[String: String]], _ addresses: [String]) -> [[String: String]] {
+            guard let imageURL else { return [] }
+            let same = pictures.filter { picture in
+                addresses.contains { absolute(picture[$0])?.drop { $0 != ":" } == imageURL.drop { $0 != ":" } }
+            }
+            return same.filter { usable($0, addresses) == imageURL } + same.filter { usable($0, addresses) != imageURL }
+        }
+        let ogSaid = said(by: ogPictures, ogAddresses), twitterSaid = said(by: twitterPictures, twitterAddresses)
+        let size = ogSaid.first { $0["og:image:width"] != nil && $0["og:image:height"] != nil }
+        let ogAlt = ogSaid.lazy.compactMap { $0["og:image:alt"] }.first
+        let twitterAlt = twitterSaid.lazy.compactMap { $0["twitter:image:alt"] }.first
+        // When the page names one picture in all, a description under the
+        // other name can only be of that one.
+        let named = ogPictures.filter { picture in ogAddresses.contains { picture[$0] != nil } }.count
+            + twitterPictures.filter { picture in twitterAddresses.contains { picture[$0] != nil } }.count
+        let onlyAlt = named == 1 ? meta["og:image:alt"] ?? meta["twitter:image:alt"] : nil
         return OpenGraph(
             title: title,
             siteName: meta["og:site_name"],
             url: absolute(meta["og:url"]),
-            imageURL: absolute(meta[imageKey] ?? meta["og:image:url"] ?? meta["twitter:image"] ?? meta["twitter:image:src"]),
+            imageURL: imageURL,
             // A page can state any size. Past the bound a feed's stated size
             // is held to, the stated size is ignored and the image is measured.
-            imageWidth: FeedParser.statedSide(meta["og:image:width"]),
-            imageHeight: FeedParser.statedSide(meta["og:image:height"]),
-            imageAlt: meta["og:image:alt"] ?? meta["twitter:image:alt"],
+            imageWidth: FeedParser.statedSide(size?["og:image:width"]),
+            imageHeight: FeedParser.statedSide(size?["og:image:height"]),
+            imageAlt: (ogURL != nil ? ogAlt ?? twitterAlt : twitterAlt ?? ogAlt) ?? onlyAlt,
             description: meta["og:description"] ?? meta["twitter:description"] ?? meta["description"]
         )
+    }
+
+    /// The pictures a page names, in its order, each with its own tags. A
+    /// page may name several under one key, and what it says of a picture
+    /// (its size, its description) follows that picture's address. So an
+    /// address given again starts the next picture, an empty one too.
+    private static func pictures(in tags: [(key: String, value: String)], named name: String, addresses: [String]) -> [[String: String]] {
+        var pictures: [[String: String]] = []
+        for (key, value) in tags where key == name || key.hasPrefix(name + ":") {
+            let isAddress = addresses.contains(key)
+            guard isAddress || !value.isEmpty else { continue }
+            if pictures.isEmpty || (isAddress && pictures[pictures.count - 1][key] != nil) { pictures.append([:]) }
+            if pictures[pictures.count - 1][key] == nil { pictures[pictures.count - 1][key] = value }
+        }
+        return pictures
     }
 
     private static func documentTitle(in head: Substring) -> String? {
@@ -607,5 +658,14 @@ struct OpenGraph: Hashable {
               let close = head[start...].range(of: "</title", options: .caseInsensitive) else { return nil }
         let text = HTMLText.plainText(String(head[head.index(after: start)..<close.lowerBound]))
         return text.isEmpty ? nil : text
+    }
+}
+
+extension URL {
+    /// This address with its scheme in lower case, as a page or a redirect
+    /// may write "HTTPS://", which means the same.
+    var withLowercaseScheme: URL {
+        guard let scheme, scheme != scheme.lowercased() else { return self }
+        return URL(string: scheme.lowercased() + absoluteString.dropFirst(scheme.count)) ?? self
     }
 }

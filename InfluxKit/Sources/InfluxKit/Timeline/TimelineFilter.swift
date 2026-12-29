@@ -121,10 +121,12 @@ public struct TimelineFilter: Sendable {
     }
 
     /// Whether `word` appears in `text` with no letter or digit running
-    /// straight on from either end. An end that is itself punctuation, as
-    /// in "#swift", needs no boundary there.
+    /// straight on from either end. A leading `#` or `@` also requires a
+    /// non-word boundary before it, outside a web address, so tags and
+    /// handles don't match URL fragments, email addresses, or Mastodon
+    /// instance domains.
     static func contains(word: String, in text: String) -> Bool {
-        let first = word.unicodeScalars.first.map(isWordScalar) ?? false
+        let first = word.unicodeScalars.first.map { isWordScalar($0) || $0 == "@" || $0 == "#" } ?? false
         let last = word.unicodeScalars.last.map(isWordScalar) ?? false
         var searchStart = text.startIndex
         while let found = text.range(of: word, range: searchStart..<text.endIndex) {
@@ -132,10 +134,37 @@ public struct TimelineFilter: Sendable {
             let after = found.upperBound == text.endIndex ? nil : text.unicodeScalars[found.upperBound]
             let startsClean = !first || before.map { !isWordScalar($0) } ?? true
             let endsClean = !last || after.map { !isWordScalar($0) } ?? true
-            if startsClean, endsClean { return true }
+            if startsClean, endsClean, !isTagInAddress(word, in: text, at: found.lowerBound) { return true }
             searchStart = text.index(after: found.lowerBound)
         }
         return false
+    }
+
+    /// Whether `word`, found at `index`, is a tag or handle that is only
+    /// part of a web address there, as in "https://example.com/page/#swift",
+    /// with or without the scheme. Tags set apart by slashes, as in
+    /// "#swift/#ios", are not.
+    public static func isTagInAddress(_ word: String, in text: String, at index: String.Index) -> Bool {
+        guard word.hasPrefix("#") || word.hasPrefix("@") else { return false }
+        let run = text[..<index].unicodeScalars.suffix(longestAddress).reversed().prefix { !endsAddress($0) }.reversed()
+        var before = String.UnicodeScalarView()
+        before.append(contentsOf: run)
+        let address = String(before)
+        if address.contains("://") { return true }
+        guard let end = address.firstIndex(where: { $0 == "/" || $0 == "?" }) else { return false }
+        // Without a scheme, what comes first must be a host: "example.com".
+        let host = address[..<end].drop { "([{'".contains($0) }.split(separator: ":", omittingEmptySubsequences: false)[0]
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        return labels.count > 1 && labels.last!.count > 1 && labels.last!.allSatisfy(\.isLetter)
+            && labels.allSatisfy { !$0.isEmpty && $0.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" } }
+    }
+
+    /// How far back `isTagInAddress` looks for where an address starts.
+    private static let longestAddress = 2_048
+
+    private static func endsAddress(_ scalar: Unicode.Scalar) -> Bool {
+        if scalar.isASCII { return scalar.properties.isWhitespace || "\"<>".unicodeScalars.contains(scalar) }
+        return !scalar.properties.isAlphabetic && scalar.properties.numericType == nil
     }
 
     private static func isWordScalar(_ scalar: Unicode.Scalar) -> Bool {

@@ -67,6 +67,7 @@ struct ParsedFeed: Sendable, Hashable {
         var url: String
         var width: Int?
         var height: Int?
+        var alt: String? = nil
     }
 
     struct Video: Sendable, Hashable {

@@ -61,6 +61,107 @@ import Testing
         #expect(plain.imageURL == nil)
         #expect(OpenGraph.parse("<head></head><body>no title</body>", at: page) == nil)
     }
+
+    @Test func unusableImageURLsFallBackWithoutCarryingOverDimensions() throws {
+        let fallbackToOG = """
+        <head>
+        <meta property="og:title" content="Card">
+        <meta property="og:image:secure_url" content="data:image/png;base64,AA==">
+        <meta property="og:image" content="HTTPS://cdn.example/og.jpg">
+        <meta property="og:image:width" content="1200">
+        <meta property="og:image:height" content="630">
+        </head>
+        """
+        let og1 = try #require(OpenGraph.parse(fallbackToOG, at: page))
+        #expect(og1.imageURL == "https://cdn.example/og.jpg")
+        #expect(og1.imageWidth == 1200 && og1.imageHeight == 630)
+
+        let fallbackToTwitter = """
+        <head>
+        <meta property="og:title" content="Card">
+        <meta property="og:image" content="javascript:void(0)">
+        <meta property="og:image:width" content="1200">
+        <meta property="og:image:height" content="630">
+        <meta property="og:image:alt" content="Old OG alt">
+        <meta name="twitter:image" content="https://cdn.example/tw.jpg">
+        <meta name="twitter:image:alt" content="Twitter alt">
+        </head>
+        """
+        let og2 = try #require(OpenGraph.parse(fallbackToTwitter, at: page))
+        #expect(og2.imageURL == "https://cdn.example/tw.jpg")
+        // Dimensions from the unusable og:image must not be applied to twitter:image.
+        #expect(og2.imageWidth == nil && og2.imageHeight == nil)
+        #expect(og2.imageAlt == "Twitter alt")
+    }
+
+    /// A page may name several pictures under one key. The first the app can
+    /// load is kept, with only what the page says of that one.
+    @Test(arguments: [
+        // Nothing is said of the second, so it takes nothing from the first.
+        (#"<meta property="og:image" content="http://cdn.example/1.jpg">\#(first)<meta property="og:image" content="https://cdn.example/2.jpg">"#, nil, nil),
+        // Each has its own.
+        (#"<meta property="og:image" content="http://cdn.example/1.jpg">\#(first)<meta property="og:image" content="https://cdn.example/2.jpg">\#(second)"#, 800, "Second"),
+        // An empty one is a picture too.
+        (#"<meta property="og:image" content="">\#(first)<meta property="og:image" content="https://cdn.example/2.jpg">\#(second)"#, 800, "Second"),
+        // The first is usable by its https address, and stays first.
+        (#"<meta property="og:image" content="http://cdn.example/1.jpg"><meta property="og:image:secure_url" content="https://cdn.example/2.jpg">\#(second)<meta property="og:image" content="https://cdn.example/3.jpg">\#(first)"#, 800, "Second"),
+        // The same picture named twice is one picture.
+        (#"<meta property="og:image" content="https://cdn.example/2.jpg"><meta property="og:image" content="https://cdn.example/2.jpg">\#(second)"#, 800, "Second"),
+        // The same rules for the other key.
+        (#"<meta property="og:image" content="http://cdn.example/1.jpg">\#(first)<meta name="twitter:image" content="http://cdn.example/1.jpg"><meta name="twitter:image" content="https://cdn.example/2.jpg"><meta name="twitter:image:alt" content="Second">"#, nil, "Second"),
+    ] as [(String, Int?, String?)])
+    func theFirstUsablePictureOfSeveralIsKept(tags: String, width: Int?, alt: String?) throws {
+        let og = try #require(OpenGraph.parse("<head><title>Card</title>\(tags)</head>", at: page))
+        #expect(og.imageURL == "https://cdn.example/2.jpg")
+        #expect(og.imageWidth == width && og.imageHeight == width.map { $0 * 3 / 4 })
+        #expect(og.imageAlt == alt)
+    }
+
+    /// The app can't measure or draw an SVG, so the next picture is taken,
+    /// and none at all when there is no other.
+    @Test(arguments: [
+        (#"<meta property="og:image" content="https://cdn.example/logo.svg"><meta property="og:image" content="https://cdn.example/2.jpg">\#(second)"#, "https://cdn.example/2.jpg", 800, "Second"),
+        (#"<meta property="og:image" content="https://cdn.example/LOGO.SVG?v=2">\#(first)<meta name="twitter:image" content="https://cdn.example/2.jpg">"#, "https://cdn.example/2.jpg", nil, nil),
+        (#"<meta property="og:image" content="https://cdn.example/logo"><meta property="og:image:type" content="image/svg+xml">\#(first)<meta property="og:image" content="https://cdn.example/2.jpg">"#, "https://cdn.example/2.jpg", nil, nil),
+        (#"<meta property="og:image:secure_url" content="https://cdn.example/logo.svg"><meta property="og:image" content="https://cdn.example/2.jpg">\#(second)"#, "https://cdn.example/2.jpg", 800, "Second"),
+        (#"<meta name="twitter:image" content="https://cdn.example/logo.svg"><meta name="twitter:image" content="https://cdn.example/2.jpg">"#, "https://cdn.example/2.jpg", nil, nil),
+        (#"<meta property="og:image" content="https://cdn.example/logo.svg">\#(first)"#, nil, nil, nil),
+        // Only the name of the file or its stated type says so.
+        (#"<meta property="og:image" content="https://cdn.example/svg/2.jpg?from=logo.svg">\#(second)"#, "https://cdn.example/svg/2.jpg?from=logo.svg", 800, "Second"),
+    ] as [(String, String?, Int?, String?)])
+    func anSVGGivesWayToAPictureTheAppCanDraw(tags: String, url: String?, width: Int?, alt: String?) throws {
+        let og = try #require(OpenGraph.parse("<head><title>Card</title>\(tags)</head>", at: page))
+        #expect(og.imageURL == url)
+        guard url != nil else { return }
+        #expect(og.imageWidth == width)
+        #expect(og.imageAlt == alt)
+    }
+
+    /// One Open Graph picture and one Twitter picture may be two pictures.
+    /// Only the same address says they are one.
+    @Test(arguments: [
+        // Unusable, and another picture: nothing carries over.
+        (#"<meta property="og:image" content="http://cdn.example/1.jpg">\#(first)<meta name="twitter:image" content="https://cdn.example/2.jpg">"#, nil, nil),
+        (#"<meta property="og:image" content="">\#(first)<meta name="twitter:image" content="https://cdn.example/2.jpg">"#, nil, nil),
+        // Usable without a description, beside another picture that has one.
+        (#"<meta property="og:image" content="https://cdn.example/2.jpg"><meta name="twitter:image" content="https://cdn.example/1.jpg"><meta name="twitter:image:alt" content="First">"#, nil, nil),
+        // The same address, over http in one: the same picture.
+        (#"<meta property="og:image" content="http://cdn.example/2.jpg">\#(second)<meta name="twitter:image" content="https://cdn.example/2.jpg">"#, 800, "Second"),
+        (#"<meta property="og:image" content="https://cdn.example/2.jpg"><meta name="twitter:image" content="http://cdn.example/2.jpg"><meta name="twitter:image:alt" content="Second">"#, nil, "Second"),
+        // Each description beside its own picture wins.
+        (#"<meta property="og:image" content="http://cdn.example/2.jpg">\#(first)<meta name="twitter:image" content="https://cdn.example/2.jpg"><meta name="twitter:image:alt" content="Second">"#, 1200, "Second"),
+        // One picture in all, described under the other name.
+        (#"<meta property="og:image" content="https://cdn.example/2.jpg"><meta name="twitter:image:alt" content="Second">"#, nil, "Second"),
+    ] as [(String, Int?, String?)])
+    func aDescriptionIsSharedOnlyByTheSamePicture(tags: String, width: Int?, alt: String?) throws {
+        let og = try #require(OpenGraph.parse("<head><title>Card</title>\(tags)</head>", at: page))
+        #expect(og.imageURL == "https://cdn.example/2.jpg")
+        #expect(og.imageWidth == width)
+        #expect(og.imageAlt == alt)
+    }
+
+    private static let first = #"<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630"><meta property="og:image:alt" content="First">"#
+    private static let second = #"<meta property="og:image:width" content="800"><meta property="og:image:height" content="600"><meta property="og:image:alt" content="Second">"#
 }
 
 @Suite struct Resolving {
@@ -148,6 +249,73 @@ import Testing
         #expect(await resolver.card(for: page)?.image?.width == 800)
         #expect(await resolver.card(for: page)?.image?.height == 600)
         #expect(http.requests.filter { $0.url?.path == "/photo.png" }.count == 2)
+    }
+
+    /// The app loads no picture over http, so a page whose first picture is
+    /// one still gets its card's picture when it names another over https.
+    @Test func aPictureOverHTTPGivesWayToOneTheAppCanLoad() async {
+        let size = #"<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">"#
+        let plain = #"<head><title>Page</title><meta property="og:image" content="http://cdn.example/og.png">"# + size
+        let http = FakeHTTPClient(routes: [
+            "https://site.example/both": .init(text: plain + #"<meta name="twitter:image" content="https://cdn.example/tw.png"></head>"#),
+            "https://site.example/only": .init(text: plain + "</head>"),
+            "https://site.example/drawing": .init(text: #"<head><title>Page</title><meta property="og:image" content="https://cdn.example/logo.svg"><meta property="og:image" content="https://cdn.example/tw.png"></head>"#),
+            "https://site.example/two": .init(text: plain + #"<meta property="og:image" content="https://cdn.example/tw.png"></head>"#),
+            "https://cdn.example/tw.png": .init(body: MediaFixtures.png(width: 800, height: 600)),
+        ])
+        let resolver = MediaResolver.testing(http)
+        #expect(await resolver.card(for: "https://site.example/two")?.image
+            == Item.Media(kind: .image, url: "https://cdn.example/tw.png", width: 800, height: 600))
+        #expect(await resolver.card(for: "https://site.example/both")?.image
+            == Item.Media(kind: .image, url: "https://cdn.example/tw.png", width: 800, height: 600))
+        // An SVG is passed over without being asked for.
+        #expect(await resolver.card(for: "https://site.example/drawing")?.image?.url == "https://cdn.example/tw.png")
+        #expect(!http.requests.contains { $0.url?.path == "/logo.svg" })
+        // On its own it would leave a box that never fills.
+        let only = await resolver.card(for: "https://site.example/only")
+        #expect(only?.title == "Page")
+        #expect(only?.image == nil)
+    }
+
+    /// The pinned connection takes only a lower-case scheme, so nothing may
+    /// reach it with another: not a page, a redirect or a picture.
+    @Test func aSchemeInCapitalsIsSentInLowerCase() async {
+        let http = FakeHTTPClient { request in
+            guard let url = request.url, url.scheme == "https" else { return .init(status: 400) }
+            return switch url.path {
+            case "/moved": .init(status: 302, headers: ["Location": "HTTPS://site.example/page"], body: Data())
+            case "/page": .init(text: #"<head><title>Page</title><meta property="og:image" content="HTTPS://cdn.example/og.png"><link rel="apple-touch-icon" href="HTTPS://site.example/icon.png"></head>"#)
+            default: .init(body: MediaFixtures.png(width: 800, height: 600))
+            }
+        }
+        let resolver = MediaResolver.testing(http)
+        let card = await resolver.card(for: "HTTPS://site.example/moved")
+        #expect(card?.image == Item.Media(kind: .image, url: "https://cdn.example/og.png", width: 800, height: 600))
+        #expect(await resolver.siteIcon(for: "https://site.example/page") == "https://site.example/icon.png")
+        #expect(await resolver.fetch("HTTPS://cdn.example/og.png", upTo: 100, timeout: .seconds(5)) != nil)
+        #expect(http.requests.allSatisfy { $0.url?.scheme == "https" })
+    }
+
+    /// A redirect written in capitals is followed, and the busy server it
+    /// leads to is asked again by the next post.
+    @Test func aBusyServerBehindARedirectInCapitalsIsAskedAgain() async {
+        let http = FakeHTTPClient { request in
+            guard request.url?.scheme == "https" else { return .init(status: 400) }
+            return request.url?.path == "/moved"
+                ? .init(status: 302, headers: ["Location": "HTTPS://site.example/page"], body: Data())
+                : .init(status: 503)
+        }
+        let resolver = MediaResolver.testing(http)
+        #expect(await resolver.card(for: "https://site.example/moved") == nil)
+        #expect(http.requests.map { $0.url?.absoluteString } == ["https://site.example/moved", "https://site.example/page"])
+
+        http.respond { request in
+            guard request.url?.scheme == "https" else { return .init(status: 400) }
+            return request.url?.path == "/moved"
+                ? .init(status: 302, headers: ["Location": "HTTPS://site.example/page"], body: Data())
+                : .init(text: "<title>Back</title>")
+        }
+        #expect(await resolver.card(for: "https://site.example/moved")?.title == "Back")
     }
 
     @Test func cardsGetSizedImagesAndAreCached() async throws {
@@ -305,6 +473,54 @@ import Testing
         #expect(articles[0].media == [Item.Media(kind: .image, url: "https://site.example/lead.jpg", width: 800, height: 500)!])
         #expect(articles[1].media == [Item.Media(kind: .video, url: "https://site.example/movie.mp4",
                                                  previewURL: "https://site.example/still.jpg", width: 800, height: 500)!])
+    }
+
+    @Test func statedTinyIconsDoNotStarveLeadImageAndInlineAltTextIsKept() async throws {
+        let xml = """
+        <rss><channel><item><title>Lead</title>
+        <description><![CDATA[
+            <img src="https://px.example/1.gif" width="1" height="1">
+            <img src="https://px.example/2.gif" width="16" height="16">
+            <img src="https://px.example/3.gif" width="32" height="32">
+            <img src="/hero.png" alt="Red fox &amp; snow">
+        ]]></description>
+        </item></channel></rss>
+        """
+        let articles = try await items(xml, routes: [
+            "https://site.example/hero.png": .init(body: MediaFixtures.png(width: 1200, height: 800)),
+        ])
+        #expect(articles[0].media == [Item.Media(kind: .image, url: "https://site.example/hero.png", width: 1200, height: 800, altText: "Red fox & snow")!])
+    }
+
+    /// A feed may name a picture with its size outside the text and with its
+    /// description in it. The description is kept, and no other picture's.
+    @Test func aPictureNamedTwiceKeepsTheDescriptionInTheText() async throws {
+        let text = #"<![CDATA[<img src="/other.png" alt="Another"><img src="/lead.png" width="60" height="40" alt="Red fox &amp; snow">]]>"#
+        let xml = """
+        <rss xmlns:media="http://search.yahoo.com/mrss/"><channel>
+        <item><title>Stated</title>
+        <media:content medium="image" url="https://site.example/lead.png" width="900" height="600"/>
+        <description>\(text)</description></item>
+        <item><title>Largest of three</title>
+        <media:content medium="image" url="https://site.example/one.png"/>
+        <media:content medium="image" url="https://site.example/two.png"/>
+        <media:content medium="image" url="https://site.example/lead.png"/>
+        <description>\(text)</description></item>
+        <item><title>Undescribed</title>
+        <media:content medium="image" url="https://site.example/plain.png" width="900" height="600"/>
+        <description>\(text)</description></item>
+        </channel></rss>
+        """
+        let small = FakeHTTPClient.Response(body: MediaFixtures.png(width: 200, height: 150))
+        let articles = try await items(xml, routes: [
+            "https://site.example/one.png": small, "https://site.example/two.png": small,
+            "https://site.example/lead.png": .init(body: MediaFixtures.png(width: 500, height: 400)),
+            "https://site.example/other.png": .init(body: MediaFixtures.png(width: 1200, height: 800)),
+        ])
+        #expect(articles[0].media == [Item.Media(kind: .image, url: "https://site.example/lead.png", width: 900, height: 600, altText: "Red fox & snow")!])
+        // The lead is the third and last tried, so the text's larger picture never is.
+        #expect(articles[1].media == [Item.Media(kind: .image, url: "https://site.example/lead.png", width: 500, height: 400, altText: "Red fox & snow")!])
+        #expect(articles[2].media == [Item.Media(kind: .image, url: "https://site.example/plain.png", width: 900, height: 600)!])
     }
 
     @Test func undeclaredMediaRSSIsReadAndBeatsASmallEnclosure() async throws {

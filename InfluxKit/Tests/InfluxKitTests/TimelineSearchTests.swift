@@ -55,6 +55,20 @@ private func finds(_ query: String, in row: TimelineRow) -> Bool {
         #expect(finds("#swift", in: row(body: "Loving #swift today")))
         #expect(!finds("#swift", in: row(body: "Loving swift today")))
         #expect(!finds("#swift", in: row(body: "Loving #SwiftUI today")))
+        #expect(!finds("#swift", in: row(body: "See https://example.com/page#swift")))
+        for address in ["https://example.com/page/#swift", "https://example.com/#swift", "example.com/page/#swift", "(www.example.com/#swift)",
+                        "https://example.com/wiki/C_(language)#swift", "https://example.com/?q=#swift", "HTTPS://example.com:8443/#swift"] {
+            #expect(!finds("#swift", in: row(body: "See \(address)")), "\(address)")
+            #expect(finds("#swift", in: row(body: "See \(address) #swift")), "\(address)")
+        }
+        for text in ["#ios/#swift", "iOS/#swift", "Swift 6.0/#swift", "@ana.example/#swift", "U.S./#swift", "https://example.com/、#swift", "\u{201C}#swift\u{201D}"] {
+            #expect(finds("#swift", in: row(body: text)), "\(text)")
+        }
+        #expect(!finds("@ana", in: row(body: "https://example.social/@ana/1", author: "Bob", handle: "@bob@example.social")))
+        #expect(finds("#swift", in: row(body: "See (#swift)")))
+        #expect(!finds("@ana", in: row(body: "hi", author: "Bob", handle: "@bob@ana.example")))
+        #expect(!finds("@ana", in: row(body: "email bob@ana.example", author: "Bob", handle: "@bob@example.social")))
+        #expect(finds("@ana", in: row(body: "cc (@ana)", author: "Bob", handle: "@bob@example.social")))
     }
 
     @Test func anUnderscoreIsPartOfAHandleOrWord() throws {

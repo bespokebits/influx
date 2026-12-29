@@ -187,6 +187,21 @@ private func image(_ width: Int, _ height: Int) -> Item.Media {
                 == [CGSize(width: 150, height: 300), CGSize(width: 150, height: 300)])
     }
 
+    @Test func aSmallPictureBesideABareRatioOrVideoDoesNotShrinkThePair() {
+        let small = image(80, 160)
+        let ratio = image(1, 2)
+        let video = Item.Media(kind: .video, url: "https://example.com/v.mp4", width: 100, height: 200)!
+        let ratioFirst = MediaGrid.frames(for: [ratio, small], width: 674, enlarging: MediaGrid.enlarging(ratio), maxHeight: MediaGrid.tallestOnMac)
+        let smallFirst = MediaGrid.frames(for: [small, ratio], width: 674, enlarging: MediaGrid.enlarging(small), maxHeight: MediaGrid.tallestOnMac)
+        #expect(smallFirst.map(\.height) == ratioFirst.map(\.height))
+        #expect(smallFirst[0].height == MediaGrid.tallestOnMac)
+
+        let videoFirst = MediaGrid.frames(for: [video, small], width: 674, enlarging: MediaGrid.enlarging(video), maxHeight: MediaGrid.tallestOnMac)
+        let smallBeforeVideo = MediaGrid.frames(for: [small, video], width: 674, enlarging: MediaGrid.enlarging(small), maxHeight: MediaGrid.tallestOnMac)
+        #expect(smallBeforeVideo.map(\.height) == videoFirst.map(\.height))
+        #expect(smallBeforeVideo[0].height == MediaGrid.tallestOnMac)
+    }
+
     @Test func threeIsOneLeftAndTwoStackedRight() {
         let frames = MediaGrid.frames(for: [image(1, 1), image(1, 1), image(1, 1)], width: 320)
         #expect(frames[0].height == frames[1].height + frames[2].height + MediaGrid.gap)

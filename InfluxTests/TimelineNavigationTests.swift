@@ -1146,6 +1146,10 @@ func returnOpensTheHighlightedMatchAfterRefreshOrResize(resize: Bool) async thro
     #expect(boldCats == ["cat"])
     #expect(FindResultRow.firstMatch(of: "#swift", in: "Loving #SwiftUI and #swift") != nil)
     #expect(FindResultRow.firstMatch(of: "cat", in: "category") == nil)
+    // A tag in an address isn't one, but the same tag after it is.
+    let address = "See https://example.com/page/#swift and #swift"
+    #expect(FindResultRow.firstMatch(of: "#swift", in: String(address.dropLast(11))) == nil)
+    #expect(FindResultRow.firstMatch(of: "#swift", in: address)?.upperBound == address.endIndex)
 }
 
 @MainActor

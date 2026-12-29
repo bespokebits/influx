@@ -453,6 +453,23 @@ private let feedSource = Source(id: "rss:https://sixcolors.com/feed/", kind: .rs
     @Test func otherXMLIsRejected() {
         #expect(throws: OPML.Failure.notOPML) { try OPML.parse(Data(rss2Feed.utf8)) }
     }
+
+    @Test func outlineTagsInAnyCaseAreRead() throws {
+        let opml = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <OPML version="2.0">
+          <BODY>
+            <OUTLINE text="Folder">
+              <Outline type="rss" title="Upper Feed" xmlUrl="https://upper.example/feed.xml" htmlUrl="https://upper.example/"/>
+              <OUTLINE type="rss" text="Other Feed" xmlURL="https://other.example/feed.xml"/>
+            </OUTLINE>
+          </BODY>
+        </OPML>
+        """
+        let outlines = try OPML.parse(Data(opml.utf8))
+        #expect(outlines.map(\.feedURL) == ["https://upper.example/feed.xml", "https://other.example/feed.xml"])
+        #expect(outlines.map(\.title) == ["Upper Feed", "Other Feed"])
+    }
 }
 
 @Suite struct Discovery {

@@ -117,7 +117,12 @@ public enum MediaGrid {
         let shapes = media.map { max(CGFloat($0.aspect), narrowest) }
         let both = shapes[0] + shapes[1]
         let filling = (width - gap) / both
-        let sharp = CGFloat(max(media[0].height, media[1].height)) * enlarging
+        let inArticle = enlarging == 1
+        let sharp = media.map { item -> CGFloat in
+            let itemLimit = Self.enlarging(item, inArticle: inArticle)
+            let cap = enlarging.isInfinite || itemLimit.isInfinite ? CGFloat.infinity : enlarging
+            return CGFloat(item.height) * cap
+        }.max() ?? .infinity
         let limit = max(min((width * tallest).rounded(), maxHeight, tallestWhole, sharp.rounded()), leastSide)
         let height = min(filling.rounded(), limit)
         let across = filling <= limit ? width - gap : min((height * both).rounded(), width - gap)

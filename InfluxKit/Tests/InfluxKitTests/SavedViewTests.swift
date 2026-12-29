@@ -56,7 +56,11 @@ private func store() async throws -> InfluxStore {
     @Test func punctuationAtAnEndNeedsNoBoundary() {
         #expect(hides("#swift", in: row(body: "Loving #swift today")))
         #expect(hides("#swift", in: row(body: "Loving #SwiftUI today")) == false)
+        #expect(hides("#swift", in: row(body: "See https://example.com/page#swift")) == false)
+        #expect(hides("#swift", in: row(body: "See https://example.com/page/#swift")) == false)
         #expect(hides("@ana", in: row(body: "cc @ana.")))
+        #expect(hides("@ana", in: row(body: "cc @bob@ana.example")) == false)
+        #expect(hides("@ana", in: row(body: "mail bob@ana.example")) == false)
     }
 
     @Test func lookAtHeadlinesCardsAndQuotes() {

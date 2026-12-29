@@ -477,29 +477,39 @@ enum ArticleMapper {
         for html in [entry.content, entry.summary].compactMap({ $0 }) {
             candidates += inlineImages(in: html)
         }
+        // A feed often names one picture twice: with its size outside the
+        // text, and with its description in it.
+        func described(_ image: Item.Media) -> Item.Media {
+            guard image.altText == nil else { return image }
+            var image = image
+            image.altText = candidates.first { $0.alt != nil && showablePicture($0.url, against: feedURL)?.absoluteString == image.url }?.alt
+            return image
+        }
         var tried = Set<String>()
         var best: Item.Media?
         for candidate in candidates {
+            if let width = candidate.width, let height = candidate.height, width < smallestImage || height < smallestImage { continue }
             guard let url = showablePicture(candidate.url, against: feedURL)?.absoluteString, tried.insert(url).inserted else { continue }
             if tried.count > imagesTried { break }
-            let media = await resolver.sized([UnsizedMedia(kind: .image, url: url, width: candidate.width, height: candidate.height)])
+            let media = await resolver.sized([UnsizedMedia(kind: .image, url: url, width: candidate.width, height: candidate.height, altText: candidate.alt)])
             guard let image = media.first, image.width >= smallestImage, image.height >= smallestImage else { continue }
-            if image.width >= goodImageWidth { return [image] }
+            if image.width >= goodImageWidth { return [described(image)] }
             // In Double: a feed's stated sizes can be anything, and an Int
             // product could overflow.
             if best.map({ Double(image.width) * Double(image.height) > Double($0.width) * Double($0.height) }) ?? true {
                 best = image
             }
         }
-        return best.map { [$0] } ?? []
+        return best.map { [described($0)] } ?? []
     }
 
-    /// `<img>` tags in an entry's HTML, with any width and height they give.
+    /// `<img>` tags in an entry's HTML, with any width, height and alt text they give.
     static func inlineImages(in html: String) -> [ParsedFeed.Image] {
         FeedDiscovery.tags(named: ["img"], in: html[...]).compactMap { tag in
             let attributes = FeedDiscovery.attributes(of: tag.body)
             guard let src = attributes["src"].map(HTMLText.decodeEntities), !src.hasPrefix("data:") else { return nil }
-            return ParsedFeed.Image(url: src, width: FeedParser.statedSide(attributes["width"]), height: FeedParser.statedSide(attributes["height"]))
+            let alt = attributes["alt"].map(HTMLText.decodeEntities)?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+            return ParsedFeed.Image(url: src, width: FeedParser.statedSide(attributes["width"]), height: FeedParser.statedSide(attributes["height"]), alt: alt)
         }
     }
 
