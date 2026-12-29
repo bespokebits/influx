@@ -173,8 +173,8 @@ final class FakeSubscriptionServer: @unchecked Sendable {
     var posts: [String] { lock.withLock { _posts } }
     var gets: Int { lock.withLock { _gets } }
 
-    var http: FakeHTTPClient {
-        FakeHTTPClient { [self] request in try answer(request) }
+    func http(pause: (@Sendable (URLRequest, FakeHTTPClient.Phase) async -> Void)? = nil) -> FakeHTTPClient {
+        FakeHTTPClient(pause: pause) { [self] request in try answer(request) }
     }
 
     private func body() throws -> FakeHTTPClient.Response {
@@ -251,22 +251,25 @@ final class HeldSleeps: @unchecked Sendable {
         let sessions = FakeSyncSessions()
         let sleeps = HeldSleeps()
         let purchases: SyncServicePurchases
+        let http: FakeHTTPClient
 
-        init(pendingApproval: PendingApproval = .inMemory(), requiresPurchase: Bool = false) {
-            purchases = Self.purchases(server: server, store: store, sessions: sessions, sleeps: sleeps, pendingApproval: pendingApproval,
+        init(pendingApproval: PendingApproval = .inMemory(), requiresPurchase: Bool = false,
+             pause: (@Sendable (URLRequest, FakeHTTPClient.Phase) async -> Void)? = nil) {
+            http = server.http(pause: pause)
+            purchases = Self.purchases(http: http, store: store, sessions: sessions, sleeps: sleeps, pendingApproval: pendingApproval,
                                        requiresPurchase: requiresPurchase)
         }
 
         /// Another run of the app: a new actor over the same App Store,
         /// server and disk.
         func relaunched(pendingApproval: PendingApproval, at now: Date = SyncServicePurchasesTests.t0) -> SyncServicePurchases {
-            Self.purchases(server: server, store: store, sessions: sessions, sleeps: sleeps, pendingApproval: pendingApproval, now: now)
+            Self.purchases(http: http, store: store, sessions: sessions, sleeps: sleeps, pendingApproval: pendingApproval, now: now)
         }
 
-        private static func purchases(server: FakeSubscriptionServer, store: FakeAppStore, sessions: FakeSyncSessions,
+        private static func purchases(http: FakeHTTPClient, store: FakeAppStore, sessions: FakeSyncSessions,
                                       sleeps: HeldSleeps, pendingApproval: PendingApproval, requiresPurchase: Bool = false,
                                       now: Date = SyncServicePurchasesTests.t0) -> SyncServicePurchases {
-            let client = SyncServiceClient(server: FakeSyncServer.origin, sessions: sessions, http: server.http)
+            let client = SyncServiceClient(server: FakeSyncServer.origin, sessions: sessions, http: http)
             return SyncServicePurchases(productID: FakeAppStore.productID,
                                         subscription: SyncServiceSubscription(client: client, requiresPurchase: requiresPurchase,
                                                                               now: { SyncServicePurchasesTests.t0 }),
@@ -547,6 +550,151 @@ final class HeldSleeps: @unchecked Sendable {
         await rig.purchases.stop()
     }
 
+    enum ApprovalOrder { case entitlementFirst, updateFirst, together }
+
+    @Test(arguments: [ApprovalOrder.entitlementFirst, .updateFirst, .together])
+    func oneApprovalSeenThroughBothPathsIsSubmittedOnce(_ order: ApprovalOrder) async {
+        let gate = AsyncStream<Void>.makeStream()
+        let rig = Rig { request, phase in
+            if order == .together, phase == .beforeSend, request.httpMethod == "POST" {
+                for await _ in gate.stream { break }
+            }
+        }
+        rig.store.purchaseGives(.success(.pending))
+        #expect(await rig.purchases.subscribe() == .notBought)
+        let approved = rig.store.transaction(token: FakeSubscriptionServer.token, purchased: Self.t0,
+                                             expires: Self.t0.addingTimeInterval(86_400))
+        // The same approval appears in current entitlements and in updates.
+        // Call the listener's handler directly so we know when both have run.
+        rig.store.entitlement = AppStoreEntitlement(transaction: approved, willAutoRenew: true)
+        switch order {
+        case .entitlementFirst:
+            await rig.purchases.refresh()
+            await rig.purchases.received(approved)
+        case .updateFirst:
+            await rig.purchases.received(approved)
+            await rig.purchases.refresh()
+        case .together:
+            // Keep the update's POST in flight while the entitlement read
+            // finds the same approval and a server that hasn't taken it yet.
+            async let update: Void = rig.purchases.received(approved)
+            await Self.eventually { rig.http.requests.contains { $0.httpMethod == "POST" } }
+            async let refresh: Void = rig.purchases.refresh()
+            await Self.eventually { await rig.purchases.status.entitlement?.transaction == approved }
+            gate.continuation.finish()
+            _ = await (update, refresh)
+        }
+        #expect(rig.store.tokens.count == 1)
+        #expect(rig.server.posts == [approved.signedTransaction])
+        #expect(rig.store.finished == [approved.id])
+        #expect(await rig.purchases.status.approvedAndServed == 1)
+        #expect(await rig.purchases.status.subscription?.active == true)
+    }
+
+    @Test func anUpdateForAPreviousPeriodDoesNotSubmitItAgain() async {
+        let rig = Rig()
+        let first = rig.store.transaction(token: FakeSubscriptionServer.token, purchased: Self.t0, expires: Self.t0.addingTimeInterval(86_400))
+        rig.store.entitlement = AppStoreEntitlement(transaction: first, willAutoRenew: true)
+        await rig.purchases.refresh()
+        let renewal = rig.store.transaction(token: FakeSubscriptionServer.token, purchased: Self.t0.addingTimeInterval(86_400),
+                                            expires: Self.t0.addingTimeInterval(172_800), original: first.id)
+        await rig.purchases.received(renewal)
+        await rig.purchases.received(first)
+        #expect(rig.server.posts == [first.signedTransaction, renewal.signedTransaction])
+        #expect(rig.store.finished == [first.id, renewal.id])
+    }
+
+    @Test func aRefusalAppliesOnlyToTheReaderWhoReceivedIt() async {
+        let rig = Rig()
+        let token = UUID()
+        let other = rig.store.transaction(token: token, purchased: Self.t0, expires: Self.t0.addingTimeInterval(86_400))
+        rig.store.entitlement = AppStoreEntitlement(transaction: other, willAutoRenew: true)
+        await rig.purchases.refresh()
+        await rig.purchases.received(other)
+        #expect(rig.server.posts == [other.signedTransaction])
+        #expect(rig.store.finished == [other.id])
+        #expect(await rig.purchases.status.refused)
+        rig.sessions.set(nil)
+        await rig.purchases.refresh()
+        rig.sessions.set(FakeSyncSessions.session)
+        await rig.purchases.refresh()
+        #expect(await rig.purchases.status.refused)
+        #expect(rig.server.posts.count == 1)
+
+        var next = FakeSyncSessions.session
+        next.readerID = "other"
+        rig.sessions.set(next)
+        rig.server.token = token.uuidString.lowercased()
+        await rig.purchases.refresh()
+        #expect(rig.server.posts.count == 2)
+        #expect(await rig.purchases.status.subscription?.active == true)
+        #expect(await !rig.purchases.status.refused)
+    }
+
+    @Test(arguments: [false, true])
+    func anOlderReadCannotUndoAnApprovalOrRefund(refund: Bool) async {
+        let gate = AsyncStream<Void>.makeStream()
+        let rig = Rig(requiresPurchase: true) { request, phase in
+            if phase == .beforeReply, request.httpMethod == "GET" {
+                for await _ in gate.stream { break }
+            }
+        }
+        rig.server.active = refund
+        async let read: Void = rig.purchases.refresh()
+        await Self.eventually { rig.server.gets == 1 }
+        let change = rig.store.transaction(token: FakeSubscriptionServer.token, purchased: Self.t0,
+                                           expires: Self.t0.addingTimeInterval(86_400), revoked: refund ? Self.t0 : nil)
+        await rig.purchases.received(change)
+        gate.continuation.finish()
+        await read
+        #expect(rig.server.posts == [change.signedTransaction])
+        #expect(await rig.purchases.status.subscription?.active == !refund)
+        #expect(await rig.purchases.subscription.allowsServedFeeds() == !refund)
+    }
+
+    @Test(arguments: [false, true])
+    func aLateAnswerForAnOldSessionDoesNotRequeueACompletedPurchase(sameReader: Bool) async {
+        let gate = AsyncStream<Void>.makeStream()
+        let rig = Rig { request, phase in
+            if phase == .beforeReply, request.httpMethod == "POST", request.value(forHTTPHeaderField: "Authorization") == "Bearer old" {
+                for await _ in gate.stream { break }
+            }
+        }
+        rig.sessions.set(SyncServiceSession(token: "old", readerID: sameReader ? FakeSyncSessions.session.readerID : "other"))
+        let change = rig.store.transaction(token: FakeSubscriptionServer.token, purchased: Self.t0, expires: Self.t0.addingTimeInterval(86_400))
+        async let old: Void = rig.purchases.received(change)
+        await Self.eventually { rig.http.requests.count == 1 }
+        rig.sessions.set(FakeSyncSessions.session)
+        rig.store.entitlement = AppStoreEntitlement(transaction: change, willAutoRenew: true)
+        async let current: Void = rig.purchases.refresh()
+        await Self.eventually { rig.store.finished == [change.id] }
+        gate.continuation.finish()
+        _ = await (old, current)
+        #expect(await !rig.purchases.status.handOverWaiting)
+        await rig.purchases.cameOnScreen()
+        #expect(await !rig.purchases.status.handOverWaiting)
+        #expect(rig.store.finished == [change.id])
+    }
+
+    @Test func aLateUpdateAfterSignOutDoesNotQueueAnAcceptedPurchase() async throws {
+        let rig = Rig()
+        #expect(await rig.purchases.subscribe() == .served)
+        let bought = try #require(rig.store.entitlement?.transaction)
+        rig.sessions.set(nil)
+        await rig.purchases.refresh()
+        await rig.purchases.received(bought)
+        #expect(await !rig.purchases.status.handOverWaiting)
+        #expect(await rig.purchases.status.subscription == nil)
+
+        rig.sessions.set(FakeSyncSessions.session)
+        await rig.purchases.refresh()
+        #expect(await !rig.purchases.status.handOverWaiting)
+        #expect(rig.server.posts == [bought.signedTransaction])
+        // An explicit Restore still resends the entitlement.
+        await rig.purchases.restore()
+        #expect(rig.server.posts == [bought.signedTransaction, bought.signedTransaction])
+    }
+
     @Test func anApprovalAfterTheAppQuitStillCounts() async throws {
         let disk = PendingApproval.inMemory()
         let rig = Rig(pendingApproval: disk)
@@ -713,8 +861,10 @@ final class HeldSleeps: @unchecked Sendable {
         var other = renewal
         other.productID = "com.example.other"
         rig.store.report(other)
-        let refund = rig.store.transaction(token: FakeSubscriptionServer.token, purchased: renewal.purchasedAt,
-                                           expires: renewal.expiresAt, revoked: Self.t0.addingTimeInterval(31 * 86_400), original: 1)
+        // A refund updates the same transaction with a new signed payload.
+        var refund = renewal
+        refund.revokedAt = Self.t0.addingTimeInterval(31 * 86_400)
+        refund.signedTransaction += "r"
         rig.store.report(refund)
         await Self.eventually { rig.server.posts.count == 3 }
         #expect(rig.server.posts.last == refund.signedTransaction)

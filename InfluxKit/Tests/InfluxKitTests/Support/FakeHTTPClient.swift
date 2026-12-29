@@ -31,6 +31,8 @@ final class FakeHTTPClient: HTTPClient, @unchecked Sendable {
 
     private let lock = NSLock()
     private var handler: @Sendable (URLRequest) throws -> Response
+    enum Phase { case beforeSend, beforeReply }
+    private let pause: (@Sendable (URLRequest, Phase) async -> Void)?
     private var _requests: [URLRequest] = []
     private var _addresses: [[UInt8]] = []
     private var _silentHosts: Set<String> = []
@@ -51,7 +53,9 @@ final class FakeHTTPClient: HTTPClient, @unchecked Sendable {
         lock.withLock { _requests }
     }
 
-    init(_ handler: @escaping @Sendable (URLRequest) throws -> Response) {
+    init(pause: (@Sendable (URLRequest, Phase) async -> Void)? = nil,
+         _ handler: @escaping @Sendable (URLRequest) throws -> Response) {
+        self.pause = pause
         self.handler = handler
     }
 
@@ -71,8 +75,10 @@ final class FakeHTTPClient: HTTPClient, @unchecked Sendable {
             _requests.append(request)
             return self.handler
         }
+        await pause?(request, .beforeSend)
         try await silence(for: request)
         let response = try handler(request)
+        await pause?(request, .beforeReply)
         let http = HTTPURLResponse(url: request.url!, statusCode: response.status, httpVersion: "HTTP/1.1", headerFields: response.headers)!
         return (response.body, http)
     }

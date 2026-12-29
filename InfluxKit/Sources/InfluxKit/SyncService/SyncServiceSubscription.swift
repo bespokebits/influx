@@ -101,7 +101,7 @@ extension SyncServiceClient {
     /// `accountToken`, and returns the subscription as the server then
     /// knows it. A purchase the server doesn't take throws
     /// `.refused(status: 403, code: "purchase_refused")`.
-    public func submitPurchase(signedTransaction: String) async throws(SyncServiceError) -> SyncSubscription {
+    public func submitPurchase(signedTransaction: String, as bound: SyncServiceSession? = nil) async throws(SyncServiceError) -> SyncSubscription {
         var request = URLRequest(url: url(SyncServiceContract.Path.subscription))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -111,7 +111,7 @@ extension SyncServiceClient {
         } catch {
             throw .badResponse("purchase")
         }
-        return try decodeSubscription(await send(request))
+        return try decodeSubscription(await send(request, as: bound))
     }
 
     private func decodeSubscription(_ data: Data) throws(SyncServiceError) -> SyncSubscription {
@@ -155,6 +155,7 @@ public actor SyncServiceSubscription {
     public nonisolated var refusalChanges: AsyncStream<Bool> { refusals.stream }
     let requiresPurchase: Bool
     private var checkedSession: SyncServiceSession?
+    private var purchaseRevision = 0
     private weak var purchases: SyncServicePurchases?
 
     /// Recheck through the running purchase manager so Settings and the
@@ -227,8 +228,12 @@ public actor SyncServiceSubscription {
     @discardableResult
     public func refresh() async throws(SyncServiceError) -> SyncSubscription {
         let session = await client.sessions.session()
+        let revision = purchaseRevision
         let subscription = try await client.subscription()
         guard session == (await client.sessions.session()) else { throw .signedOut }
+        // A read begun before an approval or refund can still carry the
+        // previous subscription. Keep the later answer for this session.
+        if revision != purchaseRevision, session == checkedSession, let last { return last }
         checkedSession = session
         note(subscription)
         return subscription
@@ -237,10 +242,18 @@ public actor SyncServiceSubscription {
     /// Hands the server a purchase (`POST /v1/subscription`); see
     /// `SyncServiceClient.submitPurchase`.
     @discardableResult
-    public func submitPurchase(signedTransaction: String) async throws(SyncServiceError) -> SyncSubscription {
+    public func submitPurchase(signedTransaction: String, as bound: SyncServiceSession? = nil) async throws(SyncServiceError) -> SyncSubscription {
         let session = await client.sessions.session()
-        let subscription = try await client.submitPurchase(signedTransaction: signedTransaction)
+        guard bound == nil || bound == session else { throw .signedOut }
+        let subscription: SyncSubscription
+        do {
+            subscription = try await client.submitPurchase(signedTransaction: signedTransaction, as: session)
+        } catch {
+            guard session == (await client.sessions.session()) else { throw .signedOut }
+            throw error
+        }
         guard session == (await client.sessions.session()) else { throw .signedOut }
+        purchaseRevision += 1
         checkedSession = session
         note(subscription)
         return subscription

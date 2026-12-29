@@ -294,8 +294,21 @@ public actor SyncServicePurchases {
     public private(set) var status = SyncSubscriptionStatus()
     /// The newest transaction the server hasn't answered for.
     private var waiting: AppStoreTransaction?
-    /// The signed transaction the server last took.
-    private var taken: String?
+    /// A refusal is specific to a reader. A refund can change the signed
+    /// payload without changing the transaction ID.
+    private struct Submission: Hashable {
+        let readerID: String
+        let signed: String
+    }
+    private enum Outcome { case accepted, refused }
+    private var completed: [Submission: Outcome] = [:]
+    /// A new sign-in must not wait on a request whose answer belongs
+    /// to a session that has ended, even for the same reader.
+    private struct InFlight: Hashable {
+        let session: SyncServiceSession
+        let signed: String
+    }
+    private var submissions: [InFlight: Task<Void, Never>] = [:]
     /// Keeps when a purchase made here was sent for approval (Ask to Buy).
     private let pendingApproval: PendingApproval
     private let now: @Sendable () -> Date
@@ -393,7 +406,7 @@ public actor SyncServicePurchases {
     /// doesn't know it. A purchase waiting
     /// to be handed over goes first. With no session it forgets everything.
     public func refresh() async {
-        guard await sessions.session() != nil else {
+        guard let session = await sessions.session() else {
             let waitingNow = status.handOverWaiting, product = status.product
             status = SyncSubscriptionStatus()
             status.handOverWaiting = waitingNow
@@ -441,7 +454,7 @@ public actor SyncServicePurchases {
             && asked.map { now().timeIntervalSince($0) < Self.approvalWindow } == true
         publish()
         if let entitlement, shouldHandOver(entitlement.transaction, given: answer) {
-            await handOver(entitlement.transaction)
+            await handOver(entitlement.transaction, as: session)
         }
     }
 
@@ -462,10 +475,8 @@ public actor SyncServicePurchases {
     }
 
     /// Whether the entitlement StoreKit holds tells the server something:
-    /// it doesn't serve the reader, or knows an earlier end, and it hasn't
-    /// taken this transaction already, and didn't refuse it just now.
+    /// it doesn't serve the reader, or knows an earlier end.
     private func shouldHandOver(_ transaction: AppStoreTransaction, given answer: SyncSubscription) -> Bool {
-        guard transaction.signedTransaction != taken, !status.refused else { return false }
         if !answer.active { return true }
         guard let ends = transaction.expiresAt else { return false }
         return answer.expiresAt.map { $0 < ends } ?? true
@@ -499,7 +510,7 @@ public actor SyncServicePurchases {
             // purchase: the section says so from this transaction.
             status.entitlement = AppStoreEntitlement(transaction: transaction, willAutoRenew: true)
             publish()
-            await handOver(transaction)
+            await handOver(transaction, as: sessions.session())
             return status.subscription?.active == true ? .served : .bought
         case .pending:
             status.waitingForApproval = true
@@ -539,9 +550,8 @@ public actor SyncServicePurchases {
         }
         status.entitlement = entitlement
         status.refused = false
-        taken = nil
         publish()
-        await handOver(entitlement.transaction)
+        await handOver(entitlement.transaction, as: sessions.session(), restoring: true)
     }
 
     private static func notice(for failure: AppStoreFailure) -> SyncSubscriptionStatus.Notice? {
@@ -558,14 +568,14 @@ public actor SyncServicePurchases {
     /// A transaction StoreKit reported (`Transaction.updates`).
     func received(_ transaction: AppStoreTransaction) async {
         guard transaction.productID == productID else { return }
+        let session = await sessions.session()
+        if let session, completed[Submission(readerID: session.readerID, signed: transaction.signedTransaction)] != nil {
+            return
+        }
         status.waitingForApproval = false
         if transaction.revokedAt == nil { status.refused = false }
         publish()
-        guard await sessions.session() != nil else {
-            hold(transaction)
-            return
-        }
-        await handOver(transaction)
+        await handOver(transaction, as: session)
     }
 
     /// The app came on screen. Give a waiting purchase priority over
@@ -588,26 +598,58 @@ public actor SyncServicePurchases {
 
     private func handOverWaiting() async {
         guard let waiting else { return }
-        await handOver(waiting)
+        await handOver(waiting, as: sessions.session())
     }
 
-    /// Hands `transaction` to the server and keeps what it answered.
-    private func handOver(_ transaction: AppStoreTransaction) async {
+    /// Both the entitlement read and the update can report an approval.
+    /// Share the entire handover, including finish, until the server has
+    /// answered. An explicit Restore can resend a completed transaction.
+    private func handOver(_ transaction: AppStoreTransaction, as session: SyncServiceSession?, restoring: Bool = false) async {
         guard transaction.productID == productID else { return }
+        guard let session else {
+            if !completed.keys.contains(where: { $0.signed == transaction.signedTransaction }) { hold(transaction) }
+            return
+        }
+        let key = Submission(readerID: session.readerID, signed: transaction.signedTransaction)
+        let request = InFlight(session: session, signed: key.signed)
+        if let submission = submissions[request] {
+            await submission.value
+            return
+        }
+        if restoring { completed[key] = nil }
+        if let outcome = completed[key] {
+            status.refused = outcome == .refused
+            if waiting?.signedTransaction == key.signed { answered(for: transaction) }
+            publish()
+            return
+        }
+        let submission = Task {
+            defer { submissions[request] = nil }
+            await submit(transaction, as: session, key: key)
+        }
+        submissions[request] = submission
+        await submission.value
+    }
+
+    private func submit(_ transaction: AppStoreTransaction, as session: SyncServiceSession, key: Submission) async {
         do throws(SyncServiceError) {
-            let answer = try await subscription.submitPurchase(signedTransaction: transaction.signedTransaction)
+            let answer = try await subscription.submitPurchase(signedTransaction: key.signed, as: session)
             status.server = .answered(answer)
             status.refused = false
-            taken = transaction.signedTransaction
+            completed[key] = .accepted
             noteApproval(answer)
             answered(for: transaction)
             await store.finish(transaction)
         } catch let error where error.isPurchaseRefused {
+            completed[key] = .refused
             status.refused = true
             answered(for: transaction)
             await store.finish(transaction)
         } catch .signedOut {
-            // It goes with the next sign-in.
+            // The next reader may already have received an answer while
+            // the previous session's request was outstanding.
+            if let current = await sessions.session(),
+               completed[Submission(readerID: current.readerID, signed: key.signed)] != nil { return }
             hold(transaction)
         } catch .offline, .serverError, .badResponse {
             hold(transaction)
