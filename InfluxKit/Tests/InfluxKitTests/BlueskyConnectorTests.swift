@@ -1170,3 +1170,73 @@ private func node(_ rkey: String, parent: [String: Any]? = nil, replies: [[Strin
     #expect(query(verification, "rkey") == draft.recordKey)
     #expect(verification.value(forHTTPHeaderField: "atproto-proxy") == nil)
 }
+
+@Suite struct BlueskyModeration {
+    private let post = ItemReference(sourceID: following.id, remoteID: "x", actionRef: postRef)
+
+    @Test func aReportGoesToBlueskysModerators() async throws {
+        let http = FakeHTTPClient { _ in .init(text: #"{"id":1}"#) }
+        try await makeConnector(http).report(post, reason: .harassment, note: "  Third time today ")
+        let sent = try #require(http.requests.first)
+        #expect(sent.url?.absoluteString == "https://pds.example.com/xrpc/com.atproto.moderation.createReport")
+        #expect(sent.value(forHTTPHeaderField: "atproto-proxy") == "did:plc:ar7c4by46qjdydhdevvrndac#atproto_labeler")
+        let sentBody = try body(sent)
+        #expect(sentBody["reasonType"] as? String == "com.atproto.moderation.defs#reasonRude")
+        #expect(sentBody["reason"] as? String == "Harassment or hate: Third time today")
+        #expect(sentBody["subject"] as? [String: String]
+            == ["$type": "com.atproto.repo.strongRef", "uri": "at://did:plc:ana/app.bsky.feed.post/p1", "cid": "cid-p1"])
+    }
+
+    @Test func mutingAndBlockingNameTheAuthor() async throws {
+        let muting = FakeHTTPClient { _ in .init(text: "") }
+        try await makeConnector(muting).mute(authorOf: post)
+        let mute = try #require(muting.requests.first)
+        #expect(mute.url?.absoluteString == "https://pds.example.com/xrpc/app.bsky.graph.muteActor")
+        #expect(mute.value(forHTTPHeaderField: "atproto-proxy") == "did:web:api.bsky.app#bsky_appview")
+        #expect(try body(mute) as? [String: String] == ["actor": "did:plc:ana"])
+
+        let blocking = FakeHTTPClient { _ in .init(text: #"{"uri":"at://did:plc:me/app.bsky.graph.block/b1","cid":"x"}"#) }
+        try await makeConnector(blocking).block(authorOf: post)
+        let block = try body(#require(blocking.requests.first))
+        #expect(block["collection"] as? String == "app.bsky.graph.block" && block["repo"] as? String == did)
+        #expect((block["record"] as? [String: Any])?["subject"] as? String == "did:plc:ana")
+    }
+
+    /// The post's own labels and its author's, as the app view sends them.
+    private func mapped(_ labels: Any?, author: Any? = nil) throws -> Item {
+        var view = postView("p1")
+        if let labels { view["labels"] = labels }
+        if let author { view["author"] = ["did": "did:plc:ana", "handle": "ana.test", "labels": author] }
+        let page = try JSONDecoder().decode(FeedPage.self, from: JSONSerialization.data(withJSONObject: ["feed": [["post": view]]]))
+        return try #require(BlueskyMapping.items(page, sourceID: following.id, fetchedAt: now).first)
+    }
+
+    @Test func adultLabelsCoverThePost() throws {
+        func label(_ value: String, negated: Bool = false) -> [String: Any] {
+            ["src": "did:plc:mod", "uri": "at://x", "val": value, "neg": negated]
+        }
+        #expect(try mapped([label("porn")]).contentWarning == Item.ContentWarning(reason: "Adult content", coversText: true))
+        #expect(try mapped([label("nudity"), label("graphic-media")]).contentWarning?.reason == "Nudity")
+        #expect(try mapped(nil, author: [label("sexual")]).contentWarning?.reason == "Sexually suggestive")
+        #expect(try mapped([label("porn", negated: true)]).contentWarning == nil)
+        #expect(try mapped([label("some-other-label")]).contentWarning == nil)
+        // Labels of a shape Influx doesn't know drop nothing but themselves.
+        #expect(try mapped("odd").contentWarning == nil)
+        #expect(try mapped([["odd": 1], label("gore")]).contentWarning?.reason == "Graphic content")
+    }
+
+    @Test func anAdultQuoteIsCoveredToo() throws {
+        let record: [String: Any] = [
+            "$type": "app.bsky.embed.record#viewRecord", "uri": "at://did:plc:bo/app.bsky.feed.post/q1",
+            "author": ["did": "did:plc:bo", "handle": "bo.test"], "value": ["text": "Quoted words"],
+            "labels": [["val": "porn"]],
+            "embeds": [["$type": "app.bsky.embed.images#view", "images": [
+                ["fullsize": "https://cdn.example/a.jpg", "alt": "", "aspectRatio": ["width": 4, "height": 3]],
+            ]]],
+        ]
+        let quoted = try JSONDecoder().decode(EmbeddedRecord.self, from: JSONSerialization.data(withJSONObject: record))
+        let media = BlueskyMapping.Media.of(.record(quoted))
+        #expect(media.quote?.body == "Adult content\n\nHidden. Open the post to see it.")
+        #expect(media.quote?.image == nil && media.lookups.quoteImage == nil)
+    }
+}

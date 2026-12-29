@@ -290,3 +290,35 @@ extension BlueskyConnector: ReplyConnector {
         }
     }
 }
+
+extension BlueskyConnector: ModerationConnector {
+    public var moderators: String { "Bluesky" }
+
+    public func report(_ item: ItemReference, reason: ReportReason, note: String) async throws {
+        guard let post = BlueskyMapping.ActionRef(item.actionRef) else { throw ConnectorError.notFound }
+        let type = switch reason {
+        case .spam: "reasonSpam"
+        case .harassment: "reasonRude"
+        case .adult: "reasonSexual"
+        case .illegal: "reasonViolation"
+        case .other: "reasonOther"
+        }
+        try await account.report(uri: post.uri, cid: post.cid, reasonType: "com.atproto.moderation.defs#\(type)",
+                                 reason: reason.comment(with: note))
+    }
+
+    public func mute(authorOf item: ItemReference) async throws {
+        try await account.mute(try Self.author(of: item))
+    }
+
+    public func block(authorOf item: ItemReference) async throws {
+        _ = try await account.createRecord(collection: "app.bsky.graph.block", record: ["subject": try Self.author(of: item)])
+    }
+
+    /// The DID whose repository holds the post: its author's, never a
+    /// booster's (`Item.actionRef`).
+    static func author(of item: ItemReference) throws -> String {
+        guard let post = BlueskyMapping.ActionRef(item.actionRef), post.uri.hasPrefix("at://did:") else { throw ConnectorError.notFound }
+        return String(post.uri.dropFirst("at://".count).prefix { $0 != "/" })
+    }
+}

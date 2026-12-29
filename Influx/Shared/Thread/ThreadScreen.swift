@@ -65,6 +65,7 @@ struct ReaderSheet: View {
                 }
         }
         .presentationBackground(Color.paint(Broadsheet.paper))
+        .sheetMenus()
         // A video played from the thread stops with it.
         .onDisappear { VideoPlayback.stop() }
         #if os(macOS)
@@ -118,8 +119,14 @@ struct ReaderPage: View {
         case .quote(let quote):
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text(quote.authorName).font(.headline)
-                    Text(quote.authorHandle).font(.caption)
+                    HStack(alignment: .firstTextBaseline) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(quote.authorName).font(.headline)
+                            Text(quote.authorHandle).font(.caption)
+                        }
+                        Spacer()
+                        QuoteMenu(quote: quote, interactions: interactions)
+                    }
                     ReaderTranslation(input: TranslatedText(body: quote.body)) { shown, language in
                         Text.spoken(shown.body, language: language).font(.system(.title3, design: .serif)).textSelection(.enabled)
                     }
@@ -158,6 +165,7 @@ private struct ThreadPage: View {
     @State private var ownBookmarks: Set<String> = []
     @State private var notice: String?
     @State private var replyTarget: Item?
+    @State private var moderating: ModerationRequest?
     #if os(iOS)
     @State private var shownPictures: PostPictures?
     #else
@@ -228,6 +236,9 @@ private struct ThreadPage: View {
                 }
             }
         }
+        .sheet(item: $moderating) { request in
+            ModerationSheet(request: request, interactions: interactions) { moderating = nil } done: { hidAuthor($0) }
+        }
         // Back from a deeper thread page, where the reader may have acted
         // on the same posts: show them as they now stand.
         .onAppear { refreshActions() }
@@ -254,7 +265,8 @@ private struct ThreadPage: View {
                               longform: article.map { ArticleDestination.Longform.article($0) },
                               opensThread: opensThread,
                               actions: ownBookmark ? [.bookmark] : [.boost, .like, .bookmark],
-                              reply: interactions.replyConnector(for: item) == nil ? nil : { replyTarget = item }, open: { open(item, at: $0) }) { toggle in
+                              reply: interactions.replyConnector(for: item) == nil ? nil : { replyTarget = item },
+                              moderate: { moderate(item, $0) }, open: { open(item, at: $0) }) { toggle in
             // Shows the change at once, as the timeline does.
             let viewer = shown.viewer ?? Item.Viewer()
             if viewer.unconfirmed != true { viewers[shown.mergeKey] = viewer.applying(viewer.action(toggle)) }
@@ -271,6 +283,23 @@ private struct ThreadPage: View {
                 if let viewer { viewers[shown.mergeKey] = viewer }
             }
         }
+    }
+
+    private func moderate(_ item: Item, _ action: ItemAction) {
+        switch action {
+        case .report: moderating = .report(item)
+        case .block: moderating = .block(item)
+        case .mute: Task { hidAuthor(await interactions.mute(authorOf: item)) }
+        default: break
+        }
+    }
+
+    /// Says what came of it, and takes a hidden author's posts out of the
+    /// thread as it stands.
+    private func hidAuthor(_ message: String) {
+        notice = message
+        guard let shown = thread else { return }
+        Task { thread = await interactions.hidingAuthors(in: shown) }
     }
 
     /// A video or gif plays as it does from the timeline; an image opens
@@ -337,9 +366,11 @@ private struct ThreadPage: View {
             return
         }
         do {
-            let loaded = try await interactions.actions.thread(of: post, with: connector)
+            var loaded = try await interactions.actions.thread(of: post, with: connector)
             await findOwnBookmarks(of: loaded.ancestors + [loaded.post] + loaded.replies.map(\.item))
-            thread = loaded
+            // The row it was opened from may be covered for another copy's mark.
+            loaded.post.cover(with: post.contentWarning)
+            thread = await interactions.hidingAuthors(in: loaded)
             failure = nil
         } catch {
             failure = switch error {
@@ -370,22 +401,80 @@ private struct ThreadPostView: View {
     /// The icons under the post, shown when it has viewer state.
     let actions: [RowAction]
     let reply: (() -> Void)?
+    /// Reports the post, or mutes or blocks its author.
+    let moderate: (ItemAction) -> Void
     /// Opens what is at a place in the post's media.
     let open: (Int) -> Void
     let toggle: (Item.Viewer.Toggle) -> Void
+    /// Set once the reader asks to see a post that is covered.
+    @State private var uncovered = false
 
     /// Replies nest, but never so deep the text gets too narrow to read.
     private var indent: CGFloat { CGFloat(min(depth, 4)) * 16 }
 
+    /// The warning the post is still behind.
+    private var cover: Item.ContentWarning? { uncovered ? nil : item.contentWarning }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            ReaderTranslation(input: TranslatedText(body: item.body, links: item.links), owner: item, store: store) { shown, language in
-                if isFocus || !opensThread {
-                    postText(shown, language: language)
-                } else {
-                    ReaderLink(to: .thread(item)) { postText(shown, language: language) }
+            if cover?.coversText == true {
+                heading
+            } else {
+                ReaderTranslation(input: TranslatedText(body: item.body, links: item.links), owner: item, store: store) { shown, language in
+                    if isFocus || !opensThread {
+                        postText(shown, language: language)
+                    } else {
+                        ReaderLink(to: .thread(item)) { postText(shown, language: language) }
+                    }
                 }
             }
+            if let cover {
+                PostCover(warning: cover) { uncovered = true }
+            } else {
+                attachments
+            }
+            HStack(spacing: 28) {
+                if let viewer = item.viewer {
+                    if let reply {
+                        Button(action: reply) { Image(systemName: "arrowshape.turn.up.left").frame(minWidth: 32, minHeight: 32) }
+                            .buttonStyle(.plain).accessibilityLabel("Reply")
+                    }
+                    ForEach(actions, id: \.self) { action in
+                        let (name, on) = RowText.symbol(action, viewer)
+                        Button {
+                            if let toggle = action.toggle { self.toggle(toggle) }
+                        } label: {
+                            Image(systemName: name)
+                                .foregroundStyle(Color.paint(on ? (action == .like ? Broadsheet.liked : action == .boost ? Broadsheet.boosted : Broadsheet.ink) : Broadsheet.ink2))
+                                .frame(minWidth: 32, minHeight: 32, alignment: .leading)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(RowText.actionName(action, viewer))
+                    }
+                }
+                PostMenu(post: item, choose: moderate)
+            }
+            .padding(.top, 2)
+        }
+        .padding(.leading, 20 + indent)
+        .padding(.trailing, 20)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(isFocus ? Color.paint(Broadsheet.wash).opacity(0.5) : .clear)
+        .overlay(alignment: .bottom) {
+            Rectangle().fill(Color.paint(Broadsheet.rule)).frame(height: 1).padding(.horizontal, 20)
+        }
+        .overlay(alignment: .leading) {
+            if depth > 0 {
+                Rectangle().fill(Color.paint(Broadsheet.rule)).frame(width: 1).padding(.leading, 12 + indent - 8)
+            }
+        }
+    }
+
+    /// The post's link card, pictures and quote.
+    @ViewBuilder private var attachments: some View {
+        Group {
             if let card = item.linkCard, let url = URL(string: card.url), ["https", "http"].contains(url.scheme?.lowercased()) {
                 ReaderLink(to: .article(ArticleDestination(card: card, url: url, longform: longform))) {
                     VStack(alignment: .leading, spacing: 2) {
@@ -409,45 +498,11 @@ private struct ThreadPostView: View {
             if let quote = item.quote {
                 ThreadQuoteCard(quote: quote, owner: item, store: store).padding(.top, 4)
             }
-            if let viewer = item.viewer {
-                HStack(spacing: 28) {
-                    if let reply {
-                        Button(action: reply) { Image(systemName: "arrowshape.turn.up.left").frame(minWidth: 32, minHeight: 32) }
-                            .buttonStyle(.plain).accessibilityLabel("Reply")
-                    }
-                    ForEach(actions, id: \.self) { action in
-                        let (name, on) = RowText.symbol(action, viewer)
-                        Button {
-                            if let toggle = action.toggle { self.toggle(toggle) }
-                        } label: {
-                            Image(systemName: name)
-                                .foregroundStyle(Color.paint(on ? (action == .like ? Broadsheet.liked : action == .boost ? Broadsheet.boosted : Broadsheet.ink) : Broadsheet.ink2))
-                                .frame(minWidth: 32, minHeight: 32, alignment: .leading)
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel(RowText.actionName(action, viewer))
-                    }
-                }
-                .padding(.top, 2)
-            }
-        }
-        .padding(.leading, 20 + indent)
-        .padding(.trailing, 20)
-        .padding(.vertical, 14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(isFocus ? Color.paint(Broadsheet.wash).opacity(0.5) : .clear)
-        .overlay(alignment: .bottom) {
-            Rectangle().fill(Color.paint(Broadsheet.rule)).frame(height: 1).padding(.horizontal, 20)
-        }
-        .overlay(alignment: .leading) {
-            if depth > 0 {
-                Rectangle().fill(Color.paint(Broadsheet.rule)).frame(width: 1).padding(.leading, 12 + indent - 8)
-            }
         }
     }
 
-    private func postText(_ shown: TranslatedText, language: String?) -> some View {
+    /// Who boosted it, who wrote it and when.
+    private var heading: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let boost {
                 Text(boost)
@@ -463,6 +518,12 @@ private struct ThreadPostView: View {
                     .lineLimit(1)
             }
             .font(.caption)
+        }
+    }
+
+    private func postText(_ shown: TranslatedText, language: String?) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            heading
             Text(Self.attributedBody(shown, language: language))
                 .font(.system(isFocus ? .title3 : .body, design: .serif))
                 .foregroundStyle(Color.paint(Broadsheet.ink))

@@ -321,7 +321,7 @@ private func record(_ image: CGImage?, _ name: String) throws {
                             media: sizes.enumerated().compactMap { index, size in
                                 Item.Media(kind: .image, url: "seed:image/\(name)-\(index)", width: size.0, height: size.1)
                             })
-            try await draw("open-post-\(name)", ReaderPage(destination: .post(post), interactions: RowInteractions(app: app)))
+            try await draw("open-post-\(name)", ReaderPage(destination: .post(post), interactions: RowInteractions(app: app)).sheetMenus())
         }
     }
 
@@ -514,6 +514,7 @@ private final class Host {
             let reader = NavigationStack {
                 ReaderPage(destination: .post(post), interactions: RowInteractions(app: app))
             }
+            .sheetMenus()
             try await draw(reader, "opened", size: size)
             #if os(iOS)
             if phone && !dark {

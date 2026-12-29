@@ -28,7 +28,8 @@ public struct TimelineRow: Sendable, Hashable, Identifiable {
     public let linkCard: Item.LinkCard?
     /// The post's images and videos, each with its pixel size.
     public let media: [Item.Media]
-    public let quote: Item.Quote?
+    /// Nil too when the reader hid the quoted author (`TimelineFilter`).
+    public internal(set) var quote: Item.Quote?
     /// Articles only: whether the reader has read it.
     public let isRead: Bool
     /// What the reader has done to the post, from the item the row is
@@ -82,6 +83,11 @@ public struct TimelineRow: Sendable, Hashable, Identifiable {
     /// Whether the copy that placed the row here is a rich feed's repost
     /// (#415): its arriving after the post is then what a repost does.
     public var placedByRepost: Bool = false
+    /// Why the row is covered, if it is. A covered row holds no pictures,
+    /// video or link card, so nothing can draw or open them, and shows
+    /// `shownBody` in place of what it covers. `body` stays the post's own
+    /// for filters.
+    public var contentWarning: Item.ContentWarning? = nil
     /// Display only. The original fields still feed filters and sharing.
     public var translation: ReadingTranslation?
     public var quoteTranslation: ReadingTranslation?
@@ -319,9 +325,17 @@ extension TimelineRow: FetchableRecord {
         let boosters: String? = row["boosters"]
         boostedBy = boosters.map { $0.components(separatedBy: Self.boosterSeparator) } ?? []
         replyToHandle = row["replyToHandle"]
-        let card: String? = row["linkCard"]
+        // Read leniently, but never as no warning: a mark this build can't
+        // read still covers the post.
+        let warning: String? = row["contentWarning"]
+        contentWarning = warning.map {
+            (try? JSONDecoder().decode(Item.ContentWarning.self, from: Data($0.utf8)))
+                ?? Item.ContentWarning(reason: "Sensitive content", coversText: true)
+        }
+        let isCovered = contentWarning != nil
+        let card: String? = isCovered ? nil : row["linkCard"]
         linkCard = try card.map { try JSONDecoder().decode(Item.LinkCard.self, from: Data($0.utf8)) }
-        let media: String? = row["media"]
+        let media: String? = isCovered ? nil : row["media"]
         self.media = try media.map { try JSONDecoder().decode([Item.Media].self, from: Data($0.utf8)) } ?? []
         let quoted: String? = row["quote"]
         quote = try quoted.map { try JSONDecoder().decode(Item.Quote.self, from: Data($0.utf8)) }

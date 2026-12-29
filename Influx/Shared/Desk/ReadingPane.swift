@@ -37,6 +37,10 @@ struct ReadingPaneContent: View {
         // A container, so the controls inside keep their own identifiers.
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("reading-pane")
+        #if os(macOS)
+        // PaneHost puts this view in its own NSHostingView, outside the window's menu host.
+        .sheetMenus()
+        #endif
     }
 }
 

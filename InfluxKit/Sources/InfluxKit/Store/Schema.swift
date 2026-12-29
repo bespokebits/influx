@@ -641,6 +641,11 @@ enum Schema {
                 END;
                 """)
         }
+        migrator.registerMigration("v42: content warnings") { db in
+            try db.alter(table: Item.databaseTableName) { t in
+                t.add(column: "contentWarning", .text)
+            }
+        }
         return migrator
     }
 }

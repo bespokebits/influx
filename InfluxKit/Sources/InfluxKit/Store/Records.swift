@@ -210,6 +210,37 @@ public struct Item: Codable, Sendable, Hashable, Identifiable, FetchableRecord, 
     /// without one, or by a build that didn't know it, still reads.
     public var badge: Badge?
 
+    /// Why the post is covered until the reader asks to see it: its
+    /// service or its author marked it as adult or sensitive (ADR 0064).
+    /// Nil for almost everything, and on posts stored before it was kept.
+    public var contentWarning: ContentWarning?
+
+    /// A warning a post is shown behind. The post itself is stored whole:
+    /// only what the timeline and the Reader show changes.
+    public struct ContentWarning: Codable, Sendable, Hashable {
+        /// What the reader is told: "Adult content", or the author's own words.
+        public var reason: String
+        /// Whether the post's words are covered too, not only its pictures.
+        public var coversText: Bool
+
+        public init(reason: String, coversText: Bool) {
+            self.reason = reason
+            self.coversText = coversText
+        }
+
+        /// What a covered post says in the place of what it covers.
+        public var notice: String {
+            coversText ? "\(reason)\n\nHidden. Open the post to see it." : "\(reason) hidden. Open the post to see it."
+        }
+    }
+
+    /// Covers the post for another copy's warning too: the one that covers
+    /// its words wins, else its own.
+    public mutating func cover(with other: ContentWarning?) {
+        guard let other, contentWarning?.coversText != true else { return }
+        if contentWarning == nil || other.coversText { contentWarning = other }
+    }
+
     /// A score shown beside an article's title in a small capsule coloured
     /// by its tone. It is named for what it shows, not for whoever scored
     /// it: any feed that scores its posts can fill it in.
@@ -423,7 +454,7 @@ public struct Item: Codable, Sendable, Hashable, Identifiable, FetchableRecord, 
         boostedBy: String? = nil, boostedByID: String? = nil, boostedByAvatar: String? = nil,
         replyToHandle: String? = nil, replyToKey: String? = nil,
         linkCard: LinkCard? = nil, media: [Media] = [], actionRef: String? = nil, quote: Quote? = nil,
-        viewer: Viewer? = nil, links: [Link] = [], badge: Badge? = nil
+        viewer: Viewer? = nil, links: [Link] = [], badge: Badge? = nil, contentWarning: ContentWarning? = nil
     ) {
         self.sourceID = sourceID
         self.remoteID = remoteID
@@ -451,6 +482,7 @@ public struct Item: Codable, Sendable, Hashable, Identifiable, FetchableRecord, 
         self.viewer = viewer
         self.links = links
         self.badge = badge
+        self.contentWarning = contentWarning
     }
 
     public static let databaseTableName = "item"

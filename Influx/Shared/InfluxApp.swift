@@ -52,6 +52,7 @@ struct InfluxApp: App {
             SettingsCommands(app: app)
             // The standard panel, with the build and commit in the version
             // line (an empty .version drops the panel's own "(1)").
+            HelpCommands()
             CommandGroup(replacing: .appInfo) {
                 Button("About Influx") {
                     NSApplication.shared.orderFrontStandardAboutPanel(options: [.applicationVersion: BuildInfo.versionLine, .version: ""])

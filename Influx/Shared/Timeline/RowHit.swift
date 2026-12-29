@@ -120,7 +120,7 @@ enum RowHit {
         if let card = row.linkCard, let hit = cardHit(card, row: row) {
             actions.append(("Open link: \(card.title)", hit))
         }
-        if let quote = row.quote, let hit = quoteHit(quote) {
+        if let quote = row.shownQuote, let hit = quoteHit(quote) {
             actions.append((quote.isUnavailable ? "Open quoted post's address" : "Open quoted post by \(quote.authorName)", hit))
         }
         for link in row.shownLinks {

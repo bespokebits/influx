@@ -45,12 +45,12 @@ import InfluxKit
 
     @Test func postsFromAServiceWithoutThreadsOfferNoThread() async throws {
         let row = try await row(post(), source: .sammyFeed)
-        #expect(ItemAction.available(for: row) == ItemAction.allCases.filter { $0 != .openThread })
+        #expect(ItemAction.available(for: row) == ItemAction.allCases.filter { $0 != .openThread && $0 != .block })
     }
 
     @Test func articlesOpenTheirPageAndAreMarkedRead() async throws {
         let row = try await row(article(), source: .rss)
-        #expect(ItemAction.available(for: row) == [.openOriginal, .bookmark, .copyLink, .copyText, .share, .details])
+        #expect(ItemAction.available(for: row) == [.openOriginal, .bookmark, .copyLink, .copyText, .share, .report, .details])
         // Open Original leaves the Reader.
         guard case .link(let url) = ItemMenu.original(of: row) else {
             Issue.record("an article's original doesn't open the article")
@@ -63,7 +63,7 @@ import InfluxKit
     @Test func itemsWithoutAWebLinkCannotBeOpenedCopiedOrShared() async throws {
         for url in [nil, "at://did:plc:abc/app.bsky.feed.post/1"] {
             let row = try await row(article(url: url), source: .rss)
-            #expect(ItemAction.available(for: row) == [.bookmark, .copyText, .details])
+            #expect(ItemAction.available(for: row) == [.bookmark, .copyText, .report, .details])
             #expect(ItemMenu.original(of: row) == nil)
         }
     }
@@ -77,6 +77,25 @@ import InfluxKit
         // bookmark in its menu.
         item.viewer = nil
         #expect(!ItemAction.available(for: try await row(item)).contains(.bookmark))
+    }
+
+    /// ADR 0064.
+    @MainActor @Test func muteAndBlockNameTheAuthor() async throws {
+        let row = try await row(post())
+        #expect(ItemAction.mute.title(for: row) == "Mute @ana@example.social")
+        #expect(ItemAction.block.title(for: row) == "Block @ana@example.social…")
+        #expect(PostMenu.items(for: post()) { _ in }.map(\.id) == ["post-report", "post-mute", "post-block"])
+        #expect(PostMenu.items(for: article()) { _ in }.map(\.id) == ["post-report"])
+    }
+
+    @MainActor @Test func aCoveredPostKeepsItsWordsOutOfTheMenu() async throws {
+        var item = post()
+        item.contentWarning = Item.ContentWarning(reason: "Adult content", coversText: true)
+        let row = try await row(item)
+        #expect(!ItemAction.available(for: row).contains(.copyText))
+        #expect(ItemAction.available(for: row).contains(.report))
+        #expect(RowText.accessibilityLabel(row).contains("Adult content") && !RowText.accessibilityLabel(row).contains("Hello there"))
+        #expect(!FindResultRow.excerpt(of: row, words: ["hello"]).contains("Hello"))
     }
 
     @Test func voiceOverCanOpenAPostsOriginal() async throws {

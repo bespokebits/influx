@@ -27,7 +27,8 @@ struct ReplySheet: View {
             VStack(alignment: .leading, spacing: 5) {
                 Text(post.authorName).fontWeight(.semibold)
                 Text(post.authorHandle).font(.caption).foregroundStyle(.secondary)
-                Text(post.body).font(.system(.body, design: .serif)).lineLimit(3)
+                // A covered post keeps its cover here: Reply doesn't wait for Show.
+                Text(coveredBy ?? post.body).font(.system(.body, design: .serif)).lineLimit(3)
             }
             Text("Your reply").font(.caption)
             TextEditor(text: $text)
@@ -56,6 +57,10 @@ struct ReplySheet: View {
         .task { editing = true; await prepare() }
         .onChange(of: text) { draft = ReplyDraftID() }
         .onChange(of: visibility) { draft = ReplyDraftID() }
+    }
+
+    private var coveredBy: String? {
+        post.contentWarning.flatMap { $0.coversText ? $0.reason : nil }
     }
 
     private var canSend: Bool {

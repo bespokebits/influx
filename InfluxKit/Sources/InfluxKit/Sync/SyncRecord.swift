@@ -18,7 +18,8 @@ public enum SyncRecordType: String, Codable, Sendable, CaseIterable {
     /// A saved view: its name, sources and place in the list. Last writer
     /// wins; deleting it deletes its filters and marker everywhere.
     case savedView = "SavedView"
-    /// A keyword or regex filter. Last writer wins.
+    /// A keyword, regex or author filter. Last writer wins. A build from
+    /// before authors can't read one and keeps it as it came (ADR 0029).
     case contentFilter = "ContentFilter"
     /// The row at the top of a saved view. Moves can go either way.
     /// `SyncMerge.mergePlace` resolves concurrent moves.

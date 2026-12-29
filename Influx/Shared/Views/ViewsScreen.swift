@@ -286,7 +286,7 @@ private struct FilterSection: View {
                 let doomed = offsets.map { views.filters(for: viewID)[$0] }
                 Task { for filter in doomed { await views.delete(filter) } }
             }
-            Text("Rows whose text matches are hidden. Keywords match whole words, ignoring case and accents.")
+            Text("Rows whose text matches are hidden. Keywords match whole words, ignoring case and accents. Switching off an author shows their posts here again; a mute or block on Bluesky or Mastodon stays until you undo it there.")
                 .flatNote()
         }
         .flatSection()
@@ -302,12 +302,22 @@ private struct FilterRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(filter.pattern)
                     .font(filter.match == .regex ? .body.monospaced() : .body)
-                Text(filter.match == .regex ? "Regular expression" : "Keyword")
+                Text(filter.match.name)
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
         }
         .accessibilityIdentifier("filter-\(filter.pattern)")
+    }
+}
+
+private extension ContentFilter.Match {
+    var name: String {
+        switch self {
+        case .keyword: "Keyword"
+        case .regex: "Regular expression"
+        case .author: "Muted or blocked author"
+        }
     }
 }
 

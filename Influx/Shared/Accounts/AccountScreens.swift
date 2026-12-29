@@ -68,12 +68,14 @@ struct AccountScreen: View {
 
     var body: some View {
         List {
-            if account.needsSignIn(states) {
+            let signedOut = account.needsSignIn(states)
+            if signedOut || !account.canModerate {
                 Section {
                     HStack {
-                        Text(SourceProblem.signedOut.message)
+                        Text(signedOut ? SourceProblem.signedOut.message : "Sign in again to report, mute and block")
                             .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(Color.paint(Broadsheet.alarm))
+                            .foregroundStyle(Color.paint(signedOut ? Broadsheet.alarm : Broadsheet.ink))
+                            .fixedSize(horizontal: false, vertical: true)
                         Spacer()
                         if accounts.signingInAgain.contains(account.id) {
                             ProgressView().controlSize(.small)

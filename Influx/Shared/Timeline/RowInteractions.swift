@@ -91,7 +91,10 @@ final class RowInteractions {
 
     /// A signed-out Reader still opens the post already on this device.
     func threadPost(for row: TimelineRow) async -> Item? {
-        try? await app.store.item(id: row.threadItemID ?? row.id)
+        guard var item = try? await app.store.item(id: row.threadItemID ?? row.id) else { return nil }
+        // Another copy of the post may be the one that was marked.
+        item.cover(with: row.contentWarning)
+        return item
     }
 
     /// The long-form article that the stored rich post `itemID`'s thread

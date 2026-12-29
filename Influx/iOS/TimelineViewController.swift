@@ -558,6 +558,23 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
         }
     }
 
+    /// Asks about reporting the row's post or blocking its author.
+    private func moderate(_ row: TimelineRow, _ request: @escaping (Item) -> ModerationRequest) {
+        Task {
+            guard let post = await interactions.moderatedPost(for: row) else {
+                showNotice("This post is no longer on this device.")
+                return
+            }
+            guard presentedViewController == nil else { return }
+            let sheet = ModerationSheet(request: request(post), interactions: interactions) { [weak self] in self?.dismiss(animated: true) } done: { [weak self] in
+                self?.showNotice($0)
+            }
+            let host = UIHostingController(rootView: sheet)
+            host.modalPresentationStyle = .pageSheet
+            present(host, animated: true)
+        }
+    }
+
     private func perform(_ action: ItemAction, on row: TimelineRow) {
         switch action {
         case .openOriginal:
@@ -587,6 +604,15 @@ final class TimelineViewController: UIViewController, UICollectionViewDelegate, 
                 sheet.popoverPresentationController?.sourceRect = layout.centered(frame)
             }
             present(sheet, animated: true)
+        case .report:
+            moderate(row) { .report($0) }
+        case .block:
+            moderate(row) { .block($0) }
+        case .mute:
+            Task {
+                guard let post = await interactions.moderatedPost(for: row) else { return }
+                showNotice(await interactions.mute(authorOf: post))
+            }
         case .details:
             guard presentedViewController == nil else { return }
             let screen = RowDetailsScreen(store: app.store, row: row) { [weak self] in self?.dismiss(animated: true) }

@@ -33,10 +33,21 @@ public struct ReadingTranslation: Hashable, Sendable {
 }
 
 extension TimelineRow {
-    public var shownBody: String { translation?.shown?.body ?? body }
-    public var shownTitle: String? { translation?.shown?.title ?? title }
-    public var shownLinks: [Item.Link] { translation?.shown?.links ?? links }
+    /// The post's own words, translated when the reader sees them so.
+    public var postText: String { translation?.shown?.body ?? body }
+    /// What the row shows as its text. A post marked adult or sensitive
+    /// says so here, in the place of what the mark covers.
+    public var shownBody: String {
+        guard let contentWarning else { return postText }
+        if contentWarning.coversText || postText.isEmpty { return contentWarning.notice }
+        // After the text, so the links in it keep their places.
+        return "\(postText)\n\n\(contentWarning.notice)"
+    }
+    public var shownTitle: String? { coversText ? nil : translation?.shown?.title ?? title }
+    public var shownLinks: [Item.Link] { coversText ? [] : translation?.shown?.links ?? links }
+    private var coversText: Bool { contentWarning?.coversText == true }
     public var shownQuote: Item.Quote? {
+        guard !coversText else { return nil }
         guard var quote, let answer = quoteTranslation?.shown else { return quote }
         quote.body = answer.body
         return quote
@@ -50,6 +61,7 @@ extension TimelineRow {
     }
 
     public func translationInput(quote: Bool) -> TranslatedText? {
+        guard !coversText else { return nil }
         if quote {
             guard let q = self.quote, !q.isUnavailable else { return nil }
             return TranslatedText(body: q.body)
@@ -64,7 +76,9 @@ private extension TimelineRow {
         let bounded = Self.bounded(item.body, item.links)
         let headline = item.title.map { Self.line($0, limit: Self.titleLimit) }
         return headline.map { Data($0.utf8) } == title.map { Data($0.utf8) }
-            && bounded.0.utf8.elementsEqual(body.utf8) && bounded.1 == links && item.quote == quote
+            && bounded.0.utf8.elementsEqual(body.utf8) && bounded.1 == links
+            // A hidden author's quote is left out of the row, not of the post.
+            && (item.quote == quote || quote == nil)
     }
 }
 

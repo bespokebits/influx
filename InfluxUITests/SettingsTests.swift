@@ -36,6 +36,13 @@ final class SettingsTests: XCTestCase {
         XCTAssertTrue(app.buttons["sync-service-compare"].isHittable)
         XCTAssertTrue(app.buttons["settings-plan"].isHittable)
         XCTAssertTrue(app.buttons["settings-accounts"].isHittable)
+        // Help and the legal pages, with no Premium and no account.
+        for page in ["help-contact", "help-privacy", "help-terms"] {
+            let link = app.descendants(matching: .any)[page].firstMatch
+            for _ in 0..<4 where !link.isHittable { app.swipeUp() }
+            XCTAssertTrue(link.isHittable, page)
+        }
+        for _ in 0..<4 where !app.buttons["settings-feeds"].isHittable { app.swipeDown(velocity: .slow) }
         if UIDevice.current.userInterfaceIdiom == .pad && app.buttons["settings-feeds"].isSelected {
             // The wide sheet opens with the Feeds page alongside the index.
             XCTAssertTrue(app.buttons["add-feed"].waitForExistence(timeout: 5))

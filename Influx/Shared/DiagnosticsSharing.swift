@@ -2,8 +2,10 @@
 // device paired with the diagnostics token sends its row events, sync
 // journal and refresh log to the OAuth Worker, where an agent looks a post
 // up by its address or author instead of asking for Row Details to be
-// copied. Only a test install of the release or Preview app can pair, and
-// only one holding the token sends; nothing is sent without it.
+// copied. Only a test install of Influx Preview can pair, and only one
+// holding the token sends; nothing is sent without it. The release app never
+// does, not even from TestFlight: App Review's own copy is a test install
+// too, and its tools are not for a reviewer or a public tester.
 //
 // A test install asks the Worker for the token by its iCloud account, as a
 // digest that names no one, and receives it once the key holder approves
@@ -65,9 +67,20 @@ final class DiagnosticsSharing {
     @ObservationIgnored private let keys: any CredentialStore = InMemoryCredentialStore()
     #endif
 
+    /// Whether the app with this bundle ID shares diagnostics at all: only
+    /// Influx Preview, whose one tester is the maintainer.
+    nonisolated static func isOffered(bundleID: String?) -> Bool {
+        bundleID == "dev.bespokebits.influx.preview"
+    }
+
     /// Called once the App Store confirms a test install. Starts sending
     /// if this device is paired.
     func start(store: InfluxStore) {
+        guard Self.isOffered(bundleID: Bundle.main.bundleIdentifier) else {
+            // What a release install paired by an earlier build logged.
+            Task { await store.clearRefreshLog() }
+            return
+        }
         guard self.store == nil, let file = try? FieldPerformance.supportFile("Diagnostics.json"), let device = Self.device() else { return }
         self.store = store
         let keys = keys

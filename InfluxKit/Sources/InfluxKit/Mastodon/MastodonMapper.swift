@@ -77,8 +77,26 @@ public enum MastodonMapper {
             actionRef: post.id,
             quote: quote(post, instanceHost: instanceHost),
             viewer: viewer(post),
-            links: links
+            links: links,
+            contentWarning: contentWarning(post)
         )
+    }
+
+    /// The cover of a post whose media is marked sensitive: its pictures,
+    /// and its words too when the author wrote a warning to go in front of
+    /// them. A warning on text alone stays the post's first line, as it
+    /// was: people put one on politics or a plot as often as on anything
+    /// adult.
+    static func contentWarning(_ post: Mastodon.Status) -> Item.ContentWarning? {
+        guard hidesMedia(post) else { return nil }
+        let warning = post.spoilerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return warning.isEmpty
+            ? Item.ContentWarning(reason: "Sensitive content", coversText: false)
+            : Item.ContentWarning(reason: TimelineRow.line(warning, limit: TimelineRow.titleLimit), coversText: true)
+    }
+
+    private static func hidesMedia(_ post: Mastodon.Status) -> Bool {
+        post.sensitive == true && !post.mediaAttachments.isEmpty
     }
 
     /// What the signed-in reader has done to `post`.
@@ -159,7 +177,9 @@ public enum MastodonMapper {
     /// The picture a quote card shows: the quoted post's first attachment
     /// (as a still: a video's preview), else its link card's image. It may
     /// still need sizing (`completing`).
+    /// None of a quoted post whose media is marked sensitive.
     static func quoteImage(_ quoted: Mastodon.Status) -> UnsizedMedia? {
+        guard !hidesMedia(quoted) else { return nil }
         if let first = unsizedMedia(quoted).first {
             let still = first.kind == .image ? first.url : first.previewURL
             if let still {

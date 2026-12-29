@@ -9,9 +9,13 @@ import FoundationNetworking
 /// This builds the requests and reads the callback. Sending them, opening
 /// the browser and storing the result are up to the caller.
 public struct MastodonOAuth: Sendable, Hashable {
-    /// Reading, plus the three v1 actions: favourite, boost (which is
-    /// `write:statuses`) and bookmark.
-    public static let scopes = "read write:favourites write:statuses write:bookmarks"
+    /// Reading, plus the post actions: favourite, boost and reply (both
+    /// `write:statuses`), bookmark, and report, mute and block. A sign-in
+    /// from before the last three keeps the scopes it was given, so the
+    /// instance refuses those until the reader signs in again
+    /// (`MastodonSession.canModerate`).
+    public static let scopes = "read write:favourites write:statuses write:bookmarks " + moderationScopes.joined(separator: " ")
+    static let moderationScopes = ["write:reports", "write:mutes", "write:blocks"]
     public static let clientName = "Influx"
     public static let website = "https://bespokebits.dev"
 

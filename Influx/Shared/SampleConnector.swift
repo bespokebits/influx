@@ -4,7 +4,7 @@
 import Foundation
 import InfluxKit
 
-struct SampleConnector: Connector {
+struct SampleConnector: ModerationConnector {
     /// Refuse every action as a signed-out account's would.
     var refuses = false
     /// The made-up library the run shows, if it isn't the seeded one.
@@ -22,6 +22,17 @@ struct SampleConnector: Connector {
         try await Task.sleep(for: .milliseconds(150))
         if refuses { throw ConnectorError.unauthorized }
         return (item.viewer ?? Item.Viewer()).applying(action)
+    }
+
+    var moderators: String { "example.social" }
+    /// Nothing leaves a sample run: a report goes nowhere.
+    func report(_ item: ItemReference, reason: ReportReason, note: String) async throws { try await answer() }
+    func mute(authorOf item: ItemReference) async throws { try await answer() }
+    func block(authorOf item: ItemReference) async throws { try await answer() }
+
+    private func answer() async throws {
+        try await Task.sleep(for: .milliseconds(150))
+        if refuses { throw ConnectorError.unauthorized }
     }
 
     func offersThread(of item: ItemReference) -> Bool { true }

@@ -181,6 +181,28 @@ public struct MastodonClient: Sendable {
         _ = try await send("/api/v1/statuses", method: "POST", body: body, key: key)
     }
 
+    /// Reports a status and its author to the instance's moderators.
+    func report(account: String, status: String, category: String, comment: String) async throws {
+        struct Report: Encodable {
+            var accountId: String
+            var statusIds: [String]
+            var category: String
+            var comment: String
+        }
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let body = try encoder.encode(Report(accountId: account, statusIds: [status], category: category, comment: comment))
+        _ = try await send("/api/v1/reports", method: "POST", body: body)
+    }
+
+    func mute(account: String) async throws(ConnectorError) {
+        _ = try await send("/api/v1/accounts/\(Self.pathSegment(account))/mute", method: "POST")
+    }
+
+    func block(account: String) async throws(ConnectorError) {
+        _ = try await send("/api/v1/accounts/\(Self.pathSegment(account))/block", method: "POST")
+    }
+
     private func send(_ path: String, method: String = "GET", query: [URLQueryItem] = [], body: Data? = nil, key: String? = nil) async throws(ConnectorError) -> Response {
         var components = URLComponents(url: instance.appending(path: path), resolvingAgainstBaseURL: false)!
         if !query.isEmpty {

@@ -89,14 +89,17 @@ public struct SavedView: Codable, Sendable, Hashable, Identifiable, FetchableRec
     public static let databaseTableName = "savedView"
 }
 
-/// A keyword or regular expression whose matching rows are hidden, in every
-/// view or in one. See `TimelineFilter` for how each matches.
+/// A keyword, regular expression or author whose matching rows are hidden, in
+/// every view or in one. See `TimelineFilter` for how each matches.
 public struct ContentFilter: Codable, Sendable, Hashable, Identifiable, FetchableRecord, PersistableRecord {
     public enum Match: String, Codable, Sendable, CaseIterable {
         /// A word or phrase, ignoring case and accents.
         case keyword
         /// A regular expression, ignoring case.
         case regex
+        /// A post's author, by handle: what muting or blocking someone
+        /// adds (ADR 0064).
+        case author
     }
 
     /// Stable across devices, so it syncs.
@@ -134,7 +137,7 @@ public struct ContentFilter: Codable, Sendable, Hashable, Identifiable, Fetchabl
     /// expression, one that compiles.
     public var isValid: Bool {
         switch match {
-        case .keyword: !pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .keyword, .author: !pattern.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         case .regex: TimelineFilter.expression(pattern) != nil
         }
     }

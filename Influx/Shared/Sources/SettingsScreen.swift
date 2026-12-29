@@ -160,6 +160,7 @@ struct SettingsScreen: View {
             #if INFLUX_TRANSLATION
             TranslationSettings()
             #endif
+            HelpSection()
             Section {
                 PreviewPlaceTimingRow()
                 // Which build this is, so the reader can tell an update arrived.

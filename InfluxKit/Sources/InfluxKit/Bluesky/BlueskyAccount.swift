@@ -66,6 +66,8 @@ public actor BlueskyAccount {
     /// doesn't race the expiry.
     static let refreshMargin: TimeInterval = 60
     static let appView = "did:web:api.bsky.app#bsky_appview"
+    /// Bluesky's own moderation service, which takes reports.
+    static let moderation = "did:plc:ar7c4by46qjdydhdevvrndac#atproto_labeler"
 
     public init(session: BlueskySession, oauth: BlueskyOAuth, credentials: any CredentialStore) throws {
         self.session = session
@@ -204,6 +206,20 @@ public actor BlueskyAccount {
         let _: Empty = try await procedure("app.bsky.bookmark.deleteBookmark", ["uri": uri], viaAppView: true)
     }
 
+    /// Reports a post to Bluesky's moderators. The PDS signs the report as
+    /// the reader's and passes it on.
+    func report(uri: String, cid: String, reasonType: String, reason: String) async throws {
+        let _: Empty = try await procedure("com.atproto.moderation.createReport", [
+            "reasonType": reasonType, "reason": reason,
+            "subject": ["$type": "com.atproto.repo.strongRef", "uri": uri, "cid": cid],
+        ], proxy: Self.moderation)
+    }
+
+    /// Mutes an account by its DID. Only the reader sees a mute.
+    func mute(_ did: String) async throws {
+        let _: Empty = try await procedure("app.bsky.graph.muteActor", ["actor": did], viaAppView: true)
+    }
+
     /// Any JSON body, or none; procedures whose answer Influx doesn't read.
     struct Empty: Decodable, Sendable {}
 
@@ -223,13 +239,16 @@ public actor BlueskyAccount {
     /// An XRPC procedure: a JSON POST. Writes to the reader's repository go
     /// to the PDS itself; app.bsky procedures go on to the app view.
     private func procedure<Value: Decodable>(_ method: String, _ body: [String: any Sendable], viaAppView: Bool) async throws -> Value {
+        try await procedure(method, body, proxy: viaAppView ? Self.appView : nil)
+    }
+
+    /// `proxy` is the service the PDS passes the call to; nil keeps it there.
+    private func procedure<Value: Decodable>(_ method: String, _ body: [String: any Sendable], proxy: String?) async throws -> Value {
         var request = URLRequest(url: session.identity.pds.appending(path: "xrpc/\(method)"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys, .withoutEscapingSlashes])
-        if viaAppView {
-            request.setValue(Self.appView, forHTTPHeaderField: "atproto-proxy")
-        }
+        if let proxy { request.setValue(proxy, forHTTPHeaderField: "atproto-proxy") }
         return try await call(method, request)
     }
 

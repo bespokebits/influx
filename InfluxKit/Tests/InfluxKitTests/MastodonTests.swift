@@ -138,7 +138,7 @@ private func query(_ request: URLRequest) -> [String: String] {
         #expect(form(request) == [
             "client_name": "Influx",
             "redirect_uris": "dev.bespokebits.influx://oauth/mastodon",
-            "scopes": "read write:favourites write:statuses write:bookmarks",
+            "scopes": "read write:favourites write:statuses write:bookmarks write:reports write:mutes write:blocks",
             "website": "https://bespokebits.dev",
         ])
     }
@@ -152,7 +152,7 @@ private func query(_ request: URLRequest) -> [String: String] {
             "response_type": "code",
             "client_id": "client id+1",
             "redirect_uri": "dev.bespokebits.influx://oauth/mastodon",
-            "scope": "read write:favourites write:statuses write:bookmarks",
+            "scope": "read write:favourites write:statuses write:bookmarks write:reports write:mutes write:blocks",
             "state": "s&t",
             "code_challenge": "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
             "code_challenge_method": "S256",
@@ -186,7 +186,7 @@ private func query(_ request: URLRequest) -> [String: String] {
             "client_secret": "fixture-client-secret",
             "redirect_uri": "dev.bespokebits.influx://oauth/mastodon",
             "code_verifier": "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk",
-            "scope": "read write:favourites write:statuses write:bookmarks",
+            "scope": "read write:favourites write:statuses write:bookmarks write:reports write:mutes write:blocks",
         ])
         let token = try Mastodon.decoder().decode(Mastodon.Token.self, from: fixture("token"))
         #expect(token.accessToken == "fixture-access-token")
@@ -767,4 +767,74 @@ private func json(_ value: Any) -> FakeHTTPClient.Response {
     #expect(request.value(forHTTPHeaderField: "Idempotency-Key") == draft.key)
     let body = try JSONDecoder().decode([String: String].self, from: #require(request.httpBody))
     #expect(body == ["in_reply_to_id": "123", "status": "@ana Hello", "visibility": "private"])
+}
+
+@Suite struct MastodonModeration {
+    private func connector(_ http: FakeHTTPClient) -> MastodonConnector {
+        MastodonConnector(accountID: "@me@example.social", instance: instance, accessToken: "t", http: http, resolver: .testing(http))
+    }
+
+    private let boosted = ItemReference(sourceID: home.id, remoteID: "wrapper", actionRef: "1")
+
+    @Test func aReportNamesThePostItsAuthorAndTheReason() async throws {
+        let http = FakeHTTPClient { request in
+            request.httpMethod == "GET" ? json(statusJSON("9", reblog: statusJSON("1"))) : json(["id": "5"])
+        }
+        let connector = connector(http)
+        #expect(connector.moderators == "example.social")
+        try await connector.report(boosted, reason: .adult, note: "")
+        let sent = try #require(http.requests.last)
+        #expect(sent.httpMethod == "POST" && sent.url?.path() == "/api/v1/reports")
+        let data = try #require(sent.httpBody)
+        let body = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(body["account_id"] as? String == "109" && body["status_ids"] as? [String] == ["1"])
+        #expect(body["category"] as? String == "other" && body["comment"] as? String == "Adult content")
+    }
+
+    @Test func mutingAndBlockingActOnTheAuthorsAccount() async throws {
+        let http = FakeHTTPClient { request in request.httpMethod == "GET" ? json(statusJSON("1")) : json(["id": "109"]) }
+        try await connector(http).mute(authorOf: boosted)
+        #expect(http.requests.last?.url?.path() == "/api/v1/accounts/109/mute")
+        try await connector(http).block(authorOf: boosted)
+        #expect(http.requests.last?.url?.path() == "/api/v1/accounts/109/block")
+        #expect(http.requests.last?.httpMethod == "POST")
+    }
+
+    @Test func aSignInFromBeforeTheScopesIsAskedToSignInAgain() async throws {
+        let http = FakeHTTPClient { request in
+            request.httpMethod == "GET" ? json(statusJSON("1")) : .init(status: 403, text: #"{"error":"This action is outside the authorized scopes"}"#)
+        }
+        await #expect(throws: ConnectorError.unauthorized) { try await connector(http).mute(authorOf: boosted) }
+    }
+
+    @Test func aSessionKnowsWhetherItMayModerate() {
+        func session(_ scope: String) -> MastodonSession {
+            MastodonSession(instance: instance, accountID: "@me@example.social", app: Mastodon.Application(clientId: "c", clientSecret: "s"),
+                            accessToken: "t", scope: scope)
+        }
+        #expect(session(MastodonOAuth.scopes).canModerate)
+        #expect(session("read write").canModerate)
+        #expect(!session("read write:favourites write:statuses write:bookmarks").canModerate)
+    }
+
+    private func mapped(sensitive: Bool, spoiler: String = "", media: Bool = true) throws -> Item {
+        var status = statusJSON("1")
+        status["sensitive"] = sensitive
+        status["spoiler_text"] = spoiler
+        if media {
+            status["media_attachments"] = [["id": "7", "type": "image", "url": "https://example.social/a.jpg", "preview_url": "https://example.social/a.jpg",
+                                            "meta": ["original": ["width": 4, "height": 3]]]]
+        }
+        let decoded = try Mastodon.decoder().decode(Mastodon.Status.self, from: JSONSerialization.data(withJSONObject: status))
+        return try #require(MastodonMapper.item(from: decoded, source: home.id, instanceHost: "example.social", fetchedAt: fetchedAt))
+    }
+
+    @Test func sensitiveMediaIsCovered() throws {
+        #expect(try mapped(sensitive: true).contentWarning == Item.ContentWarning(reason: "Sensitive content", coversText: false))
+        #expect(try mapped(sensitive: true, spoiler: "Not for work").contentWarning == Item.ContentWarning(reason: "Not for work", coversText: true))
+        #expect(try mapped(sensitive: false).contentWarning == nil)
+        // A warning on words alone stays the first line, as it always was.
+        let words = try mapped(sensitive: true, spoiler: "Politics", media: false)
+        #expect(words.contentWarning == nil && words.body.hasPrefix("Politics"))
+    }
 }

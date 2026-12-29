@@ -80,7 +80,8 @@ public struct SampleFolder: Sendable {
             publishedAt: written, fetchedAt: now, sortDate: post.boostedMinutesAgo.map(date) ?? written,
             boostedBy: post.boostedBy, boostedByAvatar: post.boostedByAvatar.map { Self.scheme + $0 },
             media: (post.pictures ?? []).compactMap(\.media),
-            viewer: isArticle ? nil : Item.Viewer(liked: post.liked ?? false, bookmarked: post.bookmarked ?? false)
+            viewer: isArticle ? nil : Item.Viewer(liked: post.liked ?? false, bookmarked: post.bookmarked ?? false),
+            contentWarning: post.warning.map { Item.ContentWarning(reason: $0, coversText: true) }
         )
     }
 
@@ -117,6 +118,8 @@ public struct SampleFolder: Sendable {
         var boostedMinutesAgo: Double?
         var liked: Bool?
         var bookmarked: Bool?
+        /// What it is covered for, as a post marked adult is.
+        var warning: String?
         var article: [Block]?
         var replies: [Post]?
         /// A reply's own depth: 1 answers the post.

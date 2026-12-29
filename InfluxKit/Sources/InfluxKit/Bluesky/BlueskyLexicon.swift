@@ -40,6 +40,22 @@ struct FeedViewPost: Decodable, Sendable {
     var reason: Reason?
 }
 
+/// `com.atproto.label.defs#label`: the marks moderators, or the author
+/// themselves, put on a post or an account. Only the values matter here.
+struct ContentLabels: Decodable, Sendable, Hashable {
+    var values: Set<String>
+
+    init(values: Set<String>) { self.values = values }
+
+    /// Lenient: labels of a shape Influx doesn't expect are left out
+    /// rather than dropping the post.
+    init(from decoder: any Decoder) throws {
+        struct Label: Decodable { var val: String; var neg: Bool? }
+        let labels = (try? [Lenient<Label>](from: decoder))?.compactMap(\.value) ?? []
+        values = Set(labels.filter { $0.neg != true }.map(\.val))
+    }
+}
+
 /// `app.bsky.actor.defs#profileViewBasic`
 struct ProfileBasic: Decodable, Sendable, Hashable {
     struct Viewer: Decodable, Sendable, Hashable {
@@ -54,6 +70,7 @@ struct ProfileBasic: Decodable, Sendable, Hashable {
     var viewer: Viewer?
     /// The profile picture's address on the app view's CDN.
     var avatar: String?
+    var labels: ContentLabels?
 
     /// The display name, or the handle when there is none.
     var name: String {
@@ -71,6 +88,7 @@ struct PostView: Decodable, Sendable {
     var embed: Embed?
     var indexedAt: String
     var viewer: ViewerState?
+    var labels: ContentLabels?
 }
 
 /// `app.bsky.feed.defs#viewerState`: what the signed-in reader has done to
@@ -308,7 +326,7 @@ indirect enum Embed: Decodable, Sendable {
 /// starter pack).
 enum EmbeddedRecord: Decodable, Sendable {
     /// `embeds` are the quoted post's own pictures, links and quotes.
-    case post(uri: String, author: ProfileBasic, record: PostRecord, embeds: [Embed] = [])
+    case post(uri: String, author: ProfileBasic, record: PostRecord, embeds: [Embed] = [], labels: ContentLabels? = nil)
     /// `#viewNotFound`, `#viewBlocked` or `#viewDetached`: a quoted post
     /// that is gone or hidden, of which only its URI is known.
     case unavailablePost(uri: String)
@@ -319,7 +337,7 @@ enum EmbeddedRecord: Decodable, Sendable {
         "app.bsky.embed.record#viewNotFound", "app.bsky.embed.record#viewBlocked", "app.bsky.embed.record#viewDetached",
     ]
 
-    private enum CodingKeys: String, CodingKey { case uri, author, value, embeds }
+    private enum CodingKeys: String, CodingKey { case uri, author, value, embeds, labels }
 
     init(from decoder: any Decoder) throws {
         let type = try TypeTag(from: decoder).type
@@ -338,7 +356,8 @@ enum EmbeddedRecord: Decodable, Sendable {
             author: try container.decode(ProfileBasic.self, forKey: .author),
             record: try container.decode(PostRecord.self, forKey: .value),
             // Pictures only decorate the quote; ones Influx can't read are dropped.
-            embeds: (try? container.decodeIfPresent([Lenient<Embed>].self, forKey: .embeds))?.compactMap(\.value) ?? []
+            embeds: (try? container.decodeIfPresent([Lenient<Embed>].self, forKey: .embeds))?.compactMap(\.value) ?? [],
+            labels: try container.decodeIfPresent(ContentLabels.self, forKey: .labels)
         )
     }
 }

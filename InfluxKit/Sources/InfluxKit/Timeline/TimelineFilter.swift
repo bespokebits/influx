@@ -6,12 +6,14 @@ import Foundation
 public struct TimelineFilter: Sendable {
     private let keywords: [String]
     private let expressions: [NSRegularExpression]
+    private let authors: Set<String>
 
     /// A filter made of `filters`, skipping any that are switched off and
     /// any regular expression that doesn't compile, which hides nothing.
     public init(_ filters: [ContentFilter]) {
         var keywords: [String] = []
         var expressions: [NSRegularExpression] = []
+        var authors = Set<String>()
         for filter in filters where filter.isEnabled {
             switch filter.match {
             case .keyword:
@@ -19,14 +21,30 @@ public struct TimelineFilter: Sendable {
                 if !folded.isEmpty { keywords.append(folded) }
             case .regex:
                 if let expression = Self.expression(filter.pattern) { expressions.append(expression) }
+            case .author:
+                if let author = Self.author(filter.pattern) { authors.insert(author) }
             }
         }
         self.keywords = keywords
         self.expressions = expressions
+        self.authors = authors
     }
 
     /// Whether the filter hides nothing.
-    public var isEmpty: Bool { keywords.isEmpty && expressions.isEmpty }
+    public var isEmpty: Bool { keywords.isEmpty && expressions.isEmpty && authors.isEmpty }
+
+    /// Whether it hides everything by the author with this handle, which
+    /// only the opened thread asks: its posts were never timeline rows.
+    public func hides(author handle: String) -> Bool {
+        !authors.isEmpty && Self.author(handle).map(authors.contains) == true
+    }
+
+    /// A handle as filters compare it: whatever its case, and with or
+    /// without the @ in front.
+    static func author(_ handle: String) -> String? {
+        let name = handle.trimmingCharacters(in: .whitespacesAndNewlines).drop { $0 == "@" }
+        return name.isEmpty ? nil : name.lowercased()
+    }
 
     /// How long one regular expression may spend matching over one read of
     /// the timeline. A pattern such as `(a+)+$` can take exponential time
@@ -35,18 +53,27 @@ public struct TimelineFilter: Sendable {
     /// timeline however it is written.
     public static let expressionBudget: Duration = .milliseconds(50)
 
-    /// `rows` without the ones the filter hides, in the same order.
+    /// `rows` without the ones the filter hides, in the same order. A post
+    /// that quotes a hidden author stays, without the quote.
     public func apply(to rows: [TimelineRow]) -> [TimelineRow] {
         guard !isEmpty else { return rows }
         var budgets = Budgets(count: expressions.count)
-        return rows.filter { !hides($0, budgets: &budgets) }
+        let shown = rows.filter { !hides($0, budgets: &budgets) }
+        guard !authors.isEmpty else { return shown }
+        return shown.map { row in
+            guard let quote = row.quote, hides(author: quote.authorHandle) else { return row }
+            var row = row
+            row.quote = nil
+            return row
+        }
     }
 
     /// Whether `row` matches any keyword or expression. Keywords match
     /// whole words, ignoring case and accents, so "cat" hides "Cat!" but not
     /// "category"; a phrase matches as written, words in order. Expressions
     /// ignore case. Both look at the row's headline, text, link card title
-    /// and quoted post, the words the reader sees.
+    /// and quoted post, the words the reader sees. An author hides the
+    /// posts they wrote, whoever boosted them.
     public func hides(_ row: TimelineRow) -> Bool {
         var budgets = Budgets(count: expressions.count)
         return hides(row, budgets: &budgets)
@@ -62,14 +89,15 @@ public struct TimelineFilter: Sendable {
     }
 
     private func hides(_ row: TimelineRow, budgets: inout Budgets) -> Bool {
-        hides([row.title, row.body, row.linkCard?.title, row.quote?.body], budgets: &budgets)
+        hides(author: row.kind == .post ? row.authorHandle : "")
+            || hides([row.title, row.body, row.linkCard?.title, row.quote?.body], budgets: &budgets)
     }
 
     /// A single pass over a view's text, with its own expression budgets.
     /// The Desk reads several views together, without building display rows.
-    func matcher() -> ([String?]) -> Bool {
+    func matcher() -> (_ author: String, _ fields: [String?]) -> Bool {
         var budgets = Budgets(count: expressions.count)
-        return { hides($0, budgets: &budgets) }
+        return { hides(author: $0) || hides($1, budgets: &budgets) }
     }
 
     private func hides(_ fields: [String?], budgets: inout Budgets) -> Bool {

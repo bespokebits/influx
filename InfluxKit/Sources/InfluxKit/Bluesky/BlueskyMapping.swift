@@ -105,8 +105,36 @@ enum BlueskyMapping {
             linkCard: media.linkCard, media: media.lookups.media.compactMap(\.sized),
             actionRef: actionRef(uri: post.uri, cid: post.cid), quote: media.quote,
             viewer: viewer(post.viewer),
-            links: links(post.record)
+            links: links(post.record),
+            contentWarning: contentWarning(post.labels, author: post.author)
         )
+    }
+
+    /// The labels Influx covers a post for, most serious first, in the
+    /// words the reader is told. Bluesky's own moderators set them, and
+    /// authors set the adult ones on their own posts; a label on the
+    /// account counts for each of its posts.
+    static let coveredLabels: [(value: String, reason: String)] = [
+        ("!hide", "Hidden by Bluesky's moderators"),
+        ("!warn", "Marked by Bluesky's moderators"),
+        ("porn", "Adult content"),
+        ("sexual", "Sexually suggestive"),
+        ("nudity", "Nudity"),
+        ("sexual-figurative", "Adult cartoon"),
+        ("graphic-media", "Graphic content"),
+        ("gore", "Graphic content"),
+        ("self-harm", "Self-harm"),
+        ("sensitive", "Sensitive content"),
+        ("extremist", "Extremism"),
+        ("intolerant", "Intolerance"),
+        ("threat", "Threats"),
+    ]
+
+    static func contentWarning(_ labels: ContentLabels?, author: ProfileBasic) -> Item.ContentWarning? {
+        let values = (labels?.values ?? []).union(author.labels?.values ?? [])
+        guard !values.isEmpty else { return nil }
+        return coveredLabels.first { values.contains($0.value) }
+            .map { Item.ContentWarning(reason: $0.reason, coversText: true) }
     }
 
     /// What makes two items the same post: the post's `at://` URI, when
@@ -292,7 +320,8 @@ enum BlueskyMapping {
         /// The quote, with its picture sized now or left for a lookup.
         mutating func setQuote(_ record: EmbeddedRecord) {
             quote = Self.quote(record)
-            guard case .post(_, _, _, let embeds) = record, let still = Self.still(embeds) else { return }
+            guard case .post(_, let author, _, let embeds, let labels) = record,
+                  BlueskyMapping.contentWarning(labels, author: author) == nil, let still = Self.still(embeds) else { return }
             if let sized = still.sized {
                 quote?.image = sized
             } else if quote != nil {
@@ -308,11 +337,13 @@ enum BlueskyMapping {
                 guard uri.hasPrefix("at://") else { return nil }
                 return .unavailable(url: BlueskyMapping.webURL(postURI: uri))
             }
-            guard case .post(let uri, let author, let quoted, let embeds) = record, author.viewer?.muted != true else { return nil }
+            guard case .post(let uri, let author, let quoted, let embeds, let labels) = record, author.viewer?.muted != true else { return nil }
             if author.viewer?.mutedOnlyQuoteposts == true, embeds.contains(where: isQuote) { return nil }
             return Item.Quote(
                 mergeKey: uri, url: BlueskyMapping.webURL(postURI: uri),
-                authorName: author.name, authorHandle: "@" + author.handle, body: quoted.text
+                authorName: author.name, authorHandle: "@" + author.handle,
+                // A quote is one level deep, so its cover is all it keeps.
+                body: BlueskyMapping.contentWarning(labels, author: author)?.notice ?? quoted.text
             )
         }
 

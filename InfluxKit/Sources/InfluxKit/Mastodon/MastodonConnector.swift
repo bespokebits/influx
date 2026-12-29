@@ -244,3 +244,30 @@ extension MastodonConnector: ReplyConnector {
         try await client.sendReply(id: item.actionRef ?? item.remoteID, text: text, visibility: visibility, key: draft.key)
     }
 }
+
+extension MastodonConnector: ModerationConnector {
+    public var moderators: String { client.instance.host() ?? "your server" }
+
+    public func report(_ item: ItemReference, reason: ReportReason, note: String) async throws {
+        let post = try await original(item)
+        // Older servers know only "spam", "violation" and "other", and a
+        // violation has to name the server's own rules. So the reason goes
+        // in words too.
+        try await client.report(account: post.account.id, status: post.id, category: reason == .spam ? "spam" : "other",
+                                comment: reason.comment(with: note))
+    }
+
+    public func mute(authorOf item: ItemReference) async throws {
+        try await client.mute(account: try await original(item).account.id)
+    }
+
+    public func block(authorOf item: ItemReference) async throws {
+        try await client.block(account: try await original(item).account.id)
+    }
+
+    /// The post itself, never a boost of it.
+    private func original(_ item: ItemReference) async throws -> Mastodon.Status {
+        let status = try await client.status(item.actionRef ?? item.remoteID)
+        return status.reblog ?? status
+    }
+}

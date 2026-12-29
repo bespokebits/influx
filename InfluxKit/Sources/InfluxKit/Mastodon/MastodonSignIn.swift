@@ -14,6 +14,12 @@ public struct MastodonSession: Codable, Sendable, Hashable {
     public var app: Mastodon.Application
     public var accessToken: String
     public var scope: String
+
+    /// Whether the token may report, mute and block (ADR 0064).
+    public var canModerate: Bool {
+        let granted = scope.split(separator: " ")
+        return granted.contains("write") || MastodonOAuth.moderationScopes.allSatisfy { granted.contains(Substring($0)) }
+    }
 }
 
 /// A sign-in that has been started in the browser and not yet finished.

@@ -32,6 +32,9 @@ extension Mastodon {
         public var content: String
         public var visibility: String?
         public var spoilerText: String
+        /// Whether the author, or the instance's moderators, marked its
+        /// media as sensitive.
+        public var sensitive: Bool?
         public var inReplyToId: String?
         public var inReplyToAccountId: String?
         public var mentions: [Mention]
@@ -56,7 +59,7 @@ extension Mastodon {
         private var _reblog: Box?
 
         enum CodingKeys: String, CodingKey {
-            case id, uri, url, createdAt, account, content, visibility, spoilerText, inReplyToId, inReplyToAccountId
+            case id, uri, url, createdAt, account, content, visibility, spoilerText, sensitive, inReplyToId, inReplyToAccountId
             case mentions, mediaAttachments, card, quote, filtered, favourited, reblogged, bookmarked
             case _reblog = "reblog"
         }

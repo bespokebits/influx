@@ -569,6 +569,19 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
         perform(action, on: row)
     }
 
+    /// Asks about reporting the row's post or blocking its author.
+    private func moderate(_ row: TimelineRow, _ request: @escaping (Item) -> ModerationRequest) {
+        Task {
+            guard let post = await interactions.moderatedPost(for: row) else {
+                showNotice("This post is no longer on this device.")
+                return
+            }
+            presentSheet(ModerationSheet(request: request(post), interactions: interactions) { [weak self] in self?.closeSheet() } done: { [weak self] in
+                self?.showNotice($0)
+            })
+        }
+    }
+
     private func perform(_ action: ItemAction, on row: TimelineRow) {
         switch action {
         case .openOriginal:
@@ -595,6 +608,15 @@ final class TimelineViewController: NSViewController, TimelineSurface, ItemMenuT
         case .share:
             guard let url = ItemMenu.originalURL(row), let frame = timeline.visibleFrame(of: row) else { return }
             NSSharingServicePicker(items: [url]).show(relativeTo: frame, of: collectionView, preferredEdge: .minY)
+        case .report:
+            moderate(row) { .report($0) }
+        case .block:
+            moderate(row) { .block($0) }
+        case .mute:
+            Task {
+                guard let post = await interactions.moderatedPost(for: row) else { return }
+                showNotice(await interactions.mute(authorOf: post))
+            }
         case .details:
             presentSheet(RowDetailsScreen(store: app.store, row: row) { [weak self] in self?.closeSheet() })
         }

@@ -1339,6 +1339,18 @@ public final class InfluxStore: Sendable {
                 -- sits at publication time and shows no arrow (#479).
                 \(agreedArrival) AS agreedArrival,
                 i.replyToHandle, i.linkCard, i.media, i.quote, i.viewer, i.links, i.badge,
+                -- A warning on any copy in scope covers the row, whichever
+                -- copy it is shown from: a bridged copy can lose the mark.
+                -- One that covers the words goes first (Item.cover(with:)).
+                CASE
+                    WHEN instr(i.contentWarning, '"coversText":true') > 0 THEN i.contentWarning
+                    ELSE COALESCE((
+                        SELECT contentWarning FROM item
+                        WHERE mergeKey = i.mergeKey AND contentWarning IS NOT NULL AND \(inScope)
+                        ORDER BY instr(contentWarning, '"coversText":true') > 0 DESC, sourceID, remoteID
+                        LIMIT 1
+                    ), i.contentWarning)
+                END AS contentWarning,
                 -- Served only when the server's copy placed the row, not
                 -- when it joined a row a fetch here placed (ADR 0045).
                 CASE WHEN i.id = p.itemID THEN i.servedAt END AS servedAt,

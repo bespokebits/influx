@@ -55,6 +55,7 @@ struct EntrySheet<Content: View>: View {
             .background(Color.paint(Broadsheet.paper))
             .paperBar()
             .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel", action: cancel)

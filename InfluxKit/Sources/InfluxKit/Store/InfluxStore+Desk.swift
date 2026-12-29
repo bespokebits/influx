@@ -91,7 +91,7 @@ extension InfluxStore {
         let filters = try ContentFilter.filter(Column("isEnabled") == true).fetchAll(db)
         var counts: [String: Int] = [:]
         var targets: [String: [(view: String, marker: LastReadMarker)]] = [:]
-        var matchers: [String: ([String?]) -> Bool] = [:]
+        var matchers: [String: (_ author: String, _ fields: [String?]) -> Bool] = [:]
         var start: Date?
 
         func include(_ viewID: String, sources: [String], after marker: LastReadMarker?) {
@@ -115,7 +115,8 @@ extension InfluxStore {
                 , substr(item.title, 1, \(TimelineRow.titleLimit + 1)) AS title,
                   substr(item.body, 1, \(TimelineRow.bodyLimit + 1)) AS body,
                   json_extract(item.linkCard, '$.title') AS cardTitle,
-                  json_extract(item.quote, '$.body') AS quoteBody
+                  json_extract(item.quote, '$.body') AS quoteBody,
+                  CASE WHEN item.kind = 'post' THEN item.authorHandle ELSE '' END AS author
                 """
             let source: SQL = matchers.isEmpty ? "" : "JOIN source ON source.id = item.sourceID"
             let order: SQL = matchers.isEmpty ? "" : ", \(copyOrder)"
@@ -142,7 +143,7 @@ extension InfluxStore {
                             fields = [title.map { TimelineRow.line($0, limit: TimelineRow.titleLimit) },
                                       TimelineRow.bounded(row["body"], []).0, row["cardTitle"], row["quoteBody"]]
                         }
-                        if let fields, hides(fields) { continue }
+                        if let fields, hides(row["author"], fields) { continue }
                     }
                     counts[view, default: 0] += 1
                 }

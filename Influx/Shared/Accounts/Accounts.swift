@@ -31,6 +31,10 @@ final class Accounts {
         /// sending a bookmark to its Inbox, which it may have no feed
         /// sources to show.
         var isRefused = false
+        /// False for a Mastodon sign-in from before Influx asked to report,
+        /// mute and block (ADR 0064). Everything else about it works, so
+        /// only the account's own screen offers to sign in again.
+        var canModerate = true
 
         /// Whether the reader has to sign in again for this account to
         /// update: no sign-in on this device, a refused sign-in, or a
@@ -1150,7 +1154,8 @@ final class Accounts {
                 id: id, service: entry.service, name: known[id] ?? id,
                 sources: entry.sources.sorted { order($0) < order($1) },
                 isSignedIn: stored.signedIn.contains(id) || (stored.unreadable.contains(id) && before[id] ?? true),
-                isRefused: refused.contains(id)
+                isRefused: refused.contains(id),
+                canModerate: !stored.withoutModeration.contains(id)
             )
         }
         .sorted { ($0.name.lowercased(), $0.id) < ($1.name.lowercased(), $1.id) }
@@ -1188,11 +1193,12 @@ final class Accounts {
     /// Mastodon address (`@user@instance`) or a Bluesky DID.
     nonisolated private static func readCredentials(
         _ credentials: any CredentialStore, services: [String: Account.Service]
-    ) -> (signedIn: Set<String>, unreadable: Set<String>, names: [String: String], sammy: [String]) {
+    ) -> (signedIn: Set<String>, unreadable: Set<String>, names: [String: String], sammy: [String], withoutModeration: Set<String>) {
         var signedIn: Set<String> = []
         var unreadable: Set<String> = []
         var names: [String: String] = [:]
         var sammy: [String] = []
+        var withoutModeration: Set<String> = []
         let listed = (try? credentials.accounts()) ?? []
         for id in Set(listed).union(services.keys) {
             let service = services[id]
@@ -1224,11 +1230,13 @@ final class Accounts {
                     names[id] = session.displayName
                 }
             case .mastodon:
-                break
+                if (try? JSONDecoder().decode(MastodonSession.self, from: data))?.canModerate == false {
+                    withoutModeration.insert(id)
+                }
             }
             signedIn.insert(id)
         }
-        return (signedIn, unreadable, names, sammy.sorted())
+        return (signedIn, unreadable, names, sammy.sorted(), withoutModeration)
     }
 }
 

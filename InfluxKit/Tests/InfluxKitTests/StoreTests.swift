@@ -489,8 +489,13 @@ private func store() async throws -> InfluxStore {
             // Insert the v34 columns only. Today's Source has newer fields.
             try db.execute(sql: "INSERT INTO source (id, kind, title, colorIndex) VALUES (?, ?, ?, ?)",
                            arguments: [mastodon.id, mastodon.kind.rawValue, mastodon.title, mastodon.colorIndex])
-            var item = post("one", at: 1)
-            try item.insert(db)
+            let item = post("one", at: 1)
+            // Insert the v34 columns only. Today's Item has newer fields (v42: contentWarning).
+            let columns = try item.databaseDictionary.filter { $0.key != "contentWarning" }.sorted { $0.key < $1.key }
+            let names = columns.map { "\"\($0.key)\"" }.joined(separator: ", ")
+            let placeholders = Array(repeating: "?", count: columns.count).joined(separator: ", ")
+            try db.execute(sql: "INSERT INTO item (\(names)) VALUES (\(placeholders))",
+                           arguments: StatementArguments(columns.map(\.value)))
             try db.execute(sql: "INSERT INTO timelinePosition (mergeKey, sortDate, itemID) VALUES (?, ?, ?)",
                            arguments: [item.mergeKey, item.sortDate, db.lastInsertedRowID])
         }

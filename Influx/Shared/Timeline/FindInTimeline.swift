@@ -242,7 +242,7 @@ struct FindResultRow: View {
                         .foregroundStyle(Color(Broadsheet.ink2))
                         .lineLimit(1)
                 }
-                if let title = row.title, !title.isEmpty {
+                if let title = row.contentWarning?.coversText == true ? nil : row.title, !title.isEmpty {
                     Text(Self.marked(title, words))
                         .font(.system(.headline, design: .serif))
                         .lineLimit(2)
@@ -265,7 +265,9 @@ struct FindResultRow: View {
     /// The row's text on one line, starting a little before the first
     /// match when that is far in, else its link card title or quoted post.
     static func excerpt(of row: TimelineRow, words: [String]) -> String {
-        excerpt(of: [row.body, row.linkCard?.title, row.quote?.body, row.translation?.answer?.title,
+        // A covered post is found by its words, and still doesn't show them.
+        if row.contentWarning?.coversText == true { return row.shownBody.replacing("\n\n", with: ". ") }
+        return excerpt(of: [row.body, row.linkCard?.title, row.quote?.body, row.translation?.answer?.title,
                      row.translation?.answer?.body, row.quoteTranslation?.answer?.body].compactMap { $0 }, words: words)
     }
 

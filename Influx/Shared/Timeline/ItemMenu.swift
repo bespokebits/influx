@@ -5,7 +5,7 @@ import SwiftUI
 import InfluxKit
 
 enum ItemAction: CaseIterable {
-    case openOriginal, openThread, openAuthor, bookmark, copyLink, copyText, share, details
+    case openOriginal, openThread, openAuthor, bookmark, copyLink, copyText, share, report, mute, block, details
 
     var title: String {
         switch self {
@@ -16,6 +16,9 @@ enum ItemAction: CaseIterable {
         case .copyLink: "Copy Link"
         case .copyText: "Copy Text"
         case .share: "Share…"
+        case .report: "Report…"
+        case .mute: "Mute Author"
+        case .block: "Block Author…"
         case .details: "Row Details"
         }
     }
@@ -29,14 +32,22 @@ enum ItemAction: CaseIterable {
         case .copyLink: "link"
         case .copyText: "doc.on.doc"
         case .share: "square.and.arrow.up"
+        case .report: "exclamationmark.bubble"
+        case .mute: "speaker.slash"
+        case .block: "hand.raised"
         case .details: "info.circle"
         }
     }
 
     /// What a row's menu calls the action: Bookmark turns into Remove
-    /// Bookmark on a bookmarked row.
+    /// Bookmark on a bookmarked row, and Mute and Block name who.
     func title(for row: TimelineRow) -> String {
-        self == .bookmark && row.viewer?.bookmarked == true ? "Remove Bookmark" : title
+        switch self {
+        case .bookmark where row.viewer?.bookmarked == true: "Remove Bookmark"
+        case .mute: "Mute \(row.authorHandle)"
+        case .block: "Block \(row.authorHandle)…"
+        default: title
+        }
     }
 
     func symbol(for row: TimelineRow) -> String {
@@ -45,7 +56,9 @@ enum ItemAction: CaseIterable {
 
     /// What `row` offers, in menu order. Articles have no thread or author
     /// page, nor do posts from a service without threads; a row without a web address can't be opened, copied or shared
-    /// as a link; only a row with a bookmark icon can be bookmarked.
+    /// as a link; only a row with a bookmark icon can be bookmarked. Every
+    /// row can be reported, everyone who posts can be muted, and blocked
+    /// where their service is one the reader signs in to.
     static func available(for row: TimelineRow) -> [ItemAction] {
         allCases.filter { $0.applies(to: row) }
     }
@@ -56,25 +69,30 @@ enum ItemAction: CaseIterable {
         case .openThread: row.hasThread
         case .openAuthor: RowText.profileURL(row) != nil
         case .bookmark: RowAction.available(for: row).contains(.bookmark)
-        case .copyText: !ItemMenu.text(of: row).isEmpty
+        case .copyText: row.contentWarning?.coversText != true && !ItemMenu.text(of: row).isEmpty
+        case .report: true
+        case .mute: row.kind == .post && !row.authorHandle.isEmpty
+        case .block: row.kind == .post && !row.isRich && !row.authorHandle.isEmpty
         case .details: true
         }
     }
 
     /// Menus show the opens, then the bookmark, then copying and sharing,
-    /// then the row's details, with separators between.
+    /// then what to do about the post or its author, then the row's
+    /// details, with separators between.
     var group: Int {
         switch self {
         case .openOriginal, .openThread, .openAuthor: 0
         case .bookmark: 1
         case .copyLink, .copyText, .share: 2
-        case .details: 3
+        case .report, .mute, .block: 3
+        case .details: 4
         }
     }
 
     /// `actions` in their menu groups, leaving out empty ones.
     static func grouped(_ actions: [ItemAction]) -> [[ItemAction]] {
-        (0...3).map { group in actions.filter { $0.group == group } }.filter { !$0.isEmpty }
+        (0...4).map { group in actions.filter { $0.group == group } }.filter { !$0.isEmpty }
     }
 }
 
@@ -110,7 +128,7 @@ enum ItemMenu {
 
     /// The row's words: an article's title and summary, or a post's text.
     static func text(of row: TimelineRow) -> String {
-        [row.shownTitle, row.shownBody]
+        [row.shownTitle, row.postText]
             .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .filter { !$0.isEmpty }
             .joined(separator: "\n\n")
@@ -124,7 +142,10 @@ enum ItemMenu {
         case .openThread: "This item has no thread to open."
         case .openAuthor: "This item has no author page."
         case .bookmark: "This item can't be bookmarked."
-        case .copyText: "This item has no text."
+        case .copyText: "This item has no text to copy."
+        case .report: "This item can't be reported."
+        case .mute: "This item has no author to mute."
+        case .block: "This item's author can't be blocked."
         case .details: "This item has no details."
         }
     }
@@ -212,6 +233,10 @@ struct ItemCommands: Commands {
             item(.copyLink)
             item(.copyText)
             item(.share)
+            Divider()
+            item(.report)
+            item(.mute)
+            item(.block)
             Divider()
             item(.details).keyboardShortcut("i")
         }
