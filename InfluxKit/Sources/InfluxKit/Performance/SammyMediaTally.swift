@@ -1,6 +1,32 @@
 import Foundation
 import Synchronization
 
+/// Slot contention for Copy Diagnostics only. This bounded, in-memory
+/// history is separate from the tally saved and sent in field reports.
+public final class PictureSlotTimings: Sendable {
+    public static let shared = PictureSlotTimings()
+    public enum Step: String, Sendable {
+        case download, sources, grant, bytes
+    }
+
+    private let marks = Mutex<[(Step, Duration)]>([])
+    public init() {}
+
+    public func record(_ step: Step, wait: Duration) {
+        marks.withLock {
+            if $0.count == 64 { $0.removeFirst() }
+            $0.append((step, wait))
+        }
+    }
+
+    public var lines: [String] {
+        let snapshot = marks.withLock { $0 }
+        return snapshot.map { step, duration in
+            "\(step.rawValue) \(Int((duration.seconds * 1000).rounded())) ms"
+        }
+    }
+}
+
 /// What Sammy media grants did since the last field report (ADR 0034, ADR
 /// 0039): how many grants were asked for, how many requests the server
 /// answered with a 429, how many were held back after one, and how many

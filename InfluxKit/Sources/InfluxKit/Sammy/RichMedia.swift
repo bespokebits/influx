@@ -249,8 +249,21 @@ public actor SammyMediaGrants {
     private var allowance = Allowance()
     private var inUse = 0
     private var avatarsInUse = 0
-    private var waitingAttachments: [CheckedContinuation<Void, Never>] = []
-    private var waitingAvatars: [CheckedContinuation<Void, Never>] = []
+    /// The loader updates this priority in place as the selected page changes.
+    @TaskLocal public static var visiblePicture: (@Sendable () -> Bool)?
+    private var callers: [UUID: (Key, @Sendable () -> Bool)] = [:]
+    private let timings: PictureSlotTimings
+
+    private struct SlotWaiter {
+        let id: UUID
+        // A source lookup or grant may serve several callers. A byte
+        // transfer has its own priority, even for the same media ID.
+        let keys: [Key]
+        let visible: (@Sendable () -> Bool)?
+        let continuation: CheckedContinuation<Bool, Never>
+    }
+    private var waitingAttachments: [SlotWaiter] = []
+    private var waitingAvatars: [SlotWaiter] = []
 
     /// Reads a source's own media servers (ADR 0040).
     private let direct: MediaResolver
@@ -309,13 +322,14 @@ public actor SammyMediaGrants {
     /// `http`, held to public addresses at every hop.
     init(account: SammyAccount, http: any HTTPClient, addresses: AddressLookup = .system,
          now: @escaping @Sendable () -> Date = { Date() }, tally: SammyMediaTally = .shared, direct: MediaResolver? = nil,
-         directSources: Bool = true, sourcesTimeout: Duration = SammyMediaGrants.sourcesTimeout) {
+         timings: PictureSlotTimings = .shared, directSources: Bool = true, sourcesTimeout: Duration = SammyMediaGrants.sourcesTimeout) {
         accountID = account.accountID
         self.account = account
         self.http = http
         self.addresses = addresses
         self.now = now
         self.tally = tally
+        self.timings = timings
         self.direct = direct ?? MediaResolver(client: http)
         self.directSources = directSources
         self.sourcesTimeout = sourcesTimeout
@@ -333,6 +347,9 @@ public actor SammyMediaGrants {
     public func data(for reference: SammyMediaReference, upTo limit: Int, timeout: Duration,
                      kind: Kind = .attachment, pixels: Int? = nil) async throws -> Data {
         guard reference.accountID == accountID else { throw ConnectorError.notFound }
+        let caller = UUID()
+        if let visible = Self.visiblePicture { callers[caller] = (Key(reference), visible) }
+        defer { callers[caller] = nil }
         let started = ContinuousClock.now
         let answer = await withDeadline(timeout) { () async -> Result<(Data, SammyMediaTally.Path), ConnectorError>? in
             var unanswered = false
@@ -567,7 +584,7 @@ public actor SammyMediaGrants {
         let keys = ids.compactMap { id in
             SammyMediaReference(accountID: accountID, feedID: batchKey.feedID, mediaID: id, thread: batchKey.thread).map(Key.init)
         }
-        let task = Task { await self.ask(batchKey, ids: ids) }
+        let task = Task { await self.ask(batchKey, ids: ids, keys: keys) }
         for key in keys { inFlight[key] = task }
         Task {
             let answered = await task.value
@@ -586,13 +603,13 @@ public actor SammyMediaGrants {
     /// the account's credential, in one of the slots: the server's check
     /// takes one of the same. Its answers are kept. Nil on any failure, and
     /// a server that doesn't offer it isn't asked again for a while.
-    private func ask(_ batchKey: BatchKey, ids: [String]) async -> [String: SammyDirectAnswer]? {
+    private func ask(_ batchKey: BatchKey, ids: [String], keys: [Key]) async -> [String: SammyDirectAnswer]? {
         guard let request = try? SammyMediaSources.request(server: account.server, feedID: batchKey.feedID, thread: batchKey.thread, ids: ids)
         else { return nil }
         let account = account, timeout = sourcesTimeout
         let data: Data, response: HTTPURLResponse
         do {
-            (data, response) = try await inSlot(.attachment) {
+            (data, response) = try await inSlot(.attachment, step: .sources, keys: keys) {
                 // A server that takes the batch and stalls gets `timeout`,
                 // then the request is cancelled and its slot given back.
                 let sending = Task.detached { try await account.send(request) }
@@ -751,7 +768,7 @@ public actor SammyMediaGrants {
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         request.setValue(RSSConnector.userAgent, forHTTPHeaderField: "User-Agent")
         let account = account, tally = tally, sent = request
-        let (data, response) = try await inSlot(kind, spendingAllowance: kind == .avatar) {
+        let (data, response) = try await inSlot(kind, step: .grant, keys: [key], spendingAllowance: kind == .avatar) {
             self.markSent(pendingKey, id: id)
             tally.record(.grants, kind)
             // Not cancelled once it is sent: the server has counted it, so
@@ -811,7 +828,7 @@ public actor SammyMediaGrants {
         guard let host = url.host(), let resolved = await addresses.resolve(host),
               let address = resolved.first(where: { $0.count == 4 }) ?? resolved.first else { throw ConnectorError.offline }
         let http = http
-        return try await inSlot(kind) { try await http.send(request, upTo: limit, at: address) }
+        return try await inSlot(kind, step: .bytes) { try await http.send(request, upTo: limit, at: address) }
     }
 
     /// What a 200 or 206 brought, once it is whole: no shorter than its
@@ -881,19 +898,29 @@ public actor SammyMediaGrants {
     /// `kind` back, and, when `spendingAllowance`, once the pictures'
     /// allowance gives a grant. An attachment waiting for a slot goes
     /// before any picture.
-    private func inSlot<T: Sendable>(_ kind: Kind, spendingAllowance: Bool = false,
+    private func inSlot<T: Sendable>(_ kind: Kind, step: PictureSlotTimings.Step, keys: [Key] = [],
+                                     spendingAllowance: Bool = false,
                                      _ send: () async throws -> T) async throws -> T {
         try checkHeld(kind)
         if canStart(kind) {
             take(kind)
         } else {
-            // A slot passes straight from `release` to the waiter, counted.
-            await withCheckedContinuation { continuation in
-                switch kind {
-                case .attachment: waitingAttachments.append(continuation)
-                case .avatar: waitingAvatars.append(continuation)
+            let id = UUID()
+            let queued = ContinuousClock.now
+            let acquired = await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    let waiter = SlotWaiter(id: id, keys: keys, visible: keys.isEmpty ? Self.visiblePicture : nil,
+                                            continuation: continuation)
+                    switch kind {
+                    case .attachment: waitingAttachments.append(waiter)
+                    case .avatar: waitingAvatars.append(waiter)
+                    }
                 }
+            } onCancel: {
+                Task { await self.withdraw(id) }
             }
+            timings.record(step, wait: .now - queued)
+            guard acquired else { throw ConnectorError.offline }
         }
         defer { release(kind) }
         if Task.isCancelled { throw ConnectorError.offline }
@@ -919,17 +946,31 @@ public actor SammyMediaGrants {
         if kind == .avatar { avatarsInUse += 1 }
     }
 
-    /// Frees `kind`'s slot and hands it on: to the first attachment
-    /// waiting, else to the first picture, when pictures may take one.
+    private func withdraw(_ id: UUID) {
+        if let i = waitingAttachments.firstIndex(where: { $0.id == id }) {
+            waitingAttachments.remove(at: i).continuation.resume(returning: false)
+        } else if let i = waitingAvatars.firstIndex(where: { $0.id == id }) {
+            waitingAvatars.remove(at: i).continuation.resume(returning: false)
+        }
+    }
+
+    private func selected(_ waiter: SlotWaiter) -> Bool {
+        if let visible = waiter.visible { return visible() }
+        return callers.values.contains { key, visible in waiter.keys.contains(key) && visible() }
+    }
+
+    /// The selected page gets the next available slot, then other attachments
+    /// in order, then avatars. Never interrupt a transfer or open a fifth one.
     private func release(_ kind: Kind) {
         inUse -= 1
         if kind == .avatar { avatarsInUse -= 1 }
         if !waitingAttachments.isEmpty {
             take(.attachment)
-            waitingAttachments.removeFirst().resume()
+            let next = waitingAttachments.firstIndex(where: selected) ?? 0
+            waitingAttachments.remove(at: next).continuation.resume(returning: true)
         } else if !waitingAvatars.isEmpty, canStart(.avatar) {
             take(.avatar)
-            waitingAvatars.removeFirst().resume()
+            waitingAvatars.removeFirst().continuation.resume(returning: true)
         }
     }
 }

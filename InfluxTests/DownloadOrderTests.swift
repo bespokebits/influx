@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import InfluxKit
 @testable import Influx
 
 /// Images load nearest the screen first (#263): a free download slot goes
@@ -14,7 +15,8 @@ import Testing
     }
 
     @Test func aFreeSlotGoesToTheLowestPriorityThenTheOldest() async {
-        let slots = DownloadSlots(limit: 1)
+        let timings = PictureSlotTimings()
+        let slots = DownloadSlots(limit: 1, timings: timings)
         #expect(await slots.acquire("held", priority: { 0 }))
         let order = Order()
         await wait(slots, "far", priority: 40) { order.add($0) }
@@ -27,6 +29,8 @@ import Testing
             while order.count == granted { await Task.yield() }
         }
         #expect(order.keys == ["near", "also-near", "far"])
+        #expect(timings.lines.count == 3)
+        #expect(timings.lines.allSatisfy { $0.hasPrefix("download ") && $0.hasSuffix(" ms") })
     }
 
     /// Two moves of one download that reach the queue out of order still

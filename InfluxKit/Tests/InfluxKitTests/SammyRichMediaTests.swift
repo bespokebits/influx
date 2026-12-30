@@ -3,6 +3,7 @@ import Foundation
 import FoundationNetworking
 #endif
 import Testing
+import Synchronization
 @testable import InfluxKit
 
 /// A Sammy server with a rich feed of media posts: the contract's media
@@ -475,16 +476,119 @@ func waitForMedia(_ condition: () async -> Bool, sourceLocation: SourceLocation 
         #expect(http.most > 1)
     }
 
+    /// The grant and the bytes take separate turns in the account queue.
+    /// Six active timeline loads can fill all four account slots even
+    /// between a successful grant response and the start of its download.
+    @Test func grantedPicturesWaitBehindFourInFlightDownloads() async throws {
+        let clock = TestClock(RichFixtures.now)
+        let http = GatedHTTPClient(try MediaServer(clock: clock).handler())
+        let waits = PictureSlotTimings()
+        let media = try Self.grants(http, clock: clock, timings: waits)
+        let others = (0..<SammyMediaGrants.streams).map { "other\($0)" }
+        // Prime just the grants. The account caches no image bytes.
+        http.open(2 * others.count)
+        for id in others {
+            _ = try await media.data(for: Self.reference(id), upTo: 1024, timeout: .seconds(30))
+        }
+        let start = http.sent.count
+        let selected = ["first", "second"].map { id in
+            Task { try await media.data(for: Self.reference(id), upTo: 1024, timeout: .seconds(30)) }
+        }
+        defer { http.open(100) }
+        await waitForMedia { http.sent.count == start + 2 }
+        let downloads = others.map { id in
+            Task { try await media.data(for: Self.reference(id), upTo: 1024, timeout: .seconds(30)) }
+        }
+        await waitForMedia { await media.waitingForSlots.attachments == 2 }
+        #expect(Set(http.sent.dropFirst(start).compactMap(Self.grantID)) == ["first", "second"])
+
+        // Both grant replies arrive. Their slots pass to the two already
+        // queued reads. DNS is immediate and no selected GET has gone out.
+        http.open(2)
+        await waitForMedia {
+            await media.asksOut == 0 && http.sent.count == start + 2 + others.count
+        }
+        await waitForMedia { await media.waitingForSlots.attachments == 2 }
+        // The wait lasts as long as those transfers occupy their slots,
+        // within the caller's deadline. The gate makes the test independent
+        // of wall time. To reproduce a slow connection, pause here before
+        // opening the gate, leaving the 30-second deadline in force.
+        #expect(waits.lines.count == 2)
+        let active = http.sent.dropFirst(start + 2)
+        #expect(active.count == others.count)
+        #expect(active.allSatisfy { $0.isBytes && $0.url?.lastPathComponent.hasPrefix("other") == true })
+
+        // As soon as two slots return the selected GETs start together,
+        // with the existing grants and no further permission exchange.
+        http.open(2)
+        await waitForMedia { http.sent.count == start + 4 + others.count }
+        #expect(Set(http.sent.suffix(2).compactMap { $0.url?.lastPathComponent }) == ["first-1", "second-1"])
+        #expect(waits.lines.count == 4)
+        #expect(waits.lines.allSatisfy { $0.hasPrefix("bytes ") })
+        http.open(4)
+        for task in selected + downloads { #expect(try await task.value == MediaServer.body) }
+    }
+
+    @Test func selectedPictureGetsNextGrantAndByteSlotsWithoutExceedingFour() async throws {
+        let clock = TestClock(RichFixtures.now)
+        let http = GatedHTTPClient(try MediaServer(clock: clock).handler())
+        let timings = PictureSlotTimings()
+        let media = try Self.grants(http, clock: clock, timings: timings)
+        let first = (0..<4).map { id in
+            Task { try await media.data(for: Self.reference("busy\(id)"), upTo: 1024, timeout: .seconds(10)) }
+        }
+        defer { http.open(100) }
+        await waitForMedia { http.sent.count == 4 }
+        let row = Task { try await media.data(for: Self.reference("row"), upTo: 1024, timeout: .seconds(10)) }
+        await waitForMedia { await media.waitingForSlots.attachments == 1 }
+        final class Selection: Sendable { let visible = Mutex(false) }
+        let selection = Selection()
+        let page = Task {
+            try await SammyMediaGrants.$visiblePicture.withValue({ selection.visible.withLock { $0 } }) {
+                try await media.data(for: Self.reference("page"), upTo: 1024, timeout: .seconds(10))
+            }
+        }
+        await waitForMedia { await media.waitingForSlots.attachments == 2 }
+        #expect(http.sent.count == 4)
+        selection.visible.withLock { $0 = true }
+        http.open()
+        await waitForMedia { http.sent.count == 5 }
+        #expect(http.sent.last.flatMap(Self.grantID) == "page")
+        // Finish the remaining three original grants. The page's grant
+        // now heads the gate. Two more rows wait for a turn.
+        http.open(3)
+        await waitForMedia { http.sent.count == 8 }
+        await waitForMedia { await media.waitingForSlots.attachments == 2 }
+        http.open()
+        await waitForMedia { await media.asksOut == 1 && http.sent.count == 9 }
+        await waitForMedia { await media.waitingForSlots.attachments == 2 }
+        http.open()
+        await waitForMedia { http.sent.count == 10 }
+        #expect(http.sent.last?.url?.lastPathComponent == "page-1")
+        http.open(100)
+        for task in first + [row, page] { #expect(try await task.value == MediaServer.body) }
+        #expect(timings.lines.contains { $0.hasPrefix("grant ") })
+        #expect(timings.lines.contains { $0.hasPrefix("bytes ") })
+        #expect(timings.lines.allSatisfy { $0.wholeMatch(of: /(?:grant|bytes) [0-9]+ ms/) != nil })
+    }
+
+    @Test func slotHistoryKeepsOnlyTheLatest64Durations() {
+        let timings = PictureSlotTimings()
+        for index in 0...64 { timings.record(.sources, wait: .milliseconds(index)) }
+        #expect(timings.lines == (1...64).map { "sources \($0) ms" })
+    }
+
     // MARK: Authors' pictures (ADR 0039)
 
     /// The grants alone, counting into `tally`.
-    private static func grants(_ http: any HTTPClient, clock: TestClock, tally: SammyMediaTally = SammyMediaTally()) throws -> SammyMediaGrants {
+    private static func grants(_ http: any HTTPClient, clock: TestClock, tally: SammyMediaTally = SammyMediaTally(),
+                               timings: PictureSlotTimings = PictureSlotTimings()) throws -> SammyMediaGrants {
         let session = RichFixtures.session()
         let credentials = InMemoryCredentialStore()
         try credentials.save(session, for: session.accountID)
         return SammyMediaGrants(account: SammyAccount(session: session, http: http, credentials: credentials), http: http,
                                 addresses: AddressLookup { host in host == "example.com" ? [Self.serverAddress] : nil },
-                                now: { clock.now }, tally: tally, directSources: false)
+                                now: { clock.now }, tally: tally, timings: timings, directSources: false)
     }
 
     private static func grantID(_ request: URLRequest) -> String? {
@@ -611,10 +715,11 @@ func waitForMedia(_ condition: () async -> Bool, sourceLocation: SourceLocation 
         // Its row scrolled away.
         picture.cancel()
         await waitForMedia { await media.asksOut == SammyMediaGrants.streams }
+        // Cancelling closes the wait even if all four slots remain occupied.
+        await waitForMedia { await media.waitingForSlots.avatars == 0 }
 
         http.open(100)
         for task in first { #expect(try await task.value == MediaServer.body) }
-        await waitForMedia { await media.waitingForSlots.avatars == 0 }
         _ = try? await picture.value
         #expect(!http.sent.contains { $0.url?.path.contains("/p0") == true })
         #expect(tally.counts.avatar == .init())

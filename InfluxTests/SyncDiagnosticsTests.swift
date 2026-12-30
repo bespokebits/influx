@@ -17,8 +17,11 @@ import Testing
     defaults.set(["2026-11-09T20:00:00Z sent 2 records, 0 failed"], forKey: "InfluxSyncEvents")
     defaults.set(["top": "post:a", "rows": 9], forKey: "InfluxTimelineProbe")
 
-    let text = await Sync.diagnostics(from: store, header: ["Influx 0.1.0 (1) · abc1234, iOS"], now: now, defaults: defaults)
+    let slots = PictureSlotTimings()
+    slots.record(.bytes, wait: .milliseconds(16505))
+    let text = await Sync.diagnostics(from: store, header: ["Influx 0.1.0 (1) · abc1234, iOS"], now: now, defaults: defaults, pictureSlots: slots)
     let lines = text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+    #expect(lines.contains("bytes 16505 ms"))
     #expect(lines.first?.hasPrefix("Influx sync diagnostics, copied ") == true)
     #expect(lines.contains("Influx 0.1.0 (1) · abc1234, iOS"))
     #expect(lines.contains("Journal, last 48 hours (1 line)"))

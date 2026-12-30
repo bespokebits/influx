@@ -219,7 +219,17 @@ final class MediaImages: Sendable {
             }
             let id = UUID()
             let task = Task.detached(priority: .utility) { [self] in
-                let image = await fetch(request)
+                // Read the live priority again when an account slot opens.
+                // A swipe can promote a neighbour after its load started.
+                let visible: @Sendable () -> Bool = { [state] in
+                    state.withLock { current in
+                        guard let entry = current.loading[request.key], entry.id == id else { return false }
+                        return entry.priority < 0
+                    }
+                }
+                let image = await SammyMediaGrants.$visiblePicture.withValue(visible) {
+                    await fetch(request)
+                }
                 if let image { store(image, for: request) }
                 let cancelled = Task.isCancelled
                 state.withLock { current in
@@ -453,7 +463,10 @@ actor DownloadSlots {
     private var waiters: [Waiter] = []
     private var nextID = 0
 
-    init(limit: Int) {
+    private let timings: PictureSlotTimings
+
+    init(limit: Int, timings: PictureSlotTimings = .shared) {
+        self.timings = timings
         self.limit = limit
     }
 
@@ -469,6 +482,8 @@ actor DownloadSlots {
         nextID += 1
         let id = nextID
         let start = priority()
+        let queued = ContinuousClock.now
+        defer { timings.record(.download, wait: .now - queued) }
         return await withTaskCancellationHandler {
             await withCheckedContinuation { waiters.append(Waiter(id: id, key: key, priority: start, continuation: $0)) }
         } onCancel: {

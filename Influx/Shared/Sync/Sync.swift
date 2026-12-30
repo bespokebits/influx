@@ -264,8 +264,11 @@ final class Sync {
     }
 
     nonisolated static func diagnostics(from store: InfluxStore, header: [String], now: Date = Date(),
-                                        defaults: UserDefaults = .standard) async -> String {
+                                        defaults: UserDefaults = .standard,
+                                        pictureSlots: PictureSlotTimings = .shared) async -> String {
         var lines = ["Influx sync diagnostics, copied \(now.ISO8601Format())"] + header
+        let waits = pictureSlots.lines
+        if !waits.isEmpty { lines += ["", "Picture slot waits, this session"] + waits }
         let journal = (try? await store.syncJournal(since: now.addingTimeInterval(-diagnosticsWindow))) ?? []
         lines += ["", "Journal, last 48 hours (\(journal.count) line\(journal.count == 1 ? "" : "s"))"] + journal.map(\.line)
         lines += ["", ""] + rowHistory((try? await store.rowEvents(since: now.addingTimeInterval(-diagnosticsWindow))) ?? [])
