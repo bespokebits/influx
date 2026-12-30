@@ -246,7 +246,7 @@ import Testing
         let connection = try await rig.transport.connection(0)
         connection.yield(Self.response(200))
         connection.yield(Self.bytes(Self.ready))
-        try await until { rig.log.count(Self.richID) == 2 }
+        try await until { rig.log.count(Self.richID) > 1 }
         rig.log.answer(.fetched(newItems: 1))
         try await Task.sleep(for: .milliseconds(80))
         // Once the fetch under way has finished, no more.

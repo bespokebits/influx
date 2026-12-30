@@ -323,8 +323,10 @@ final class TimelineController {
     private let recentKey: RecentKey
 
     init(store: InfluxStore, viewID: String = SavedView.allID, opening: TimelineOpening.Pending? = nil,
-         translationPreferences: TranslationPreferences? = TranslationPreferences.current, translator: PostTranslator? = PostTranslator.live) {
+         translationPreferences: TranslationPreferences? = TranslationPreferences.current, translator: PostTranslator? = PostTranslator.live,
+         languages: PostLanguages = PostTranslator.languages) {
         self.preferences = translationPreferences
+        self.languages = languages
         self.translator = translator
         self.opening = opening
         self.store = store
@@ -353,6 +355,7 @@ final class TimelineController {
     private var translationTap: Task<Void, Never>?
     private var preferences: TranslationPreferences?
     private let translator: PostTranslator?
+    private let languages: PostLanguages
     private var settingsChanged = false
     private var translationPaused = false
     private var translationRefresh = false
@@ -389,7 +392,7 @@ final class TimelineController {
     }
 
     private func translateNearby() {
-        guard preferences != nil, let engine = translator, isOpen, !translationPaused,
+        guard let preferences, let engine = translator, isOpen, !translationPaused,
               ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue,
               let surface, !surface.isScrolling, model.count > 0 else { return }
         translationWork?.cancel()
@@ -400,7 +403,7 @@ final class TimelineController {
         // either edge first so a slow visible post cannot delay those rows.
         let near = Array(model.rows[visible.upperBound..<end]) + Array(model.rows[start..<visible.lowerBound].reversed())
         let batches = [near, Array(model.rows[visible])]
-        translationWork = Task(priority: .utility) { [weak self, store] in
+        translationWork = Task(priority: .utility) { [weak self, store, languages] in
             do { try await Task.sleep(for: .milliseconds(80)) } catch { return }
             for batch in batches {
                 var results: [(TimelineRow, Bool, ReadingTranslation)] = []
@@ -421,6 +424,13 @@ final class TimelineController {
                 self.translationRefresh = true
                 await self.update()
             }
+            // Only then the rows the reader may scroll into next. They
+            // change off the screen, before the reader gets there.
+            guard let (rows, reader) = self.map({ ($0.model.rows, $0.topVisibleRow()?.key) }),
+                  await PostTranslator.lookAhead(in: rows, reader: reader, preferences: preferences, languages: languages),
+                  let self, self.isOpen, !Task.isCancelled, self.surface?.isScrolling == false else { return }
+            self.translationRefresh = true
+            await self.update()
         }
     }
 
@@ -1115,7 +1125,8 @@ final class TimelineController {
             } else {
                 ahead = nil
                 rows = await PostTranslator.project(rows, store: store, preferences: preferences,
-                                                    previous: changing ? [] : model.rows)
+                                                    previous: changing ? [] : model.rows,
+                                                    reader: topVisibleRow()?.key, languages: languages)
             }
         } else if changing || ahead?.translationPreferences != nil {
             for index in rows.indices {

@@ -3,6 +3,7 @@
 import CoreGraphics
 import Foundation
 import InfluxKit
+import Synchronization
 import Testing
 @testable import Influx
 
@@ -1662,14 +1663,72 @@ private func isNear(_ a: CGFloat, _ b: CGFloat) -> Bool { abs(a - b) < 1 }
     }
 }
 
+/// With translation on, a timeline shows all its posts after finding the
+/// language of the few near the reader, not of every one. Finding them all
+/// kept a launch on its opening window for ten seconds, without the new
+/// posts that its unread count spoke of (#690).
+@MainActor
+@Test func aTranslatedTimelineFillsAfterReadingOnlyThePostsNearTheReader() async throws {
+    let read = Mutex(0)
+    let languages = PostLanguages { text in
+        read.withLock { $0 += 1 }
+        return text.body.contains("bateau") ? "fr" : "en"
+    }
+    let (timeline, surface, store) = try await openTimeline(count: 10_000, languages: languages) { store in
+        let rows = try await store.rows()
+        let place = rows[rows.count / 2]
+        _ = try await store.moveReadingPlace(viewID: SavedView.allID, to: (place.sortDate, place.mergeKey))
+        _ = try await store.moveLastReadMarker(viewID: SavedView.allID, to: (place.sortDate, place.mergeKey))
+    }
+    defer { timeline.stop() }
+    #expect(read.withLock { $0 } <= 600)
+    let unread = try #require(try await store.deskTally().views[SavedView.allID])
+    timeline.setViewUnread(unread)
+    #expect(unread > timeline.model.count / 3)
+    #expect(surface.unread == unread)
+    let near = timeline.model.rows(in: surface.viewportTop, height: surface.viewportHeight)
+    #expect(timeline.model.rows[near].contains { $0.translation?.source == "fr" })
+}
+
+/// The languages of the rows further on come in while the reader stays
+/// where they are.
+@MainActor
+@Test func languagesFoundFurtherOnLeaveTheReaderInPlace() async throws {
+    struct Offline: PostTranslationEngine {
+        func translate(_ text: String, from source: String, to target: String) async throws -> String { throw TranslationFailure.missing }
+    }
+    let languages = PostLanguages { $0.body.contains("bateau") ? "fr" : "en" }
+    var middle = 0
+    let (timeline, surface, _) = try await openTimeline(count: 2_000, languages: languages, translator: PostTranslator(engine: Offline())) { store in
+        let rows = try await store.rows()
+        middle = rows.count / 2
+        _ = try await store.moveReadingPlace(viewID: SavedView.allID, to: (rows[middle].sortDate, rows[middle].mergeKey))
+    }
+    defer { timeline.stop() }
+    let model = timeline.model
+    func top() -> String { model.rows[model.row(at: surface.viewportTop)].mergeKey }
+    let reading = top()
+    let further = (middle - PostLanguages.wide + 10)..<(middle - PostLanguages.near - 10)
+    try await waitFor {
+        model.rows[further].allSatisfy { ($0.translation?.source == "fr") == $0.body.contains("bateau") }
+    }
+    #expect(top() == reading)
+}
+
 /// Opens the sample timeline and waits until every row is in.
 @MainActor
-private func openTimeline(before: (InfluxStore) async throws -> Void = { _ in }) async throws -> (TimelineController, FakeSurface, InfluxStore) {
+private func openTimeline(count: Int = 200, languages: PostLanguages? = nil, translator: PostTranslator? = nil,
+                          before: (InfluxStore) async throws -> Void = { _ in }) async throws -> (TimelineController, FakeSurface, InfluxStore) {
     let store = try InfluxStore.inMemory()
-    try await SeedFeed.load(into: store, count: 200)
+    try await SeedFeed.load(into: store, count: count, mixedLanguages: languages != nil)
     try await before(store)
     let expected = try await store.rows(inView: SavedView.allID).count
-    let timeline = TimelineController(store: store)
+    let timeline = if let languages {
+        // Without an engine, only what the timeline waits for is found.
+        TimelineController(store: store, translationPreferences: .init(target: "en"), translator: translator, languages: languages)
+    } else {
+        TimelineController(store: store)
+    }
     let surface = FakeSurface()
     surface.timeline = timeline
     timeline.surface = surface

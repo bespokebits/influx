@@ -34,6 +34,12 @@ struct TranslationPreferences: Equatable, Sendable {
     }
 
     func candidate(_ input: TranslatedText) -> ReadingTranslation? {
+        guard let source = Self.language(of: input), source != target, !never.contains(source) else { return nil }
+        return ReadingTranslation(source: source, target: target)
+    }
+
+    /// The language a post is written in, or nil when that isn't certain.
+    static func language(of input: TranslatedText) -> String? {
         #if INFLUX_TRANSLATION
         let text = [input.title, input.body].compactMap { $0 }.joined(separator: "\n")
         guard text.unicodeScalars.lazy.filter({ $0.properties.isAlphabetic }).prefix(5).count == 5 else { return nil }
@@ -48,9 +54,7 @@ struct TranslationPreferences: Equatable, Sendable {
         detector.processString(text)
         guard let detected = detector.dominantLanguage, detected != .undetermined,
               let score = detector.languageHypotheses(withMaximum: 3)[detected], score >= 0.8 else { return nil }
-        let source = Self.language(detected.rawValue)
-        guard source != target, !never.contains(source) else { return nil }
-        return ReadingTranslation(source: source, target: target)
+        return language(detected.rawValue)
         #else
         return nil
         #endif
@@ -170,35 +174,24 @@ struct PostTranslator: Sendable {
         return result
     }
 
-    /// Classify before measuring, independently of the much slower engine.
-    /// A refresh reuses detection for unchanged rows, including negative hits.
+    /// What every timeline has found, so opening another view, or the same
+    /// one again, doesn't look twice.
+    static let languages = PostLanguages(detect: TranslationPreferences.language(of:))
+
+    /// Classify before measuring, independently of the much slower engine,
+    /// and only near the reader (`PostLanguages`).
     @concurrent static func project(_ rows: [TimelineRow], store: InfluxStore, preferences: TranslationPreferences,
-                                    previous: [TimelineRow] = []) async -> [TimelineRow] {
-        let old = Dictionary(previous.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                                    previous: [TimelineRow] = [], reader: String? = nil,
+                                    languages: PostLanguages = Self.languages) async -> [TimelineRow] {
         let saved = (try? await store.translations(for: rows, target: preferences.target)) ?? [:]
-        var projected = rows
-        for index in rows.indices {
-            let row = rows[index]
-            for quote in [false, true] {
-                let earlier = old[row.id]
-                let prior = earlier?[translatingQuote: quote]
-                var value: ReadingTranslation?
-                if let cached = saved[row.id]?[quote] {
-                    if !preferences.never.contains(cached.source) {
-                        value = prior?.mode == .original && prior?.answer == cached.answer ? prior : cached
-                    }
-                } else if let input = row.translationInput(quote: quote) {
-                    if let earlier, earlier.translationInput(quote: quote) == input,
-                       prior == nil || (prior?.mode == .waiting && prior?.answer == nil) {
-                        value = prior
-                    } else {
-                        value = preferences.candidate(input)
-                    }
-                }
-                projected[index][translatingQuote: quote] = value
-            }
-        }
-        return projected
+        return languages.offers(in: rows, saved: saved, previous: previous, reader: reader,
+                                target: preferences.target, never: preferences.never)
+    }
+
+    /// Looks further than the timeline waited for, once it shows.
+    @concurrent static func lookAhead(in rows: [TimelineRow], reader: String?, preferences: TranslationPreferences,
+                                      languages: PostLanguages = Self.languages) async -> Bool {
+        languages.lookAhead(in: rows, reader: reader, target: preferences.target, never: preferences.never)
     }
 }
 
