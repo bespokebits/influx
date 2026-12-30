@@ -441,14 +441,21 @@ public final class InfluxStore: Sendable {
     /// a copy in it.
     private static func placeWaitingMarkers(waitingFor key: String? = nil, on mergeKey: String, at date: Date, _ db: Database, now: Date) throws {
         for marker in try PendingLastReadMarker.filter(Column("mergeKey") == (key ?? mergeKey)).fetchAll(db) {
-            let advanced = try advance(db, to: LastReadMarker(viewID: marker.viewID, sortDate: date, mergeKey: mergeKey, updatedAt: marker.updatedAt))
-            // Behind this device's marker, which then wins: iCloud
-            // has the other one, so this one goes up again.
-            if !advanced, let local = try LastReadMarker.fetchOne(db, key: marker.viewID), local.mergeKey != mergeKey {
-                try SyncLog.recordChange(db, .lastReadMarker, key: marker.viewID, at: now)
-            }
-            try marker.delete(db)
+            try placeWaitingMarker(marker, on: mergeKey, at: date, db, now: now)
         }
+    }
+
+    static func placeWaitingMarker(_ marker: PendingLastReadMarker, on mergeKey: String, at date: Date, _ db: Database, now: Date) throws {
+        let arriving = LastReadMarker(viewID: marker.viewID, sortDate: date, mergeKey: mergeKey, updatedAt: marker.updatedAt)
+        let reach = try advance(db, to: arriving, sentAt: marker.sortDate)
+        // The marker waits until its view is here or its row's position is agreed.
+        if reach == .short { return }
+        // Behind this device's marker, which then wins: iCloud
+        // has the other one, so this one goes up again.
+        if reach == .behind, let local = try LastReadMarker.fetchOne(db, key: marker.viewID), local.mergeKey != mergeKey {
+            try SyncLog.recordChange(db, .lastReadMarker, key: marker.viewID, at: now)
+        }
+        try marker.delete(db)
     }
 
     /// The merge key of the row here that shows the post another device
@@ -1246,6 +1253,17 @@ public final class InfluxStore: Sendable {
         \(isRichPost) DESC, \(isBridgedCopy), COALESCE(item.id = p.itemID, 0) DESC, item.sortDate, item.sourceID, remoteID
         """
 
+    private static func timelineMembership(_ scope: Scope, bookmarkOnlyCopies: Bool = false) -> SQL {
+        switch scope {
+        case .all:
+            bookmarkOnlyCopies ? "1 = 1" : "onlyInBookmarks = 0"
+        case .sources(let ids):
+            "sourceID IN \(Array(ids)) AND onlyInBookmarks = 0"
+        case .bookmarked:
+            inBookmarks
+        }
+    }
+
     /// One row per merge key, at the position fixed when the group was first
     /// stored, ordered by that position's date and then merge key. The row
     /// is shown from a rich feed's post over any other copy of it
@@ -1274,15 +1292,7 @@ public final class InfluxStore: Sendable {
             """ : "NULL"
         let onlyKey: SQL = mergeKey.map { "AND item.mergeKey = \($0)" } ?? ""
         let fromStart: SQL = start.map { "AND p.sortDate >= \($0)" } ?? ""
-        let inScope: SQL
-        switch scope {
-        case .all:
-            inScope = bookmarkOnlyCopies ? "1 = 1" : "onlyInBookmarks = 0"
-        case .sources(let ids):
-            inScope = "sourceID IN \(Array(ids)) AND onlyInBookmarks = 0"
-        case .bookmarked:
-            inScope = inBookmarks
-        }
+        let inScope = timelineMembership(scope, bookmarkOnlyCopies: bookmarkOnlyCopies)
         return """
             WITH ranked AS (
                 SELECT item.id, row_number() OVER (
@@ -1455,24 +1465,31 @@ public final class InfluxStore: Sendable {
 
     /// `start` leaves out the rows placed before it.
     static func rows(inView viewID: String, from start: Date? = nil, _ db: Database) throws -> [TimelineRow] {
-        let scope: Scope
+        guard let scope = try timelineScope(inView: viewID, db) else { return [] }
+        let rows = try rowsRequest(scope, from: start).fetchAll(db)
+        return try timelineFilter(inView: viewID, db).apply(to: rows)
+    }
+
+    private static func timelineScope(inView viewID: String, _ db: Database) throws -> Scope? {
         switch SavedView.Scope(viewID: viewID) {
         case .all:
-            scope = .all
+            return .all
         case .bookmarks:
-            scope = .bookmarked
+            return .bookmarked
         case let .service(service):
             let sources = try Source.fetchAll(db).filter { SourceService($0.kind) == service }
-            scope = .sources(Set(sources.map(\.id)))
+            return .sources(Set(sources.map(\.id)))
         case let .source(sourceID):
-            scope = .sources([sourceID])
+            return .sources([sourceID])
         case let .saved(id):
-            guard let view = try SavedView.fetchOne(db, key: id) else { return [] }
-            scope = .sources(Set(view.sourceIDs))
+            guard let view = try SavedView.fetchOne(db, key: id) else { return nil }
+            return .sources(Set(view.sourceIDs))
         }
-        let rows = try rowsRequest(scope, from: start).fetchAll(db)
+    }
+
+    private static func timelineFilter(inView viewID: String, _ db: Database) throws -> TimelineFilter {
         let filters = try ContentFilter.filter(Column("isEnabled") == true).fetchAll(db).filter { $0.applies(in: viewID) }
-        return TimelineFilter(filters).apply(to: rows)
+        return TimelineFilter(filters)
     }
 
     // MARK: Saved views and filters
@@ -1648,6 +1665,114 @@ public final class InfluxStore: Sendable {
         }
         try candidate.upsert(db)
         return true
+    }
+
+    /// How far a marker from another device was followed here.
+    enum MarkerReach {
+        /// The marker here is on the row it names.
+        case there
+        /// The marker here is further along already.
+        case behind
+        /// The marker waits for its view or stops short of unread rows.
+        case short
+    }
+
+    static func hasMarkerView(_ viewID: String, _ db: Database) throws -> Bool {
+        try SavedView.isBuiltIn(viewID) || SavedView.exists(db, key: viewID)
+    }
+
+    /// Finds an unread row between two positions, or the visible predecessor
+    /// of a single position. Whole-timeline markers still use every position.
+    enum MarkerRows {
+        case wholeTimeline
+        case view(Scope, TimelineFilter)
+
+        init?(inView viewID: String, _ db: Database) throws {
+            if viewID == SavedView.allID {
+                self = .wholeTimeline
+            } else {
+                guard let scope = try timelineScope(inView: viewID, db) else { return nil }
+                self = try .view(scope, timelineFilter(inView: viewID, db))
+            }
+        }
+
+        func row(before upper: LastReadMarker, after lower: LastReadMarker? = nil, _ db: Database) throws -> (sortDate: Date, mergeKey: String)? {
+            let after: SQL = lower.map { "AND (position.sortDate, position.mergeKey) > (\($0.sortDate), \($0.mergeKey))" } ?? ""
+            let order: SQL = lower == nil ? "position.sortDate DESC, position.mergeKey DESC" : "position.sortDate, position.mergeKey"
+            var fields: SQL = ""
+            var join: SQL = ""
+            var membership: SQL = ""
+            var hides: ((_ author: String, _ fields: [String?]) -> Bool)?
+            if case let .view(scope, filter) = self {
+                let inScope = timelineMembership(scope)
+                if filter.isEmpty {
+                    membership = "AND EXISTS (SELECT 1 FROM item WHERE item.mergeKey = position.mergeKey AND \(inScope))"
+                } else {
+                    // Evaluate the same copy the view displays; a hidden copy
+                    // does not let a second copy make the row visible.
+                    join = """
+                        CROSS JOIN item ON item.id = (
+                            SELECT item.id FROM item JOIN source ON source.id = item.sourceID
+                            JOIN timelinePosition p ON p.mergeKey = item.mergeKey
+                            WHERE item.mergeKey = position.mergeKey AND \(inScope)
+                            ORDER BY \(copyOrder) LIMIT 1
+                        )
+                        """
+                    fields = """
+                        , substr(item.title, 1, \(TimelineRow.titleLimit + 1)) AS title,
+                          substr(item.body, 1, \(TimelineRow.bodyLimit + 1)) AS body,
+                          json_extract(item.linkCard, '$.title') AS cardTitle,
+                          json_extract(item.quote, '$.body') AS quoteBody,
+                          CASE WHEN item.kind = 'post' THEN item.authorHandle ELSE '' END AS author
+                        """
+                    hides = filter.matcher()
+                }
+            }
+            let limit: SQL = hides == nil ? "LIMIT 1" : ""
+            let rows = try Row.fetchCursor(db, SQLRequest<Row>(literal: """
+                SELECT position.sortDate, position.mergeKey \(fields)
+                FROM timelinePosition position \(join)
+                WHERE (position.sortDate, position.mergeKey) < (\(upper.sortDate), \(upper.mergeKey)) \(after) \(membership)
+                ORDER BY \(order) \(limit)
+                """))
+            while let row = try rows.next() {
+                if let hides {
+                    let title: String? = row["title"]
+                    if hides(row["author"], [title.map { TimelineRow.line($0, limit: TimelineRow.titleLimit) },
+                                             TimelineRow.bounded(row["body"], []).0, row["cardTitle"], row["quoteBody"]]) { continue }
+                }
+                return (row["sortDate"], row["mergeKey"])
+            }
+            return nil
+        }
+    }
+
+    /// Stores `candidate`, a marker from another device on a row that is
+    /// here, if it is further along than the view's marker.
+    ///
+    /// `sentAt` is the date the row had on that device. Where the row sits
+    /// later here, the marker says nothing of the rows between, so it never
+    /// goes over one that is unread. It then goes to the last row before
+    /// `sentAt`, which the reader did pass there.
+    static func advance(_ db: Database, to candidate: LastReadMarker, sentAt: Date?) throws -> MarkerReach {
+        if let sentAt, sentAt < candidate.sortDate {
+            guard let rows = try MarkerRows(inView: candidate.viewID, db) else { return .short }
+            var read = candidate
+            read.sortDate = sentAt
+            var from = read
+            if let current = try LastReadMarker.fetchOne(db, key: candidate.viewID), current.isAhead(of: read) { from = current }
+            if try rows.row(before: candidate, after: from, db) != nil {
+                if let before = try rows.row(before: read, db) {
+                    read.sortDate = before.sortDate
+                    read.mergeKey = before.mergeKey
+                    try advance(db, to: read)
+                }
+                return .short
+            }
+        } else if try !hasMarkerView(candidate.viewID, db) {
+            return .short
+        }
+        return try advance(db, to: candidate) ? .there : .behind
     }
 
     /// The earliest of the views' last-read markers, counting those set

@@ -14,8 +14,8 @@ private let day: TimeInterval = 24 * 3600
 private let source = Source(id: "mastodon:@reader@example.social:home", kind: .mastodonHome, accountID: "@reader@example.social",
                             title: "Mastodon", colorIndex: 1)
 
-private func post(_ id: String, at date: Date, fetched: Date? = nil) -> Item {
-    Item(sourceID: source.id, remoteID: id, kind: .post, mergeKey: "post:\(id)", authorName: "Ada", authorHandle: "@ada",
+private func post(_ id: String, at date: Date, fetched: Date? = nil, sourceID: String = source.id) -> Item {
+    Item(sourceID: sourceID, remoteID: id, kind: .post, mergeKey: "post:\(id)", authorName: "Ada", authorHandle: "@ada",
          body: "Post \(id)", publishedAt: date, fetchedAt: fetched ?? date)
 }
 
@@ -41,9 +41,9 @@ private func markerKey(_ store: InfluxStore) async throws -> String? {
     try await store.lastReadMarker(viewID: SavedView.allID)?.mergeKey
 }
 
-private func marker(on id: String, at date: Date) throws -> FetchedSyncRecord {
-    let payload = LastReadMarkerPayload(viewID: SavedView.allID, mergeKey: "post:\(id)", sortDate: date, updatedAt: lateFetch)
-    return FetchedSyncRecord(record: SyncRecord(type: .lastReadMarker, key: SavedView.allID, payload: try SyncCoding.encode(payload, for: .lastReadMarker)),
+private func marker(on id: String, at date: Date, inView viewID: String = SavedView.allID) throws -> FetchedSyncRecord {
+    let payload = LastReadMarkerPayload(viewID: viewID, mergeKey: "post:\(id)", sortDate: date, updatedAt: lateFetch)
+    return FetchedSyncRecord(record: SyncRecord(type: .lastReadMarker, key: viewID, payload: try SyncCoding.encode(payload, for: .lastReadMarker)),
                              systemFields: Data("1".utf8))
 }
 
@@ -230,5 +230,243 @@ private func caughtUp(_ items: [Item]) async throws -> InfluxStore {
             #expect(try await phone.pendingSyncChanges().isEmpty)
         }
         #expect(try await mac.rows().map(\.mergeKey) == phone.rows().map(\.mergeKey))
+    }
+
+    /// A row that moves forward past unread rows must not drag a view's
+    /// last-read marker forward over them and wipe their unread counts.
+    @Test func aRowThatMovesForwardDoesNotMarkUnreadRowsRead() async throws {
+        let store = try InfluxStore.inMemory()
+        try await store.save(sources: [source])
+        let view = SavedView(id: "view:social", name: "Social", sourceIDs: [source.id], sortIndex: 0)
+        try await store.save(view: view)
+        // Monday, x (slightly after Monday), Tuesday, Wednesday — all fetched at t = lateFetch + 60.
+        let arrived = lateFetch + 60
+        let items = [
+            post("mon", at: start, fetched: arrived),
+            post("x", at: start + 600, fetched: arrived),
+            post("tue", at: start + day, fetched: arrived),
+            post("wed", at: start + 2 * day, fetched: arrived),
+        ]
+        try await store.insert(items)
+        // Reader read through x in both All and the saved view; Tuesday and Wednesday are unread.
+        let xRow = try #require(try await store.rows().first { $0.mergeKey == "post:x" })
+        #expect(try await store.moveLastReadMarker(viewID: SavedView.allID, to: (xRow.sortDate, xRow.mergeKey), at: arrived))
+        #expect(try await store.moveLastReadMarker(viewID: view.id, to: (xRow.sortDate, xRow.mergeKey), at: arrived))
+        #expect(try await store.unreadCount(inSavedView: view.id) == 2)
+        #expect(try await store.deskTally().views[SavedView.allID] == 2)
+        #expect(try await store.deskTally().views[view.id] == 2)
+
+        // Another device had fetched x earlier (at lateFetch) and placed it late, after Wednesday.
+        let forwardDate = start + 3 * day
+        _ = try await store.mergeSyncRecords([position(of: "x", at: forwardDate, placed: lateFetch)])
+
+        // Tuesday and Wednesday must still be unread (and x now sits after them).
+        let remaining = try await unread(store)
+        #expect(remaining.contains("post:tue"))
+        #expect(remaining.contains("post:wed"))
+        #expect(try await store.unreadCount(inSavedView: view.id) == remaining.count)
+        #expect(try await store.deskTally().views[SavedView.allID] == remaining.count)
+        #expect(try await store.deskTally().views[view.id] == remaining.count)
+    }
+
+    /// Even when the moved-forward row was the very first row in the store,
+    /// unread rows after it must remain unread (including if the row later
+    /// moves again).
+    @Test func aFirstRowThatMovesForwardDoesNotMarkUnreadRowsRead() async throws {
+        let store = try InfluxStore.inMemory()
+        try await store.save(sources: [source])
+        let view = SavedView(id: "view:first", name: "First", sourceIDs: [source.id], sortIndex: 0)
+        try await store.save(view: view)
+        let arrived = lateFetch + 60
+        let items = [
+            post("x", at: start + 600, fetched: arrived),
+            post("tue", at: start + day, fetched: arrived),
+            post("wed", at: start + 2 * day, fetched: arrived),
+        ]
+        try await store.insert(items)
+        let xRow = try #require(try await store.rows().first { $0.mergeKey == "post:x" })
+        #expect(try await store.moveLastReadMarker(viewID: view.id, to: (xRow.sortDate, xRow.mergeKey), at: arrived))
+        #expect(try await store.unreadCount(inSavedView: view.id) == 2)
+
+        // First move forward past tue and wed.
+        _ = try await store.mergeSyncRecords([position(of: "x", at: start + 3 * day, placed: lateFetch)])
+        #expect(try await store.unreadCount(inSavedView: view.id) == 3)
+        #expect(try await store.deskTally().views[view.id] == 3)
+
+        // A second even earlier claim moves x slightly back (still after wed): marker must not jump past tue/wed.
+        _ = try await store.mergeSyncRecords([position(of: "x", at: start + 2 * day + 600, placed: lateFetch - 60)])
+        #expect(try await store.unreadCount(inSavedView: view.id) == 3)
+        #expect(try await store.deskTally().views[view.id] == 3)
+    }
+
+    /// The reader has read x on the Mac, which has it before Tuesday. The
+    /// phone placed it first, after Wednesday. Neither device may take
+    /// Tuesday and Wednesday as read from that, whichever syncs first,
+    /// and whether or not a row comes before x.
+    @Test(arguments: [false, true], [false, true])
+    func aMarkerOnARowThatSitsLaterElsewhereMarksNothingUnreadRead(throughInfluxCloud: Bool, phoneFirst: Bool) async throws {
+        for isFirstRow in [true, false] {
+            let mac = try InfluxStore.inMemory(), phone = try InfluxStore.inMemory()
+            let cloud = FakePlaceServer(), iCloud = InMemorySyncServer()
+            for store in [mac, phone] { try await store.save(sources: [source], at: start) }
+            let macSync = SyncCoordinator(store: mac, server: iCloud), phoneSync = SyncCoordinator(store: phone, server: iCloud)
+            let macPlaces = SyncServicePlaces(store: mac, client: cloud.client(FakeSyncSessions()), keys: .test())
+            let phonePlaces = SyncServicePlaces(store: phone, client: cloud.client(FakeSyncSessions()), keys: .test())
+            func sync(_ onMac: Bool) async throws {
+                if throughInfluxCloud {
+                    try await (onMac ? macPlaces : phonePlaces).sync()
+                } else {
+                    try await (onMac ? macSync : phoneSync).sync()
+                }
+            }
+            try await sync(true)
+            try await sync(false)
+
+            let around = Array(days[(isFirstRow ? 1 : 0)...2])
+            try await phone.insert(around)
+            // A second copy, with a date of its own, has the phone share
+            // where it holds the row.
+            try await phone.insert([post("x", at: start + 3 * day, fetched: lateFetch)])
+            try await phone.insert([Item(sourceID: source.id, remoteID: "x-again", kind: .post, mergeKey: "post:x", authorName: "Ada",
+                                         authorHandle: "@ada", body: "Post x", publishedAt: start + 600, fetchedAt: lateFetch)])
+            try await mac.insert(around + [post("x", at: start + 600, fetched: lateFetch + 60)])
+            #expect(try await phone.rows().last?.mergeKey == "post:x")
+            try await read(mac, to: "x", at: lateFetch + 60)
+            #expect(try await unread(mac) == ["post:tue", "post:wed"])
+
+            for _ in 0..<4 {
+                for onMac in phoneFirst ? [false, true] : [true, false] {
+                    try await sync(onMac)
+                    for store in [mac, phone] {
+                        let marker = try await store.lastReadMarker(viewID: SavedView.allID)
+                        let left = try await store.rows().filter { row in marker.map { ReadingPosition.isAfter(row, $0) } ?? true }.map(\.mergeKey)
+                        #expect(left.contains("post:tue") && left.contains("post:wed"))
+                    }
+                }
+            }
+            #expect(try await mac.rows().map(\.mergeKey) == phone.rows().map(\.mergeKey))
+            #expect(try await mac.rows().last?.mergeKey == "post:x")
+            // What was read before x is read on both.
+            if !isFirstRow {
+                #expect(try await markerKey(mac) == "post:mon")
+                #expect(try await markerKey(phone) == "post:mon")
+            }
+            let puts = cloud.puts
+            try await sync(true)
+            try await sync(false)
+            #expect(cloud.puts == puts)
+            if !throughInfluxCloud {
+                #expect(try await mac.pendingSyncChanges().isEmpty)
+                #expect(try await phone.pendingSyncChanges().isEmpty)
+            }
+
+            // Reading on carries over from either device.
+            try await read(phone, to: "x", at: lateFetch + 120)
+            for onMac in [false, true, false, true] { try await sync(onMac) }
+            #expect(try await unread(mac) == [])
+            #expect(try await unread(phone) == [])
+        }
+    }
+
+    /// A marker that waits for its row, which then comes in further down.
+    @Test func aWaitingMarkerWhoseRowComesInLaterMarksNothingUnreadRead() async throws {
+        let store = try InfluxStore.inMemory()
+        try await store.save(sources: [source])
+        try await store.insert(Array(days[0...2]))
+        _ = try await store.mergeSyncRecords([marker(on: "x", at: start + 600)])
+        #expect(try await markerKey(store) == nil)
+        try await store.insert([post("x", at: start + 3 * day, fetched: lateFetch)])
+        #expect(try await unread(store) == ["post:tue", "post:wed", "post:x"])
+        // The row goes to where the sender has it, and the marker with it.
+        _ = try await store.mergeSyncRecords([position(of: "x", at: start + 600, placed: start + 600)])
+        #expect(try await markerKey(store) == "post:x")
+        #expect(try await unread(store) == ["post:tue", "post:wed"])
+    }
+
+    /// The row sits later here, but directly after what has been read: then
+    /// it is read here too, as it is there.
+    @Test func aMarkerOnTheNextRowCountsThoughItSitsLaterHere() async throws {
+        let store = try await caughtUp(days)
+        try await store.insert([post("x", at: start + 600, fetched: lateFetch)], belowTheLine: true)
+        #expect(try await unread(store) == ["post:x"])
+        _ = try await store.mergeSyncRecords([marker(on: "x", at: start + 600)])
+        #expect(try await unread(store) == [])
+    }
+
+    enum MarkerDelivery: CaseIterable { case position, marker, waitingMarker }
+    enum HiddenBy: CaseIterable { case source, word, author }
+
+    @Test(arguments: MarkerDelivery.allCases, HiddenBy.allCases)
+    func onlyRowsVisibleInEachViewCanHoldBackItsMarker(_ delivery: MarkerDelivery, hiddenBy: HiddenBy) async throws {
+        let store = try InfluxStore.inMemory()
+        let other = Source(id: "mastodon:other", kind: .mastodonHome, title: "Other", colorIndex: 2)
+        try await store.save(sources: [source, other])
+        let included = SavedView(id: "view:included", name: "Included", sourceIDs: [source.id, other.id], sortIndex: 0)
+        let excluded = SavedView(id: "view:excluded", name: "Excluded", sourceIDs: hiddenBy == .source ? [source.id] : included.sourceIDs, sortIndex: 1)
+        for view in [included, excluded] { try await store.save(view: view) }
+        switch hiddenBy {
+        case .source: break
+        case .word: try await store.save(filter: ContentFilter(pattern: "tue", match: .keyword, viewID: excluded.id))
+        case .author: try await store.save(filter: ContentFilter(pattern: "@Grace", match: .author, viewID: excluded.id))
+        }
+
+        let sent = start + 600
+        let later = start + 2 * day
+        var tuesday = post("tue", at: start + day, sourceID: other.id)
+        tuesday.authorHandle = "@grace"
+        try await store.insert([days[0], tuesday])
+        switch delivery {
+        case .position:
+            try await store.insert([post("x", at: sent, fetched: lateFetch + 60)])
+            for viewID in [included.id, excluded.id, SavedView.allID] {
+                try await store.moveLastReadMarker(viewID: viewID, to: (sent, "post:x"), at: lateFetch + 60)
+            }
+            _ = try await store.mergeSyncRecords([position(of: "x", at: later, placed: lateFetch)])
+        case .marker, .waitingMarker:
+            if delivery == .marker { try await store.insert([post("x", at: later)]) }
+            _ = try await store.mergeSyncRecords([included.id, excluded.id, SavedView.allID].map { try marker(on: "x", at: sent, inView: $0) })
+            if delivery == .waitingMarker { try await store.insert([post("x", at: later)]) }
+        }
+
+        #expect(try await store.lastReadMarker(viewID: included.id)?.mergeKey == "post:mon")
+        #expect(try await store.unreadCount(inSavedView: included.id) == 2)
+        #expect(try await store.lastReadMarker(viewID: excluded.id)?.sortDate == later)
+        #expect(try await store.unreadCount(inSavedView: excluded.id) == 0)
+        #expect(try await unread(store) == ["post:tue", "post:x"])
+    }
+
+    @Test(arguments: [false, true])
+    func aHeldMarkerUsesTheLastVisiblePredecessor(movePosition: Bool) async throws {
+        let store = try InfluxStore.inMemory()
+        try await store.save(sources: [source])
+        let view = SavedView(id: "view:filtered", name: "Filtered", sourceIDs: [source.id], sortIndex: 0)
+        try await store.save(view: view)
+        try await store.save(filter: ContentFilter(pattern: "hidden", match: .keyword, viewID: view.id))
+        let sent = start + 600
+        let later = start + 2 * day
+        try await store.insert([days[0], post("hidden", at: start + 300), days[1],
+                                post("x", at: movePosition ? sent : later, fetched: lateFetch + 60)])
+        if movePosition {
+            try await store.moveLastReadMarker(viewID: view.id, to: (sent, "post:x"), at: lateFetch + 60)
+            _ = try await store.mergeSyncRecords([position(of: "x", at: later, placed: lateFetch)])
+        } else {
+            _ = try await store.mergeSyncRecords([marker(on: "x", at: sent, inView: view.id)])
+        }
+        #expect(try await store.lastReadMarker(viewID: view.id)?.mergeKey == "post:mon")
+        #expect(try await store.unreadCount(inSavedView: view.id) == 2)
+    }
+
+    @Test func aMarkerWaitsForItsMissingSavedView() async throws {
+        let store = try InfluxStore.inMemory()
+        try await store.save(sources: [source])
+        let view = SavedView(id: "view:missing", name: "Missing", sourceIDs: [source.id], sortIndex: 0)
+        try await store.insert([days[0]])
+        _ = try await store.mergeSyncRecords([marker(on: "mon", at: start, inView: view.id)])
+        #expect(try await store.lastReadMarker(viewID: view.id) == nil)
+
+        let payload = SavedViewPayload(view: view, modifiedAt: lateFetch)
+        let record = SyncRecord(type: .savedView, key: view.id, payload: try SyncCoding.encode(payload, for: .savedView))
+        _ = try await store.mergeSyncRecords([FetchedSyncRecord(record: record, systemFields: Data())])
+        #expect(try await store.lastReadMarker(viewID: view.id)?.mergeKey == "post:mon")
     }
 }

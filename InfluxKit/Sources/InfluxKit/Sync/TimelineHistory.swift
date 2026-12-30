@@ -173,7 +173,7 @@ enum TimelineHistory {
     /// A receipt for the previous marker must not clear a newer save.
     /// History alone creates no work for either carrier.
     private static func restore(_ marker: LastReadMarker, _ db: Database) throws {
-        guard try InfluxStore.advance(db, to: marker) else { return }
+        guard try InfluxStore.hasMarkerView(marker.viewID, db), try InfluxStore.advance(db, to: marker) else { return }
         let name = SyncRecord.name(type: .lastReadMarker, key: marker.viewID)
         if var cloud = try SyncRecordState.fetchOne(db, key: name), cloud.pending != nil, !cloud.isDeleted {
             cloud.pending = try SyncLog.nextVersion(db)

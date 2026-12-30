@@ -85,6 +85,45 @@ import Testing
     #expect(saved?.mergeKey == readUpTo)
 }
 
+/// Sync can move the row the marker is on past rows not read yet, and the
+/// store's marker stays behind them. Reading down to that row in the same
+/// open timeline saves it again, so the rows before it don't stay unread.
+@MainActor
+@Test func aSavedRowThatSyncMovedOnIsSavedAgainWhenReached() async throws {
+    let (timeline, surface, store) = try await openTimeline()
+    defer { timeline.stop() }
+    func waitForMarker(_ key: String) async throws {
+        var saved: LastReadMarker?
+        for _ in 0..<1000 where saved?.mergeKey != key {
+            try await Task.sleep(for: .milliseconds(10))
+            saved = try await store.lastReadMarker(viewID: timeline.viewID)
+        }
+        #expect(saved?.mergeKey == key)
+    }
+    let middle = timeline.model.count / 2
+    let moved = timeline.model.rows[middle - 1].mergeKey, before = timeline.model.rows[middle - 2].mergeKey
+    let end = try #require(timeline.model.rows.last).sortDate.addingTimeInterval(60)
+    surface.scroll(to: 0)
+    surface.scroll(to: timeline.model.offsets[middle])
+    timeline.scrollPaused()
+    try await waitForMarker(moved)
+
+    // Another device placed the row first, below everything else.
+    let placed = Date(timeIntervalSince1970: 1)
+    let payload = try JSONSerialization.data(withJSONObject: [
+        "mergeKey": moved, "sortDate": end.timeIntervalSinceReferenceDate, "placedAt": placed.timeIntervalSinceReferenceDate, "v": 1,
+    ] as [String: Any])
+    _ = try await store.mergeSyncRecords([
+        FetchedSyncRecord(record: SyncRecord(type: .timelinePosition, key: moved, payload: payload), systemFields: Data("1".utf8)),
+    ])
+    try await waitFor { timeline.model.rows.last?.mergeKey == moved }
+    try await waitForMarker(before)
+
+    surface.scroll(to: timeline.model.totalHeight - surface.viewportHeight)
+    timeline.scrollPaused()
+    try await waitForMarker(moved)
+}
+
 /// Only the reader's own scrolling moves the marker: jumping to the newest
 /// rows and leaving doesn't mark everything read.
 @MainActor

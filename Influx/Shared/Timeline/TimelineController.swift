@@ -243,9 +243,10 @@ final class TimelineController {
     private var shownScrollBack: ScrollBackButton.Label?
     /// The clock the scroll-back button's "today" goes by; tests set it.
     var now: () -> Date = { .now }
-    /// The row last sent to the store as the marker, and the pass that
-    /// sends the next one once scrolling has paused.
-    private var savedMarkerKey: String?
+    /// The row last sent to the store as the marker, where it was then, and
+    /// the pass that sends the next one once scrolling has paused. A row
+    /// that sync has moved since is sent again when the reader gets to it.
+    private var savedMarker: (key: String, date: Date)?
     private var markerSave: Task<Void, Never>?
     private var lastScroll = ContinuousClock.now
     /// The row the reader's own scrolling last left them past, waiting to
@@ -573,7 +574,7 @@ final class TimelineController {
         // A marker the store delivered first may be further along.
         let opened = Self.furthest(opening.marker, marker)
         marker = opened
-        savedMarkerKey = opened?.mergeKey
+        savedMarker = opened.map { ($0.mergeKey, $0.sortDate) }
         if !isSource {
             openingMarker = opened
             tracker.begin(with: opening.place, writing: Self.recentPlaces[recentKey])
@@ -1557,8 +1558,8 @@ final class TimelineController {
         pendingMarkerWasRead = false
         let first = firstPassedKey
         firstPassedKey = nil
-        guard row.mergeKey != savedMarkerKey else { return }
-        savedMarkerKey = row.mergeKey
+        if let savedMarker, savedMarker == (row.mergeKey, row.sortDate) { return }
+        savedMarker = (row.mergeKey, row.sortDate)
         let store = store, viewID = viewID, recentKey = recentKey
         // Capture only the rows in this view that the reader passed.
         // The model may have changed by the time the write runs.
@@ -1578,8 +1579,8 @@ final class TimelineController {
                 _ = try await store.moveLastReadMarker(viewID: viewID, to: (row.sortDate, row.mergeKey), at: marker.updatedAt, passedPosts: passed)
             } catch {
                 // Try again at the next save.
-                guard let self, self.savedMarkerKey == row.mergeKey else { return }
-                self.savedMarkerKey = nil
+                guard let self, self.savedMarker?.key == row.mergeKey else { return }
+                self.savedMarker = nil
                 if self.pendingMarker == nil { self.pendingMarker = row }
             }
         }
@@ -1594,7 +1595,7 @@ final class TimelineController {
         // it, or one further along.
         if let marker, stored.mergeKey != marker.mergeKey, !stored.isAhead(of: marker) { return }
         marker = stored
-        savedMarkerKey = stored.mergeKey
+        savedMarker = (stored.mergeKey, stored.sortDate)
         guard !isSource else { return }
         guard didInitialScroll else {
             // Not open yet: open on it instead, if there's no place.
