@@ -24,12 +24,16 @@ struct MediaRequest: Hashable, Sendable {
     /// An author's or reposter's picture, which a rich post's grants put
     /// behind its attachments (ADR 0039).
     var avatar = false
+    /// A zoomable picture needs the original even when the bitmap budget
+    /// caps its decoded dimensions at the same size as a row.
+    var original = false
+    var sourcePixels: Int? { original ? nil : pixels }
 
     var failureMessage: String {
         SammyMediaReference(url) == nil ? "Couldn’t load image." : "Can’t reach the feed server."
     }
 
-    var key: String { "\(pixels)|\(url)" }
+    var key: String { original ? "original|\(pixels)|\(url)" : "\(pixels)|\(url)" }
 }
 
 final class MediaImages: Sendable {
@@ -320,7 +324,7 @@ final class MediaImages: Sendable {
             data = await fetcher(request)
         } else if let reference {
             data = try? await accountGrants?.data(for: reference, upTo: Self.byteLimit + 1, timeout: Self.timeout,
-                                                  kind: request.avatar ? .avatar : .attachment, pixels: request.pixels)
+                                                  kind: request.avatar ? .avatar : .attachment, pixels: request.sourcePixels)
         } else {
             data = request.avatar
                 ? await resolver.avatar(request.url, pixels: request.pixels, upTo: Self.byteLimit + 1, timeout: Self.timeout)

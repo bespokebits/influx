@@ -22,6 +22,17 @@ import AppKit
         return try #require(PostPictures(in: media, openedAt: index))
     }
 
+    @Test func viewerRequestsOriginalEvenAtTheRowsDecodeLimit() throws {
+        let reference = try #require(SammyMediaReference("sammy-media:reader/feed/photo"))
+        let media = try #require(Item.Media(kind: .image, url: reference.string, width: 8000, height: 6000))
+        let viewer = ImageViewer.request(for: media)
+        let row = MediaRequest(url: media.url, pixels: viewer.pixels)
+        #expect(viewer.pixels < media.width)
+        #expect(viewer.sourcePixels == nil)
+        #expect(row.sourcePixels == viewer.pixels)
+        #expect(row.key != viewer.key)
+    }
+
     @Test func controlsHaveTheirOwnSpaceWithoutNarrowingThePicture() {
         for size in [CGSize(width: 1440, height: 900), CGSize(width: 1024, height: 768),
                      CGSize(width: 320, height: 600), CGSize(width: 390, height: 760)] {

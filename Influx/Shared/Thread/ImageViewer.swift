@@ -171,7 +171,8 @@ struct ImageViewer: View {
     /// `media` decoded at its own size (within the decode budget), so text
     /// in a screenshot stays sharp at full screen and when zoomed in.
     static func request(for media: Item.Media) -> MediaRequest {
-        MediaRequest(url: media.url, pixels: MediaGrid.largestDecode(pixelWidth: media.width, pixelHeight: media.height))
+        MediaRequest(url: media.url, pixels: MediaGrid.largestDecode(pixelWidth: media.width, pixelHeight: media.height),
+                     original: SammyMediaReference(media.url) != nil)
     }
 
     #if os(macOS)

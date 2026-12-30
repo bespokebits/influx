@@ -757,6 +757,58 @@ func waitForMedia(_ condition: () async -> Bool, sourceLocation: SourceLocation 
         #expect(try await store.rows() == rows)
     }
 
+    @Test func grantByteRequestsPassRequestedPixelsAndOmitWhenNilOrOutOfRange() async throws {
+        let clock = TestClock(RichFixtures.now)
+        let server = try MediaServer(clock: clock)
+        let http = FakeHTTPClient(try server.handler())
+        let media = try Self.connector(http, clock: clock).media
+
+        #expect(try await media.data(for: Self.reference(Self.imageID), upTo: 1024, timeout: .seconds(5), pixels: 768) == MediaServer.body)
+        #expect(try await media.data(for: Self.reference(Self.videoID, preview: true), upTo: 1024, timeout: .seconds(5), pixels: 600) == MediaServer.body)
+        #expect(try await media.data(for: Self.reference(Self.imageID), upTo: 1024, timeout: .seconds(5), pixels: nil) == MediaServer.body)
+        #expect(try await media.data(for: Self.reference(Self.imageID), upTo: 1024, timeout: .seconds(5), pixels: 0) == MediaServer.body)
+        #expect(try await media.data(for: Self.reference(Self.imageID), upTo: 1024, timeout: .seconds(5), pixels: 20_000) == MediaServer.body)
+
+        #expect(http.requests.filter(\.isBytes).map { $0.url?.absoluteString } == [
+            "https://example.com/api/v1/rich-media/example-image-1-1?pixels=768",
+            "https://example.com/api/v1/rich-media/example-video-1-1?variant=preview&pixels=600",
+            "https://example.com/api/v1/rich-media/example-image-1-1",
+            "https://example.com/api/v1/rich-media/example-image-1-1",
+            "https://example.com/api/v1/rich-media/example-image-1-1",
+        ])
+    }
+
+    @Test func grantByteRequestsFallBackWhenServerRefusesPixels() async throws {
+        let clock = TestClock(RichFixtures.now)
+        let server = try MediaServer(clock: clock)
+        server.bytes { _, request in
+            if request.url?.query()?.contains("pixels=") == true {
+                return .init(status: 400, text: #"{"error":"Invalid media request"}"#)
+            }
+            return nil
+        }
+        let http = FakeHTTPClient(try server.handler())
+        let media = try Self.connector(http, clock: clock).media
+
+        // First load tries `?pixels=768`, receives 400, retries the same grant without `pixels`.
+        #expect(try await media.data(for: Self.reference(Self.imageID), upTo: 1024, timeout: .seconds(5), pixels: 768) == MediaServer.body)
+        #expect(http.requests.filter(\.isGrant).count == 1)
+        #expect(http.requests.filter(\.isBytes).map { $0.url?.absoluteString } == [
+            "https://example.com/api/v1/rich-media/example-image-1-1?pixels=768",
+            "https://example.com/api/v1/rich-media/example-image-1-1",
+        ])
+
+        // Next load skips `pixels` while unsupported wait holds.
+        #expect(try await media.data(for: Self.reference(Self.videoID, preview: true), upTo: 1024, timeout: .seconds(5), pixels: 600) == MediaServer.body)
+        #expect(http.requests.filter(\.isBytes).last?.url?.absoluteString == "https://example.com/api/v1/rich-media/example-video-1-1?variant=preview")
+
+        // After unsupportedWait, tries `pixels` again.
+        clock.advance(SammyMediaGrants.unsupportedWait + 1)
+        server.bytes { _, _ in nil }
+        #expect(try await media.data(for: Self.reference(Self.imageID), upTo: 1024, timeout: .seconds(5), pixels: 768) == MediaServer.body)
+        #expect(http.requests.filter(\.isBytes).last?.url?.query() == "pixels=768")
+    }
+
     // MARK: References
 
     @Test func referencesReadBackExactlyAndNothingElseIsOne() throws {

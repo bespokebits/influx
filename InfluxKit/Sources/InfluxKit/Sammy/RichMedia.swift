@@ -291,6 +291,9 @@ public actor SammyMediaGrants {
     /// feed. Kept by feed and thread: the server refuses one that is gone
     /// with the same 404 as a route it doesn't have.
     private var sourcesUnsupportedUntil: [BatchKey: Date] = [:]
+    /// Until when the server is taken not to accept `pixels` on a grant byte
+    /// URL (refused with 400 by older servers).
+    private var grantPixelsUnsupportedUntil: Date?
     /// Media whose direct load failed: read through grants from now on.
     private var directFailed: Set<DirectKey> = []
     /// How often in a row a source gave no answer while the grant's bytes
@@ -341,7 +344,7 @@ public actor SammyMediaGrants {
             case .unavailable: break
             }
             do {
-                let data = try await self.read(reference, range: nil, limit: limit, kind: kind).data
+                let data = try await self.read(reference, range: nil, limit: limit, kind: kind, pixels: pixels).data
                 if unanswered { await self.sourceDidNotAnswer(reference) }
                 return .success((data, .grant))
             } catch let error as ConnectorError {
@@ -639,15 +642,28 @@ public actor SammyMediaGrants {
 
     // MARK: Reading
 
-    private func read(_ reference: SammyMediaReference, range: ClosedRange<Int>?, limit: Int, kind: Kind) async throws -> RangedResponse {
+    private func read(_ reference: SammyMediaReference, range: ClosedRange<Int>?, limit: Int, kind: Kind,
+                      pixels: Int? = nil) async throws -> RangedResponse {
         let key = Key(reference)
         var grant = try await grant(key, kind: kind)
         var renewed = false
+        var requestedPixels: Int? = if range == nil, let pixels, (1...SammyMediaSources.dimensionMax).contains(pixels),
+                                       grantPixelsUnsupportedUntil.map({ now() >= $0 }) ?? true {
+            pixels
+        } else {
+            nil
+        }
         while true {
-            let (data, response) = try await bytes(grant, preview: reference.preview, range: range, limit: limit, kind: kind)
+            let (data, response) = try await bytes(grant, preview: reference.preview, range: range, limit: limit, kind: kind,
+                                                   pixels: requestedPixels)
             switch response.statusCode {
             case 200, 206:
                 return try Self.checked(data, response, range: range, limit: limit)
+            case 400 where requestedPixels != nil:
+                // Older servers reject unknown query parameters on grant URLs:
+                // retry the same grant without `pixels` and pause sending it.
+                grantPixelsUnsupportedUntil = now().addingTimeInterval(Self.unsupportedWait)
+                requestedPixels = nil
             case 404, 410:
                 // The grant has gone (expired, or its credential revoked):
                 // one new grant, one more try.
@@ -778,8 +794,12 @@ public actor SammyMediaGrants {
     /// own to the server's address, following no redirect and reading at
     /// most `limit` bytes of the body.
     private func bytes(_ grant: Grant, preview: Bool, range: ClosedRange<Int>?, limit: Int,
-                       kind: Kind) async throws -> (Data, HTTPURLResponse) {
-        guard let url = preview ? URL(string: grant.url.absoluteString + "?variant=preview") : grant.url else {
+                       kind: Kind, pixels: Int? = nil) async throws -> (Data, HTTPURLResponse) {
+        var query: [String] = []
+        if preview { query.append("variant=preview") }
+        if let pixels { query.append("pixels=\(pixels)") }
+        let target = query.isEmpty ? grant.url.absoluteString : "\(grant.url.absoluteString)?\(query.joined(separator: "&"))"
+        guard let url = URL(string: target) else {
             throw ConnectorError.badResponse("not a media grant")
         }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 30)
