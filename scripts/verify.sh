@@ -23,11 +23,9 @@
 #   INFLUX_SIMULATOR_UDID   the iOS simulator to test on, by UDID; without it
 #                           the simulator is chosen by name (INFLUX_SIMULATOR,
 #                           default iPhone 18 Pro)
-# The simulator is started, and ready, before the iOS tests are. Left to start
-# it, Xcode launches the app while a new or erased simulator is still setting
-# itself up, and a wrapper may start one without the App Store's services,
-# which StoreKitSubscriptionsTests need. One that was not running is shut down
-# again afterwards.
+# A wrapper whose second word is xcodebuild starts and stops its own simulator.
+# Otherwise this script waits for the simulator to boot before testing and
+# shuts it down if it started it.
 # `apps --print` is for a session that may only start a build as a command
 # of its own: it runs each printed line itself, in order, so what it runs is
 # still what this script names. The first lines generate Influx.xcodeproj,
@@ -69,6 +67,10 @@ fi
 # two: InfluxStoreKitSetup-iOS runs first and readies the simulator.
 mac_tests=("${xcodebuild_cmd[@]}" -project "$PWD/Influx.xcodeproj" -scheme Influx-macOS
   -destination platform=macOS -only-testing:InfluxTests-macOS test)
+managed_simulator=false
+if [[ "${xcodebuild_cmd[1]:-}" == xcodebuild ]]; then
+  managed_simulator=true
+fi
 ios_tests=("${xcodebuild_cmd[@]}" -project "$PWD/Influx.xcodeproj" -scheme Influx-iOS
   -destination "$ios_destination" -only-testing:InfluxStoreKitSetup-iOS
   -only-testing:InfluxTests-iOS test)
@@ -128,18 +130,20 @@ apps() {
     return 0
   fi
   local running code=0
-  running="$(xcrun simctl list devices booted)"
-  # Somebody else's, so it is left running.
-  if grep -qF "    $simulator (" <<<"$running" || grep -qF "($simulator)" <<<"$running"; then stop_simulator=(); fi
+  if ! $managed_simulator; then
+    running="$(xcrun simctl list devices booted)"
+    # Preserve a simulator that another run started.
+    if grep -qF "    $simulator (" <<<"$running" || grep -qF "($simulator)" <<<"$running"; then stop_simulator=(); fi
+  fi
   if [ "${1:-}" = --print ]; then
     # %q quotes only what needs it, so a line can be pasted as it is.
     printf '%q ' xcodegen generate --spec "$PWD/project.yml"; echo
     printf '%q ' mkdir -p "$swiftpm"; echo
     printf '%q ' cp "$PWD/Package.resolved" "$swiftpm/Package.resolved"; echo
     printf '%q ' "${mac_tests[@]}"; echo
-    printf '%q ' "${start_simulator[@]}"; echo
+    if ! $managed_simulator; then printf '%q ' "${start_simulator[@]}"; echo; fi
     printf '%q ' "${ios_tests[@]}"; echo
-    if [ "${#stop_simulator[@]}" -gt 0 ]; then printf '%q ' "${stop_simulator[@]}"; echo; fi
+    if ! $managed_simulator && [ "${#stop_simulator[@]}" -gt 0 ]; then printf '%q ' "${stop_simulator[@]}"; echo; fi
     return 0
   fi
   xcodegen generate
@@ -147,9 +151,9 @@ apps() {
   cp Package.resolved "$swiftpm/Package.resolved"
   pretty() { if command -v xcbeautify >/dev/null 2>&1; then xcbeautify; else cat; fi; }
   "${mac_tests[@]}" | pretty
-  "${start_simulator[@]}"
+  if ! $managed_simulator; then "${start_simulator[@]}"; fi
   "${ios_tests[@]}" | pretty || code=$?
-  if [ "${#stop_simulator[@]}" -gt 0 ]; then "${stop_simulator[@]}" || true; fi
+  if ! $managed_simulator && [ "${#stop_simulator[@]}" -gt 0 ]; then "${stop_simulator[@]}" || true; fi
   return "$code"
 }
 
